@@ -1,0 +1,59 @@
+[package]
+name = "measure-desktop"
+version = "0.3.7"
+edition = "2024"
+description = "100mscript – spracovanie meraní mobilných sietí"
+authors = ["Jakub Vysocan"]
+repository = "https://github.com/ggxc3/100mscript"
+default-run = "100mscript"
+# Keep recordings, exported CSVs and private configs out of source archives
+# even in an unpacked project that has no Git metadata.
+include = [
+    "/Cargo.toml", "/Cargo.lock", "/build.rs", "/README.md",
+    "/src/**/*.rs", "/tests/**/*.rs", "/assets/icon.*", "/assets/terrain.svg",
+    "/docs/*.md", "/scripts/*.py", "/scripts/package-macos.sh",
+    "/filters/Filter_pre_231-*.txt", "/filtre_5G/Filter_pre_231-*.txt",
+    "/examples/AKO_ZACAT.txt", "/examples/meranie_lte.csv", "/examples/meranie_5g.csv",
+    "/examples/zony.json", "/examples/frekvencie.json",
+]
+
+[lib]
+name = "measurements"
+
+[[bin]]
+name = "100mscript"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[[bin]]
+name = "measure"
+path = "src/cli.rs"
+
+[features]
+default = ["desktop"]
+desktop = ["dep:gpui-kit", "dep:rfd", "dep:winresource"]
+ui-tests = ["desktop", "gpui-kit/test-support"]
+
+[dependencies]
+anyhow = "1"
+csv = "1.4"
+encoding_rs = "0.8"
+gpui-kit = { version = "=0.12.0", optional = true }
+jiff = { version = "1.1", features = ["tzdb-bundle-always"] }
+rayon = "1"
+regex = "1"
+rfd = { version = "0.18", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+same-file = "1"
+tempfile = "3"
+
+[build-dependencies]
+winresource = { version = "0.1.34", default-features = false, optional = true }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+debug = 0
+strip = "debuginfo"

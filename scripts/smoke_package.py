@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Check the contents of a locally built release and run both examples on the native OS."""
+import argparse
+import csv
+import json
+from pathlib import Path
+import platform
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+from distribution import ROOT, current
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def pe64(path, subsystem):
+    with path.open("rb") as f:
+        header = f.read(64)
+        require(header[:2] == b"MZ", path)
+        f.seek(struct.unpack_from("<I", header, 60)[0])
+        pe = f.read(96)
+        require(pe[:4] == b"PE\x00\x00", path)
+        require(struct.unpack_from("<H", pe, 4)[0] == 0x8664, "Expected AMD64")
+        require(struct.unpack_from("<H", pe, 24)[0] == 0x20B, "Expected PE32+")
+        require(struct.unpack_from("<H", pe, 24 + 68)[0] == subsystem, f"Wrong subsystem in {path}")
+
+
+def examples(exe, root, version):
+    # The working directory deliberately contains no filter files. The CLI
+    # must locate the actual installation resources, including inside the .app.
+    work = root / "clean"
+    work.mkdir()
+    shutil.copytree(root / "examples", work / "examples")
+
+    def execute(*args):
+        p = subprocess.run([exe, *args], cwd=work, capture_output=True, timeout=30)
+        require(p.returncode == 0, p.stderr.decode("utf-8", errors="replace"))
+        return p.stdout
+
+    require(execute("--version").decode().strip() == f"100mscript {version}", "CLI version mismatch")
+    zones = json.loads(execute("examples/zony.json"))
+    require(zones["exported_zones"] == 5 and zones["generated_rows"] == 2, zones)
+    require(zones["operator_stats"] == [{"mcc": "231", "mnc": "1", "good": 2, "bad": 3}], zones)
+    freq = json.loads(execute("examples/frekvencie.json"))
+    require(freq["corrected_mnc"] == 1 and freq["exported_rows"] == 6, freq)
+    for name in ("frequency_lte_file", "frequency_5g_file"):
+        with (work / freq[name]).open(newline="", encoding="utf-8") as f:
+            require(next(f) == "\n", name)
+            rows = list(csv.DictReader(f, delimiter=";"))
+            require(len(rows) == 3 and all(r["Operator_sedi_BW"] == "yes" for r in rows), rows)
+    # Force a miss outside every band. If the stock files were missing, both
+    # checks would always return yes and the normal example alone would pass.
+    path = work / "examples/meranie_lte.csv"
+    path.write_text(path.read_text(encoding="utf-8").replace("806000000", "700000000"), encoding="utf-8")
+    result = json.loads(execute("examples/frekvencie.json"))
+    lte = next(r for r in result["frequency_stats"] if r["technology"] == "lte")
+    require((lte["rows"], lte["matching"], lte["matching_bw"]) == (3, 0, 0), lte)
+
+
+def check(windows):
+    version = ".".join(map(str, current()[0]))
+    kind = "windows_x64" if windows else "macos_" + platform.machine()
+    path = ROOT / f"target/dist/100mscript_{version}_{kind}.zip"
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with zipfile.ZipFile(path) as z:
+            require(z.testzip() is None, "Damaged archive")
+            csv_files = {name for name in z.namelist() if name.lower().endswith(".csv")}
+            require(csv_files == {"examples/meranie_lte.csv", "examples/meranie_5g.csv"},
+                    "Only the two synthetic CSVs belong in a release")
+            require(not any("data" in Path(name).parts for name in z.namelist()),
+                    "Private data folder in a release")
+            if windows:
+                z.extractall(root)
+        if windows:
+            assets = root
+            exe = root / "measure.exe"
+            pe64(root / "100mscript.exe", 2)
+            pe64(exe, 3)
+        else:
+            subprocess.run(["ditto", "-x", "-k", path, root], check=True)
+            app = root / "100mscript.app"
+            subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
+            assets = app / "Contents/Resources"
+            exe = root / "measure"
+        for name in ("filters", "filtre_5G"):
+            originals = sorted((ROOT / name).glob("*.txt"))
+            require(len(originals) == 4, name)
+            for original in originals:
+                require((assets / name / original.name).read_bytes() == original.read_bytes(), name)
+        expected = {"AKO_ZACAT.txt", "meranie_5g.csv", "meranie_lte.csv", "zony.json", "frekvencie.json"}
+        require({f.name for f in (root / "examples").iterdir()} == expected, "Unexpected example set")
+        if windows and sys.platform != "win32":
+            print(f"{path.name}: ZIP, PE and resources passed. Windows execution skipped on this host.")
+        else:
+            examples(exe, root, version)
+            print(f"{path.name}: archive, resources, CLI, both example exports and filter discovery passed.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--windows", action="store_true", help="Inspect a Windows cross-build from macOS")
+    args = parser.parse_args()
+    check(args.windows or sys.platform == "win32")

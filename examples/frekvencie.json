@@ -1,0 +1,20 @@
+{
+  "frequency_mode_enabled": true,
+  "frequency_inputs": [
+    {
+      "file_path": "examples/meranie_lte.csv",
+      "technology": "lte",
+      "frequency_column": "Frequency",
+      "plmn_column": "PLMN"
+    },
+    {
+      "file_path": "examples/meranie_5g.csv",
+      "technology": "5g",
+      "frequency_column": "SSRef"
+    }
+  ],
+  "frequency_lte_bv_mhz": 2.5,
+  "frequency_5g_bv_mhz": 5,
+  "zone_mode": "segments",
+  "zone_size_m": 100
+}

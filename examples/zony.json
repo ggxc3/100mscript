@@ -1,0 +1,12 @@
+{
+  "file_path": "examples/meranie_5g.csv",
+  "zone_mode": "segments",
+  "zone_size_m": 100,
+  "rsrp_threshold": -110,
+  "sinr_threshold": -5,
+  "mobile_mode_enabled": true,
+  "mobile_nsa_lte_file_paths": ["examples/meranie_lte.csv"],
+  "mobile_time_tolerance_ms": 1000,
+  "include_empty_zones": true,
+  "filter_paths": []
+}

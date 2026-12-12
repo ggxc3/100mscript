@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Independent 2100 frequency audit using Decimal and original CSV/TXT files.
 
-Generate all 21 scenarios with TestFrequencyMode_Real2100BWAudit first.
-No production Go parser, matcher, or numeric conversion is imported here.
+Run scripts/audit_exports.py --bandwidth to generate and check all 21 scenarios.
+This module reads CSV and filter files independently of the Rust engine.
 """
 import argparse
 import collections

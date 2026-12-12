@@ -1,0 +1,54 @@
+//! Command line entry point for batch jobs and regression comparisons.
+use anyhow::{Context, Result, ensure};
+use measurements::{Config, outputs, preview, run};
+use std::path::Path;
+
+fn main() -> Result<()> {
+    let mut args = std::env::args().skip(1);
+    let path = args.next();
+    let config: Config = match path.as_deref() {
+        Some("--preview") => {
+            ensure!(args.len() > 0, "Vyber aspoň jeden CSV súbor na náhľad.");
+            for p in args {
+                println!("{}", serde_json::to_string(&preview(&p)?)?);
+            }
+            return Ok(());
+        }
+        Some("--version" | "-V") => {
+            println!("100mscript {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some("--help" | "-h") => {
+            println!(
+                "measure [config.json | -]\nmeasure --preview FILE.csv ...\n\
+                 Bez argumentov alebo s - číta konfiguráciu JSON zo stdin.\n\
+                 Výsledok JSON zapisuje na stdout, priebeh a chyby na stderr.\n\
+                 Po úspešnom spracovaní nahradí existujúce exporty."
+            );
+            return Ok(());
+        }
+        Some(p) if p != "-" => {
+            ensure!(args.len() == 0, "Zadaj jeden konfiguračný súbor.");
+            let file = std::fs::File::open(p).with_context(|| p.to_owned())?;
+            let config: Config = serde_json::from_reader(file).with_context(|| p.to_owned())?;
+            for dest in outputs(&config) {
+                ensure!(
+                    !Path::new(&dest).try_exists()? || !same_file::is_same_file(&dest, p)?,
+                    "Výstup nesmie prepísať konfiguráciu {p}"
+                );
+            }
+            config
+        }
+        _ => {
+            ensure!(args.len() == 0, "Za - už nezadávaj ďalšie argumenty.");
+            serde_json::from_reader(std::io::stdin().lock())?
+        }
+    };
+    let summary = run(&config, &|phase, n| {
+        if config.progress_enabled {
+            eprintln!("{n:3}%  {phase}")
+        }
+    })?;
+    println!("{}", serde_json::to_string_pretty(&summary)?);
+    Ok(())
+}

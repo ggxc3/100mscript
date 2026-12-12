@@ -1,0 +1,578 @@
+//! Exercise actual GPUI components and pointer events on a virtual display.
+//! These tests never open a native file picker or touch the system clipboard.
+use super::*;
+use gpui_kit::{
+    AnyWindowHandle, AppContext, Bounds, TestAppContext, WindowBounds, WindowOptions, size,
+    test::TestWindowExt,
+};
+
+struct View {
+    window: AnyWindowHandle,
+    desktop: Entity<Desktop>,
+    files: tempfile::TempDir,
+}
+
+impl View {
+    fn open(cx: &mut TestAppContext, size_px: (f32, f32), inputs: &[&str]) -> Self {
+        let files = tempfile::tempdir().unwrap();
+        let paths = inputs
+            .iter()
+            .map(|name| {
+                let path = files.path().join(name);
+                std::fs::copy(
+                    Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("examples")
+                        .join(name),
+                    &path,
+                )
+                .unwrap();
+                path
+            })
+            .collect();
+        let (window, desktop) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            setup(cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Default::default(),
+                    size: size(px(size_px.0), px(size_px.1)),
+                })),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |w, cx| cx.new(|cx| Desktop::new(paths, w, cx)))
+                .unwrap()
+        });
+        cx.run_until_parked();
+        let view = Self {
+            window,
+            desktop,
+            files,
+        };
+        view.frame(cx, |_, _| {});
+        view
+    }
+
+    fn frame<R>(&self, cx: &mut TestAppContext, f: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+        let value = cx
+            .update_window(self.window, |_, w, cx| {
+                w.render_frame(cx);
+                f(w, cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        value
+    }
+
+    fn finished(&self, cx: &mut TestAppContext) -> Summary {
+        cx.dispatcher.advance_clock(Duration::from_secs(1));
+        self.frame(cx, |w, cx| {
+            let app = self.desktop.read(cx);
+            assert!(
+                app.page == Page::Results,
+                "not on results: {:?} {:?}",
+                app.error,
+                app.logs
+            );
+            assert!(!app.locked());
+            assert!(w.find(("copy-result", 0usize)).visible());
+            app.result.as_ref().unwrap().summary.clone()
+        })
+    }
+}
+
+#[gpui_kit::test]
+fn compact_layout_and_standard_export(cx: &mut TestAppContext) {
+    let v = View::open(cx, (990., 640.), &["meranie_5g.csv"]);
+    v.frame(cx, |w, cx| {
+        let run = w.find("process");
+        assert!(run.visible() && run.bounds().bottom() <= px(640.));
+        assert_ne!(run.disabled(), Some(true));
+        v.desktop.read(cx).config(cx).unwrap();
+        assert!(v.desktop.read(cx).compact);
+        w.click(("geometry", 1usize), cx);
+        assert_eq!(v.desktop.read(cx).mode(), "center");
+        w.click(("geometry", 0usize), cx);
+        w.click("Doplniť prázdne zóny a úseky", cx);
+        assert!(v.desktop.read(cx).empty);
+        w.click("process", cx);
+    });
+    let summary = v.finished(cx);
+    assert_eq!(summary.exported_rows, 5);
+    v.frame(cx, |w, _| {
+        assert_eq!(w.find("Riadky v CSV").label(), Some("Riadky v CSV · 5"));
+        let row = w.find(("breakdown", 0usize));
+        assert_eq!(
+            row.label(),
+            Some("231 / 1 · Spolu 5 · Vyhovuje 2 · Nevyhovuje 3")
+        );
+        assert!(row.bounds().size.width > px(500.));
+        assert!(row.bounds().right() <= px(666.));
+    });
+    assert_eq!(summary.generated_rows, 2);
+    assert_eq!(
+        (
+            summary.operator_stats[0].good,
+            summary.operator_stats[0].bad
+        ),
+        (2, 3)
+    );
+    assert!(v.files.path().join("meranie_5g_zones.csv").is_file());
+}
+
+fn replace(w: &mut Window, cx: &mut App, id: impl Into<gpui_kit::ElementId>, value: &str) {
+    w.click(id, cx);
+    w.press(
+        if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        },
+        cx,
+    );
+    w.input(value, cx);
+}
+
+#[gpui_kit::test]
+fn frequency_mode_requires_technology_and_keeps_settings_separate(cx: &mut TestAppContext) {
+    let v = View::open(cx, (1240., 828.), &["meranie_lte.csv", "meranie_5g.csv"]);
+    v.frame(cx, |w, cx| {
+        w.click(("page", Page::Filters as usize), cx);
+        w.click("Použiť automatické filtre", cx);
+        assert!(v.desktop.read(cx).current_filters().disable_auto);
+        w.click(("mode", 1usize), cx);
+        assert!(!v.desktop.read(cx).current_filters().disable_auto);
+        assert_eq!(w.find("process").disabled(), Some(true));
+        w.click(("radio", 0usize), cx);
+        assert_eq!(w.find("process").disabled(), Some(true));
+        w.click(("radio", 3usize), cx);
+        replace(w, cx, "BW pre LTE", "2,5");
+        replace(w, cx, "BW pre 5G", "5");
+        let cfg = v.desktop.read(cx).config(cx).unwrap();
+        assert_eq!(
+            (cfg.frequency_lte_bv_mhz, cfg.frequency_5g_bv_mhz),
+            (2.5, 5.)
+        );
+        assert_eq!(cfg.frequency_inputs[0].frequency_column, "Frequency");
+        assert_eq!(cfg.frequency_inputs[1].frequency_column, "SSRef");
+        assert_eq!(cfg.frequency_column_mappings["5g"]["rsrp"], "SSS-RSRP");
+        assert_eq!(cfg.frequency_column_mappings["lte"]["rsrp"], "RSRP");
+        assert_eq!(cfg.filter_paths.unwrap().len(), 8);
+        w.click("process", cx);
+    });
+    let summary = v.finished(cx);
+    assert_eq!(summary.corrected_mnc, 1);
+    assert_eq!(summary.exported_rows, 6);
+    assert_eq!(summary.frequency_stats.len(), 2);
+    v.frame(cx, |w, _| {
+        for (i, key) in ["5G", "LTE"].iter().enumerate() {
+            let row = w.find(("breakdown", i));
+            assert!(row.visible());
+            assert_eq!(
+                row.label().unwrap(),
+                format!("{key} · Riadky 3 · Stred 3 · Aj okraje 3")
+            );
+        }
+    });
+    for numbers in summary.frequency_stats {
+        assert_eq!(
+            (numbers.rows, numbers.matching, numbers.matching_bw),
+            (3, 3, 3)
+        );
+    }
+    v.frame(cx, |w, cx| {
+        w.click(("mode", 0usize), cx);
+        assert!(v.desktop.read(cx).current_filters().disable_auto);
+        w.click(("mode", 1usize), cx);
+        assert_eq!(
+            v.desktop.read(cx).config(cx).unwrap().frequency_lte_bv_mhz,
+            2.5
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn calendar_edits_invalidate_confirmation_and_pausing_preserves_the_draft(cx: &mut TestAppContext) {
+    let v = View::open(cx, (1240., 828.), &["meranie_5g.csv"]);
+    v.frame(cx, |w, cx| {
+        w.click(("page", Page::Time as usize), cx);
+        w.click("add-time", cx);
+        assert_eq!(w.find(("date-input", 0usize)).value(), Some("10.09.2026"));
+        assert_eq!(w.find("process").disabled(), Some(true));
+        replace(w, cx, ("time-input", 0usize), "14:00:12");
+        replace(w, cx, ("time-input", 1usize), "14:00:12");
+        w.click(("confirm-time", 0usize), cx);
+        assert_eq!(v.desktop.read(cx).config(cx).unwrap().time_windows.len(), 1);
+        w.click(("pick-date", 1usize), cx);
+    });
+    v.frame(cx, |w, cx| {
+        w.click(("day", 11usize), cx);
+        assert_eq!(w.find(("date-input", 1usize)).value(), Some("11.09.2026"));
+        assert_eq!(w.find("process").disabled(), Some(true));
+        w.click("Zohľadniť časové výrezy", cx);
+        assert!(
+            v.desktop
+                .read(cx)
+                .config(cx)
+                .unwrap()
+                .time_windows
+                .is_empty()
+        );
+        assert_ne!(w.find("process").disabled(), Some(true));
+        w.click("Zohľadniť časové výrezy", cx);
+        assert_eq!(w.find("process").disabled(), Some(true));
+        assert_eq!(w.find(("date-input", 1usize)).value(), Some("11.09.2026"));
+        replace(w, cx, ("date-input", 1usize), "10.09.2026");
+        w.click(("confirm-time", 0usize), cx);
+        w.click("process", cx);
+    });
+    let summary = v.finished(cx);
+    assert_eq!(
+        (summary.excluded_zones, summary.excluded_measurements),
+        (1, 1)
+    );
+    assert_eq!(summary.exported_zones, 2);
+}
+
+#[gpui_kit::test]
+fn nsa_input_toggle_and_missing_synchronization_guard(cx: &mut TestAppContext) {
+    let v = View::open(cx, (1240., 828.), &["meranie_5g.csv"]);
+    let path = v.files.path().join("meranie_lte.csv");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/meranie_lte.csv"),
+        &path,
+    )
+    .unwrap();
+    v.frame(cx, |w, cx| {
+        w.click("Synchronizovať 5G NR s NSA LTE", cx);
+        assert_eq!(w.find("process").disabled(), Some(true));
+        v.desktop.update(cx, |a, cx| {
+            a.add(List::Nsa, vec![path.clone(), path], w, cx)
+        });
+        w.render_frame(cx);
+        replace(w, cx, "Tolerancia času", "-1");
+        assert_eq!(w.find("process").disabled(), Some(true));
+        replace(w, cx, "Tolerancia času", "1000");
+        assert_eq!(
+            v.desktop
+                .read(cx)
+                .config(cx)
+                .unwrap()
+                .mobile_nsa_lte_file_paths
+                .len(),
+            1
+        );
+        w.click("Doplniť prázdne zóny a úseky", cx);
+        w.click(("page", Page::Filters as usize), cx);
+        w.click("Použiť automatické filtre", cx);
+        w.click("process", cx);
+    });
+    let s = v.finished(cx);
+    assert!(s.zones_file.ends_with("_mobile_zones.csv"));
+    assert_eq!((s.operator_stats[0].good, s.operator_stats[0].bad), (2, 3));
+    assert_eq!(s.generated_rows, 2);
+}
+
+#[gpui_kit::test]
+fn an_output_collision_is_reported_without_opening_a_replace_dialog(cx: &mut TestAppContext) {
+    let v = View::open(cx, (990., 640.), &["meranie_5g.csv"]);
+    let path = v.files.path().join("meranie_5g.csv");
+    let original = std::fs::read(&path).unwrap();
+    v.frame(cx, |w, cx| {
+        w.click("edit-files", cx);
+        replace(w, cx, ("output-path", 0usize), path.to_str().unwrap());
+        w.click("process", cx);
+    });
+    v.frame(cx, |w, cx| {
+        let app = v.desktop.read(cx);
+        assert!(!app.locked() && app.result.is_none());
+        assert!(
+            app.error
+                .as_ref()
+                .unwrap()
+                .contains("nesmie prepísať vstupný súbor")
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        w.click("reset-paths", cx);
+        assert!(
+            w.find(("output-path", 0usize))
+                .value()
+                .unwrap_or("")
+                .is_empty()
+        );
+        w.click("paths-done", cx);
+        w.press(
+            if cfg!(target_os = "macos") {
+                "cmd-l"
+            } else {
+                "ctrl-l"
+            },
+            cx,
+        );
+        assert!(v.desktop.read(cx).page == Page::Log);
+        w.click("erase-log", cx);
+        assert!(v.desktop.read(cx).logs.is_empty());
+        w.press("escape", cx);
+        assert!(v.desktop.read(cx).page == Page::Files);
+    });
+}
+
+#[gpui_kit::test]
+fn removing_bad_previews_and_changing_theme_does_not_reset_sources(cx: &mut TestAppContext) {
+    let v = View::open(cx, (1240., 828.), &[]);
+    let bad = v.files.path().join("empty.csv");
+    let good = v.files.path().join("ok.csv");
+    std::fs::write(&bad, []).unwrap();
+    std::fs::write(&good, include_bytes!("../../examples/meranie_lte.csv")).unwrap();
+    v.frame(cx, |w, cx| {
+        assert_eq!(w.find("process").disabled(), Some(true));
+        v.desktop.update(cx, |a, cx| {
+            a.add(List::Main, vec![bad], w, cx);
+            a.add(List::Main, vec![good.clone(), good.clone()], w, cx);
+        });
+    });
+    v.frame(cx, |w, cx| {
+        let a = v.desktop.read(cx);
+        assert_eq!(a.sources.len(), 2);
+        assert!(a.sources[0].error.is_some());
+        assert!(a.sources[1].schema.is_some());
+        assert_eq!(w.find("process").disabled(), Some(true));
+        w.click(("select", 0usize), cx);
+        w.click(("remove-selected", List::Main as usize), cx);
+    });
+    v.frame(cx, |w, cx| {
+        assert_eq!(
+            v.desktop.read(cx).config(cx).unwrap().input_file_paths,
+            [good.to_str().unwrap()]
+        );
+        let dark = Palette::new(cx).dark;
+        w.click("color-mode", cx);
+        assert_ne!(Palette::new(cx).dark, dark);
+        w.click("about", cx);
+        assert!(v.desktop.read(cx).page == Page::About);
+        w.click("back", cx);
+        assert!(v.desktop.read(cx).page == Page::Files);
+        w.click(("remove", 0usize), cx);
+        assert_eq!(w.find("process").disabled(), Some(true));
+        assert!(v.desktop.read(cx).sources.is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn cancel_button_unlocks_the_editor_and_preserves_destinations(cx: &mut TestAppContext) {
+    let v = View::open(cx, (990., 640.), &["meranie_5g.csv"]);
+    let paths = v.frame(cx, |w, cx| {
+        let config = v.desktop.read(cx).config(cx).unwrap();
+        let dest = engine::outputs(&config);
+        for path in &dest {
+            std::fs::write(path, "prior").unwrap();
+        }
+        // Start after the native overwrite confirmation would have run.
+        v.desktop.update(cx, |a, cx| a.process(config, cx));
+        w.render_frame(cx);
+        assert!(w.find("cancel-job").visible());
+        w.click("cancel-job", cx);
+        assert!(v.desktop.read(cx).job.as_ref().unwrap().stop.is_cancelled());
+        dest
+    });
+    cx.dispatcher.advance_clock(Duration::from_secs(1));
+    v.frame(cx, |w, cx| {
+        let app = v.desktop.read(cx);
+        assert!(!app.locked() && app.error.is_none());
+        assert!(app.logs.last().unwrap().contains("zrušené"));
+        assert_ne!(w.find("process").disabled(), Some(true));
+    });
+    for path in paths {
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "prior");
+    }
+}
+
+#[gpui_kit::test]
+fn preview_timeout_allows_retry_and_ignores_outdated_requests(cx: &mut TestAppContext) {
+    let v = View::open(cx, (990., 640.), &["meranie_5g.csv"]);
+    let prepare = |cx: &mut TestAppContext| {
+        v.frame(cx, |_, cx| {
+            v.desktop.update(cx, |app, cx| {
+                app.loading = true;
+                let id = app.generation.fetch_add(1, Ordering::SeqCst) + 1;
+                Desktop::preview_timeout(id, cx)
+            })
+        })
+    };
+    let stale = prepare(cx);
+    cx.dispatcher.advance_clock(Duration::from_secs(299));
+    let current = prepare(cx);
+    cx.dispatcher.advance_clock(Duration::from_secs(2));
+    v.frame(cx, |w, cx| {
+        let app = v.desktop.read(cx);
+        assert!(app.loading && app.error.is_none());
+        assert_eq!(w.find("process").disabled(), Some(true));
+    });
+    cx.dispatcher.advance_clock(Duration::from_secs(298));
+    v.frame(cx, |w, cx| {
+        let app = v.desktop.read(cx);
+        assert!(!app.loading);
+        assert!(app.error.as_ref().unwrap().contains("päť minút"));
+        assert!(app.sources[0].schema.is_none());
+        assert_eq!(w.find("process").disabled(), Some(true));
+        w.click("reload", cx);
+    });
+    v.frame(cx, |w, cx| {
+        let app = v.desktop.read(cx);
+        assert!(app.error.is_none() && !app.loading);
+        assert!(app.sources[0].schema.is_some());
+        assert_ne!(w.find("process").disabled(), Some(true));
+    });
+    drop((stale, current));
+}
+
+#[gpui_kit::test]
+fn preview_reuses_only_unchanged_sources_and_preserves_user_choices(cx: &mut TestAppContext) {
+    let v = View::open(cx, (1240., 828.), &["meranie_lte.csv"]);
+    let extra = v.files.path().join("meranie_5g.csv");
+    std::fs::write(&extra, include_bytes!("../../examples/meranie_5g.csv")).unwrap();
+    let original = v.frame(cx, |w, cx| {
+        v.desktop.update(cx, |app, cx| {
+            let choice = app.sources[0].frequency.clone().unwrap();
+            app.sources[0].technology = "lte".into();
+            app.add(List::Main, vec![extra], w, cx);
+            choice
+        })
+    });
+    v.frame(cx, |w, cx| {
+        let first = &v.desktop.read(cx).sources[0];
+        assert_eq!(first.frequency.as_ref(), Some(&original));
+        assert_eq!(first.technology, "lte");
+        let text = std::fs::read_to_string(&first.path).unwrap();
+        std::fs::write(&first.path, text.replace(";PLMN", ";PLMN;Note")).unwrap();
+        v.desktop.update(cx, |app, cx| app.reload(false, w, cx));
+    });
+    let refreshed = v.frame(cx, |w, cx| {
+        let first = &v.desktop.read(cx).sources[0];
+        assert_ne!(first.frequency.as_ref(), Some(&original));
+        assert_eq!(first.input(cx).frequency_column, "Frequency");
+        assert!(
+            first
+                .schema
+                .as_ref()
+                .unwrap()
+                .columns
+                .iter()
+                .any(|s| s == "Note")
+        );
+        assert_eq!(first.technology, "lte");
+        let refreshed = first.frequency.clone();
+        w.click("reload", cx);
+        refreshed
+    });
+    v.frame(cx, |_, cx| {
+        let first = &v.desktop.read(cx).sources[0];
+        assert_ne!(first.frequency, refreshed);
+        assert_eq!(first.input(cx).frequency_column, "Frequency");
+        assert_eq!(first.technology, "lte");
+    });
+}
+
+#[gpui_kit::test]
+fn offline_map_selects_generated_and_measured_segments_and_can_pan(cx: &mut TestAppContext) {
+    let v = View::open(cx, (990., 640.), &["meranie_5g.csv"]);
+    v.frame(cx, |w, cx| {
+        w.click("Doplniť prázdne zóny a úseky", cx);
+        w.click("process", cx);
+    });
+    v.finished(cx);
+    v.frame(cx, |w, cx| {
+        assert!(w.find("view-map").visible());
+        w.click("view-map", cx);
+        assert!(v.desktop.read(cx).page == Page::Map);
+        let surface = w.find("map-surface");
+        assert_eq!(surface.label(), Some("Mapa meraní · 5 bodov"));
+        assert!(surface.bounds().size.width > px(550.));
+        assert!(surface.bounds().size.height >= px(220.));
+        assert!(w.find("map-reading").bounds().bottom() <= px(640.));
+        assert!(
+            w.find("map-reading")
+                .label()
+                .unwrap()
+                .contains("-91.00 dBm")
+        );
+        w.click("map-next", cx);
+        assert!(
+            w.find("map-reading")
+                .label()
+                .unwrap()
+                .contains("Nevyhovuje")
+        );
+        w.click("map-surface", cx);
+        assert!(w.find("map-reading").label().unwrap().contains("Úsek 2"));
+        assert!(w.find("map-reading").label().unwrap().contains("Doplnené"));
+        w.press("right", cx);
+        assert!(w.find("map-reading").label().unwrap().contains("Úsek 3"));
+        w.press("left", cx);
+        w.click("map-zoom-in", cx);
+        assert_ne!(w.find("map-zoom-out").disabled(), Some(true));
+        let center = surface.bounds().center();
+        // Move the previous point exactly to the centre. Dragging alone
+        // must not select it, but a subsequent click on that spot must.
+        let previous_position = |cx: &App| {
+            v.desktop
+                .read(cx)
+                .result
+                .as_ref()
+                .unwrap()
+                .map
+                .as_ref()
+                .unwrap()
+                .screen_position(1)
+        };
+        let before = previous_position(cx);
+        assert!(before.x < center.x - px(100.));
+        w.drag(before, center, cx);
+        assert!(w.find("map-reading").label().unwrap().contains("Úsek 2"));
+        let after = previous_position(cx);
+        assert!((after.x - center.x).abs() < px(2.));
+        assert!((after.y - center.y).abs() < px(2.));
+        w.click("map-surface", cx);
+        assert!(w.find("map-reading").label().unwrap().contains("Úsek 1"));
+        w.click("map-fit", cx);
+        assert_eq!(w.find("map-zoom-out").disabled(), Some(true));
+        w.click("map-prev", cx);
+        w.click("map-surface", cx);
+        assert!(w.find("map-reading").label().unwrap().contains("Úsek 2"));
+        w.press("escape", cx);
+        assert!(v.desktop.read(cx).page == Page::Results);
+    });
+}
+
+#[gpui_kit::test]
+fn frequency_map_switches_networks_and_preserves_selection(cx: &mut TestAppContext) {
+    let v = View::open(cx, (1240., 828.), &["meranie_lte.csv", "meranie_5g.csv"]);
+    v.frame(cx, |w, cx| {
+        w.click(("mode", 1usize), cx);
+        w.click(("radio", 0usize), cx);
+        w.click(("radio", 3usize), cx);
+        w.click("process", cx);
+    });
+    v.finished(cx);
+    v.frame(cx, |w, cx| {
+        w.click("view-map", cx);
+        assert_eq!(
+            w.find(("map-layer", 0usize)).label(),
+            Some("5G  ·  231 / 1")
+        );
+        assert_eq!(
+            w.find(("map-layer", 1usize)).label(),
+            Some("LTE  ·  231 / 1")
+        );
+        assert!(w.find("map-reading").label().unwrap().contains("Zhoda BW"));
+        w.click("map-next", cx);
+        let nr = w.find("map-reading").label().unwrap().to_owned();
+        w.click(("map-layer", 1usize), cx);
+        let lte = w.find("map-reading").label().unwrap().to_owned();
+        assert_eq!(nr.split(" · ").next(), lte.split(" · ").next());
+        assert_ne!(nr, lte);
+        w.click(("map-layer", 0usize), cx);
+        assert_eq!(nr, w.find("map-reading").label().unwrap());
+        w.click("map-back", cx);
+        assert!(v.desktop.read(cx).page == Page::Results);
+    });
+}

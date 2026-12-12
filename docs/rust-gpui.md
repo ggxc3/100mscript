@@ -1,0 +1,98 @@
+# Rust a GPUI · vývoj a overenie
+
+[Spustenie](../README.md) · [Pravidlá výpočtu](spracovanie.md) · [Ukážka oboch režimov](../examples/AKO_ZACAT.txt)
+
+## Štruktúra
+
+Vstupné body `src/main.rs` a `src/cli.rs` používajú rovnakú knižnicu `measurements`. Výpočty, transformácie aj súbory sú lokálne. Aplikáciu aj nástroj na dávkové spracovanie zostavuje Cargo.
+
+| Časť | Zodpovednosť |
+|---|---|
+| `src/config.rs`, `src/lib.rs` | Konfigurácia, kontroly pred spustením, riadenie spracovania, výsledky |
+| `src/input.rs`, `src/encoding.rs`, `src/record.rs` | Náhľad hlavičky, kódovania, čítanie po blokoch a mapovanie schém |
+| `src/filters.rs`, `src/mobile.rs` | TXT pravidlá, párovanie 5G NR a NSA LTE |
+| `src/timing.rs`, `src/projection.rs`, `src/route.rs` | Časové pásmo a výrezy, prevody súradníc, spoločná geometria trás |
+| `src/standard.rs`, `src/frequency.rs`, `src/export.rs` | Agregácie oboch režimov, súhrny a zápis dvojice výstupov |
+| `src/overview.rs`, `src/desktop/map.rs` | Zber údajov pre vrstvy a interaktívna mapa v súradniciach S-JTSK |
+| `src/desktop` | Natívne rozhranie GPUI cez `gpui-kit`, dialógy `rfd`, asynchrónny náhľad a spracovanie |
+| `assets` | Zdrojová ikona, ikony pre macOS a Windows a kresba pre úvodnú obrazovku |
+| `tests`, `src/desktop/tests.rs` | Regresné scenáre verejného API, CLI a virtuálne okná GPUI |
+
+Väčšina riadkov zariadení má desiatky stĺpcov. Krátke záznamy sa ukladajú do jediného reťazca s 16-bitovými hranicami polí. Pri dlhých riadkoch sa automaticky použije širšia reprezentácia. Frekvenčný režim ponecháva každému súboru jeho schému. Zjednotenie stĺpcov pri zápise potrebuje len pre vybrané merania. Čas a GPS sa prepočítavajú paralelne cez Rayon pri zachovaní vstupného poradia.
+
+## Priebežná kontrola
+
+```sh
+cargo fmt --all --check
+cargo clippy --locked --all-targets --all-features -- -D warnings
+cargo test --locked --all-targets --all-features
+cargo test --locked --no-default-features
+python3 -m unittest discover -s scripts -p 'test_*.py'
+```
+
+`--all-features` zapne aj `ui-tests`. Samostatne sa spustia cez `cargo test --locked --features ui-tests --bin 100mscript`. Testy vykreslia komponenty vo virtuálnych oknách GPUI. Používajú identifikátory skutočných tlačidiel, vstupov a prepínačov. Overujú rozloženie a stav prvkov, stlačenia klávesov, načítanie, výpočet v pozadí, hotové CSV aj čísla v prehľade. Neotvárajú systémové dialógy a nemenia používateľskú schránku. Produkčný balík sa zostavuje s predvolenými funkciami.
+
+### Kontrola exportov bez súkromných dát
+
+Po zostavení CLI sa dajú spustiť aj nezávislé kontroly v Pythone 3.9 alebo novšom. Používajú iba štandardnú knižnicu. Vstupy aj výstupy syntetických scenárov vznikajú v dočasnom priečinku.
+
+```sh
+cargo build --release --locked --no-default-features --bin measure
+python3 scripts/audit_zone_outputs.py
+python3 scripts/audit_exports.py
+```
+
+- [Kontrola zón](../scripts/audit_zone_outputs.py) počíta očakávané priemery a poradie skupín zo zlomkov pre 96 stanovíšť. V 48 nastaveniach LTE a 5G so SINR aj bez neho kontroluje 13 872 víťazných skupín, 12 456 doplnených riadkov a 264 štatistík operátorov. Overí aj pôvodné čísla riadkov a rôzne zápisy čísla kanála, PCI, MCC a MNC.
+- [Kontrola exportov](../scripts/audit_exports.py) preverí presné hranice pásiem a susedné reprezentovateľné čísla. Pri dodaných ôsmich filtroch ide o 69 hraníc a 4 968 riadkov. Očakávanú zhodu operátora počíta z TXT samostatne pomocou `Decimal`.
+- Prepínač `--generated N` nastavuje počet dvojíc náhodne vytvorených trás s pevným počiatočným stavom generátora. Pre každú dvojicu sa skontrolujú dva režimy spracovania a tri geometrie. Predvolených 20 dvojíc dáva 120 dvojíc exportov. Kontrola odvodzuje počty v súhrne JSON z uložených CSV.
+- Prepínač `--tracks N` preverí zarovnanie prekrývajúcich sa trás vrátane rôznych smerov, výpadkov GPS a výrezov. Pri obrátení poradia súborov porovná výsledky vrátane pôvodu meraní. Polohu `segment_0` kontroluje voči koncovým bodom zdrojových trás. Predvolených 15 trás znamená 60 dvojíc exportov.
+
+### Úplná lokálna skúška
+
+Lokálne merania v `data/` nie sú súčasťou distribúcie ani testov CI. Spúšťaj iba voľby, ku ktorým máš pôvodné vstupy. Skripty ukladajú exporty mimo vstupných priečinkov.
+
+```sh
+python3 scripts/audit_exports.py --generated 150 --tracks 60 --real --split --bandwidth
+cargo test --locked --release --test regression local_desktop_map_matches_real_exports -- --ignored --nocapture
+```
+
+| Voľba | Čo sa overuje |
+|---|---|
+| `--real` | Počty zón a riadkov pri 19 scenároch vrátane meraní D1, železníc, NSA LTE a chýbajúcich GPS bodov. Vstupy sú vo funkcii `real_cases`. |
+| `--split` | Rozdelenie dvoch CSV z `data/2100` do 11 častí po 100 000 riadkoch. V oboch prípadoch ostane 678 520 platných meraní. |
+| `--bandwidth` | Sedem nastavení filtrov a BW v troch geometriách nad `data/2100`. [Nezávislá kontrola](../scripts/audit_frequency_outputs.py) preverí 42 CSV, 74 060 riadkov, 222 180 bodov vo výstupoch a 14 254 674 kontrol na vstupných meraniach vrátane 105 403 opráv MNC. |
+| Test mapy | Nad `data/real_test/LTE_D1.csv` a `data/2100` porovná zobrazené polohy, signál a súhrny s 3 964 riadkami zón a 3 072 riadkami frekvencií. |
+
+**Spájanie trás** sa skúša aj na štyroch častiach jednej cesty v `data/new_bad_merge`. Križovatka sama osebe nesmie zjednotiť dve odlišné cesty. Pri úsekoch po 100 m je výsledkom 1 847 obsadených úsekov a 1 852 riadkov LTE, pri 5G je to 1 877 úsekov a 7 387 riadkov. Syntetické testy geometrie v [route.rs](../src/route.rs) preverujú aj uzavretý okruh v 24 poradiach súborov.
+
+**Rozdelenie jedného merania do viacerých súborov** môže zmeniť polohu hraníc úsekov, keďže každý vstup je samostatnou trasou. Na kontrolnej sade je v oboch štvorcových geometriách 3 754 zhodných skupín. Pri úsekoch je z dvoch pôvodných CSV 3 072 skupín a z 11 častí 3 070 skupín.
+
+## Pravidlá pre ďalší vývoj
+
+- `run`, `run_cancellable` a `run_with_map` používajú rovnaké rozhodnutia pri výbere meraní. Mapové vrstvy vznikajú len pre desktop. CLI ich neukladá do JSON.
+- Jeden beh má vlastný objekt `Cancellation`. Po začiatku nahrádzania exportov sa už žiadosť o zrušenie neprijme. Obe výstupné cesty sa kontrolujú voči sebe, vstupom, NSA súborom a aktívnym filtrom vrátane odkazov na ten istý súbor.
+- Výstupy vznikajú v dočasných súboroch v cieľových priečinkoch. Pri zlyhaní druhého premenovania sa aplikácia pokúsi obnoviť pôvodný prvý súbor. Táto ochrana nepokrýva výpadok napájania medzi zápismi.
+- Náhľad používa vlastnú kópiu zoznamu uložených hlavičiek. Starší výsledok ani päťminútový časový limit nesmú prepísať novší výber.
+- Testy GPUI používajú identifikátory komponentov. Pri úprave rozloženia over aj kompaktné okno s rozmermi 990 × 640.
+
+## Balíky a vydanie
+
+Zoznam `include` v `Cargo.toml` určuje obsah zdrojového archívu aj mimo pracovnej kópie Git. Overíš ho cez `cargo package --locked --allow-dirty --list`. Medzi CSV doň patria len `examples/meranie_lte.csv` a `examples/meranie_5g.csv`. Rovnakú kontrolu robí pri oboch ZIP balíkoch `scripts/smoke_package.py`.
+
+Primárne balíky vznikajú na príslušnom systéme. Pre Mac príkaz `bash scripts/package-macos.sh` postaví obe binárky, zabalí filtre do `Contents/Resources`, pridá pôvodnú ikonu a overí lokálny podpis aj ZIP. Spusti ho na architektúre, pre ktorú chceš balík. Vo Windows používaj MSVC x64 s Windows SDK. Po `cargo build --release --locked --bins` spusti `python scripts/distribution.py windows`. ZIP obsahuje aj CLI, priečinky s filtrami a malé ukážky. Samostatný EXE obsahuje iba aplikáciu.
+
+### Voliteľná zostava Windows x64 na Macu
+
+Pre lokálne overenie prenositeľnosti sa dá použiť [cross_windows.py](../scripts/cross_windows.py). Skúšaná kombinácia je Zig 0.16.0 a LLVM 21. Prepínač `--llvm-bin` umožňuje zmeniť východiskové umiestnenie `/opt/homebrew/opt/llvm@21/bin`.
+
+```sh
+rustup target add x86_64-pc-windows-gnu
+cargo fetch --locked --target x86_64-pc-windows-gnu
+python3 scripts/cross_windows.py
+```
+
+Skript používa dočasnú kópiu renderera `gpui-pre-windows 0.3.15` a kontroluje kontrolný súčet upravovaného zdroja. Do EXE vloží HLSL a na Windows ho pri inicializácii odovzdá `D3DCompile`. Vyhne sa tak požiadavke na `fxc.exe` na Macu. Zdroj v Cargo cache, `Cargo.toml` aj `Cargo.lock` projektu zostanú nezmenené. Natívna Windows zostava používa priamo verziu z Cargo bez tejto úpravy. Krížová kompilácia overí zostaviteľnosť. Na overenie zobrazenia, systémových dialógov a ovládača grafiky je potrebné spustenie na Windows.
+
+### CI a manuálne vydanie
+
+[CI](../.github/workflows/ci.yml) na Linuxe kontroluje jadro, exporty CSV a balenie. Na macOS a Windows spúšťa aj testy GPUI a zostavuje prenosné balíky. [Release](../.github/workflows/release.yml) sa spúšťa ručne z vetvy `main`. Verzia vychádza z `Cargo.toml` a `Cargo.lock`. Po úspešných zostavách vytvorí commit s novou verziou, tag a vydanie. Lokálne zostavenie žiadny krok publikovania nespustí.
