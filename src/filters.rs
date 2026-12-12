@@ -59,20 +59,20 @@ fn installation_filters(cwd: &Path, exe: &Path) -> Result<Vec<String>> {
 fn portable_filter_sets_do_not_mix_with_local_overrides() {
     let root = tempfile::tempdir().unwrap();
     let cwd = root.path().join("working");
-    let app = root.path().join("100mscript.app/Contents");
-    let exe = app.join("MacOS/100mscript");
+    let app = root.path().join("100mscript.app").join("Contents");
+    let exe = app.join("MacOS").join("100mscript");
     for folder in [
-        app.join("Resources/filters"),
+        app.join("Resources").join("filters"),
         root.path().join("filtre_5G"),
         cwd.join("filters"),
     ] {
         fs::create_dir_all(&folder).unwrap();
-        fs::write(folder.join("filter.TXT"), "test").unwrap();
+        let expected = folder.join("filter.TXT");
+        fs::write(&expected, "test").unwrap();
         fs::write(folder.join("ignore.csv"), "ignore").unwrap();
-        assert_eq!(
-            installation_filters(&cwd, &exe).unwrap(),
-            [folder.join("filter.TXT").to_string_lossy()]
-        );
+        let found = installation_filters(&cwd, &exe).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(Path::new(&found[0]), expected);
     }
 }
 pub(super) fn paths(c: &Config) -> Result<Vec<String>> {
