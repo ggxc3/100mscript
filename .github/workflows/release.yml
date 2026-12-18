@@ -50,30 +50,27 @@ jobs:
 
   build:
     needs: prepare
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-2022]
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-2022
       - run: python scripts/distribution.py bump patch --version ${{ needs.prepare.outputs.version }}
       - run: cargo test --locked --all-targets --all-features
-      - if: runner.os == 'Windows'
-        run: |
-          cargo build --release --locked --bins
-          python scripts/distribution.py windows
-      - if: runner.os == 'macOS'
-        run: bash scripts/package-macos.sh
+      - run: cargo build --release --locked --bins
+      - run: python scripts/distribution.py windows
       - run: python scripts/smoke_package.py
       - uses: actions/upload-artifact@v4
         with:
-          name: 100mscript-${{ matrix.os }}-${{ needs.prepare.outputs.version }}
-          path: target/dist/*
+          name: 100mscript-windows-2022-${{ needs.prepare.outputs.version }}
+          path: |
+            target/dist/100mscript_${{ needs.prepare.outputs.version }}.exe
+            target/dist/100mscript_${{ needs.prepare.outputs.version }}_windows_x64.zip
           if-no-files-found: error
 
   publish:
@@ -90,13 +87,13 @@ jobs:
           python-version: "3.12"
       - uses: actions/download-artifact@v4
         with:
+          name: 100mscript-windows-2022-${{ needs.prepare.outputs.version }}
           path: target/dist
-          merge-multiple: true
-          pattern: 100mscript-*
       - name: Sign release assets
         env:
           COLLECTOR_SIGNING_KEY: ${{ secrets.COLLECTOR_SIGNING_KEY }}
-        run: bash scripts/sign.sh target/dist/*.exe target/dist/*.zip
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: bash scripts/sign.sh "target/dist/100mscript_${VERSION}.exe" "target/dist/100mscript_${VERSION}_windows_x64.zip"
       - name: Commit and publish the tested version
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
@@ -116,10 +113,9 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
           body: |
-            ZIP obsahuje aplikáciu, nástroj measure, obe sady filtrov a príklady s návodom.
-            Pre Windows je k dispozícii aj samostatný EXE bez priečinkov s filtrami.
-            Verzia pre macOS má lokálny podpis bez notarizácie.
+            ZIP pre Windows x64 obsahuje aplikáciu, nástroj measure, obe sady filtrov a príklady s návodom.
+            Samostatný súbor EXE neobsahuje priečinky s filtrami.
           files: |
             target/dist/100mscript_*.exe
-            target/dist/100mscript_*.zip
+            target/dist/100mscript_*_windows_x64.zip
             target/dist/100mscript_*.sig

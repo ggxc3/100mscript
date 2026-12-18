@@ -11,7 +11,7 @@
 
 ## Prvé spustenie
 
-Rozbaľ celý ZIP. Na Macu otvor `100mscript.app`, vo Windows `100mscript.exe`. Prenosný balík obsahuje aj `measure`, filtre a [dve krátke skúšky na ukážkových dátach](examples/AKO_ZACAT.txt). Samostatný súbor EXE potrebuje priečinky `filters` a `filtre_5G` vedľa aplikácie, ak chceš používať dodané pravidlá.
+Rozbaľ celý ZIP pre Windows x64 a otvor `100mscript.exe`. Prenosný balík obsahuje aj `measure.exe`, filtre a [dve krátke skúšky na ukážkových dátach](examples/AKO_ZACAT.txt). Samostatný súbor EXE potrebuje priečinky `filters` a `filtre_5G` vedľa aplikácie, ak chceš používať dodané pravidlá.
 
 1. Vyber režim a na kartu **Súbory** pridaj jeden alebo viac CSV oddelených bodkočiarkou. Súbory môžeš vybrať v dialógu alebo pretiahnuť do okna.
 2. Vo frekvenčnom režime potvrď pri každom súbore technológiu a stĺpec **v Hz**. Typicky ide o `Frequency` pri LTE a `SSRef` pri 5G. Čísla kanálov `EARFCN` a `NR-ARFCN` patria do štandardného spracovania.
@@ -43,7 +43,7 @@ cargo run --release --locked
 cargo run --release --locked -- --compact examples/meranie_5g.csv
 ```
 
-Na zostavenie balíka pre macOS spusti `bash scripts/package-macos.sh`. Vznikne `target/release/100mscript.app` a ZIP v `target/dist`. Aplikácia má lokálny podpis bez notarizácie.
+Na Macu môžeš aplikáciu vyvíjať a testovať lokálne. Voliteľný príkaz `bash scripts/package-macos.sh` vytvorí `target/release/100mscript.app` a ZIP v `target/dist`. Aplikácia má lokálny podpis bez notarizácie.
 
 Vo Windows zostav obe binárky a vytvor ZIP pomocou Pythonu 3.
 
@@ -83,6 +83,6 @@ Autor · Jakub Vysocan
 
 ## Vydania
 
-Používa sa stabilný Rust od 1.100.1, GPUI 0.3 a GPUI Kit 1.0.
+GitHub Actions zostavuje aplikáciu iba pre Windows x64. Vydanie obsahuje prenosný ZIP a samostatný EXE. Používa sa stabilný Rust od 1.100.1, GPUI 0.3 a GPUI Kit 1.0.
 
 Ku každému balíku patrí súbor `.sig` s podpisom Ed25519 nad výstupom `shasum -a 256` pre samotný názov súboru (bez cesty). Vydanie vyžaduje súkromný kľúč vo formáte PEM v GitHub Actions secret `COLLECTOR_SIGNING_KEY`. Podpis balíka je nezávislý od systémového podpisu aplikácie.

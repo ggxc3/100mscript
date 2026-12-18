@@ -95,4 +95,6 @@ Skript používa dočasnú kópiu renderera `gpui-pre-windows 0.3.15` a kontrolu
 
 ### CI a manuálne vydanie
 
-[CI](../.github/workflows/ci.yml) na Linuxe kontroluje jadro, exporty CSV a balenie. Na macOS a Windows spúšťa aj testy GPUI a zostavuje prenosné balíky. [Release](../.github/workflows/release.yml) sa spúšťa ručne z vetvy `main`. Verzia vychádza z `Cargo.toml` a `Cargo.lock`. Po úspešných zostavách vytvorí commit s novou verziou, tag a vydanie. Lokálne zostavenie žiadny krok publikovania nespustí.
+[CI](../.github/workflows/ci.yml) spúšťa kontroly jadra, GPUI, exportov CSV a balenia v jednom behu na Windows x64. Pri kontrole exportov používa ten istý `measure.exe`, ktorý sa pribalí do ZIPu. Na Macu sa vývoj aj testovanie robia lokálne.
+
+[Release](../.github/workflows/release.yml) sa spúšťa ručne z vetvy `main`. Verzia vychádza z `Cargo.toml` a `Cargo.lock`. Po úspešnej zostave pre Windows workflow podpíše EXE a ZIP, vytvorí commit s novou verziou, tag a vydanie. Lokálne zostavenie žiadny krok publikovania nespustí.
