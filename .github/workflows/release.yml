@@ -93,6 +93,10 @@ jobs:
           path: target/dist
           merge-multiple: true
           pattern: 100mscript-*
+      - name: Sign release assets
+        env:
+          COLLECTOR_SIGNING_KEY: ${{ secrets.COLLECTOR_SIGNING_KEY }}
+        run: bash scripts/sign.sh target/dist/*.exe target/dist/*.zip
       - name: Commit and publish the tested version
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
@@ -118,3 +122,4 @@ jobs:
           files: |
             target/dist/100mscript_*.exe
             target/dist/100mscript_*.zip
+            target/dist/100mscript_*.sig

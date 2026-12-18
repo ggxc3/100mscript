@@ -80,3 +80,9 @@ cargo test --locked --no-default-features
 [Vývoj v Ruste a GPUI](docs/rust-gpui.md) opisuje štruktúru projektu, kontroly CSV, zostavovanie pre Windows z Macu a postup vydania. Python sa používa iba na pomocné kontroly a balenie. Na spustenie aplikácie aj CLI stačí rozbaliť príslušný balík.
 
 Autor · Jakub Vysocan
+
+## Vydania
+
+Používa sa stabilný Rust od 1.100.1, GPUI 0.3 a GPUI Kit 1.0.
+
+Ku každému balíku patrí súbor `.sig` s podpisom Ed25519 nad výstupom `shasum -a 256` pre samotný názov súboru (bez cesty). Vydanie vyžaduje súkromný kľúč vo formáte PEM v GitHub Actions secret `COLLECTOR_SIGNING_KEY`. Podpis balíka je nezávislý od systémového podpisu aplikácie.

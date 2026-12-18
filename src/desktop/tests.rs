@@ -2,8 +2,7 @@
 //! These tests never open a native file picker or touch the system clipboard.
 use super::*;
 use gpui_kit::{
-    AnyWindowHandle, AppContext, Bounds, TestAppContext, WindowBounds, WindowOptions, size,
-    test::TestWindowExt,
+    AnyWindowHandle, AppContext, TestAppContext, base::Root, size, test::TestWindowExt,
 };
 
 struct View {
@@ -29,19 +28,19 @@ impl View {
                 path
             })
             .collect();
-        let (window, desktop) = cx.update(|cx| {
+        cx.update(|cx| {
             gpui_kit::init(cx);
             setup(cx);
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds {
-                    origin: Default::default(),
-                    size: size(px(size_px.0), px(size_px.1)),
-                })),
-                ..Default::default()
-            };
-            gpui_kit::open_window(options, cx, |w, cx| cx.new(|cx| Desktop::new(paths, w, cx)))
-                .unwrap()
         });
+        let mut content = None;
+        let window = cx
+            .open_window(size(px(size_px.0), px(size_px.1)), |w, cx| {
+                let view = cx.new(|cx| Desktop::new(paths, w, cx));
+                content = Some(view.clone());
+                Root::new(view, w, cx)
+            })
+            .into();
+        let desktop = content.unwrap();
         cx.run_until_parked();
         let view = Self {
             window,

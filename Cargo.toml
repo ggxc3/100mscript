@@ -2,6 +2,7 @@
 name = "measure-desktop"
 version = "0.4.0"
 edition = "2024"
+rust-version = "1.100.1"
 description = "100mscript – spracovanie meraní mobilných sietí"
 authors = ["Jakub Vysocan"]
 repository = "https://github.com/ggxc3/100mscript"
@@ -38,7 +39,7 @@ ui-tests = ["desktop", "gpui-kit/test-support"]
 anyhow = "1"
 csv = "1.4"
 encoding_rs = "0.8"
-gpui-kit = { version = "=0.12.0", optional = true }
+gpui-kit = { version = "1.0", optional = true }
 jiff = { version = "1.1", features = ["tzdb-bundle-always"] }
 rayon = "1"
 regex = "1"

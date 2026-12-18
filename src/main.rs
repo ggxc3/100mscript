@@ -43,14 +43,17 @@ fn main() {
                 window.set_window_title("100mscript");
                 cx.new(|cx| desktop::Desktop::new(inputs, window, cx))
             });
-            if let Err(e) = result {
-                rfd::MessageDialog::new()
-                    .set_title("100mscript")
-                    .set_description(format!("Okno sa nepodarilo otvoriť.\n{e:#}"))
-                    .set_level(rfd::MessageLevel::Error)
-                    .show();
-                cx.quit();
-            }
+            cx.spawn(async move |cx| {
+                if let Err(e) = result.await {
+                    rfd::MessageDialog::new()
+                        .set_title("100mscript")
+                        .set_description(format!("Okno sa nepodarilo otvoriť.\n{e:#}"))
+                        .set_level(rfd::MessageLevel::Error)
+                        .show();
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit()
