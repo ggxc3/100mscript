@@ -92,6 +92,15 @@ fn check_frequencies(summary: &Summary, layers: &[MapLayer]) {
                 let item = expected
                     .remove(&key)
                     .expect("channel location missing from export");
+                let channels = &layer.channels[&marker.cell];
+                assert_eq!(channels.len(), item.total);
+                assert!(channels.iter().all(|c| c.hz > 0. && c.samples > 0));
+                assert_eq!(
+                    channels.iter().map(|c| c.samples).sum::<usize>(),
+                    marker.detail.samples
+                );
+                assert_eq!(channels.iter().filter(|c| c.matching).count(), item.center);
+                assert_eq!(channels.iter().filter(|c| c.matching_bw).count(), item.wide);
                 assert_eq!(
                     marker.reading,
                     Reading::Frequencies {
@@ -235,6 +244,35 @@ fn local_desktop_map_matches_real_exports() {
         .collect();
     paths.sort();
     assert_eq!(paths.len(), 2);
+    for path in paths
+        .iter()
+        .map(|p| p.to_str().unwrap())
+        .chain([c.file_path.as_str()])
+    {
+        let schema = measurements::preview(path).unwrap();
+        let total = fs::read(path)
+            .unwrap()
+            .split(|&b| b == b'\n')
+            .skip(schema.header_line + 1)
+            .filter(|line| !line.trim_ascii().is_empty())
+            .count();
+        let obs = measurements::read_observations(
+            &measurements::MapInput {
+                path: path.to_owned(),
+                ..Default::default()
+            },
+            &Cancellation::default(),
+        )
+        .unwrap();
+        assert_eq!(total, obs.points.len() + obs.skipped_gps);
+        assert!(!obs.points.is_empty());
+        assert!(obs.points.windows(2).all(|p| p[0].row < p[1].row));
+        eprintln!(
+            "{} displayed, {} with missing GPS",
+            obs.points.len(),
+            obs.skipped_gps
+        );
+    }
     c.frequency_inputs = paths
         .iter()
         .map(|p| {

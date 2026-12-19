@@ -517,17 +517,7 @@ fn offline_map_selects_generated_and_measured_segments_and_can_pan(cx: &mut Test
         let center = surface.bounds().center();
         // Move the previous point exactly to the centre. Dragging alone
         // must not select it, but a subsequent click on that spot must.
-        let previous_position = |cx: &App| {
-            v.desktop
-                .read(cx)
-                .result
-                .as_ref()
-                .unwrap()
-                .map
-                .as_ref()
-                .unwrap()
-                .screen_position(1)
-        };
+        let previous_position = |cx: &App| v.desktop.read(cx).map_position(1);
         let before = previous_position(cx);
         assert!(before.x < center.x - px(100.));
         w.drag(before, center, cx);
@@ -538,7 +528,14 @@ fn offline_map_selects_generated_and_measured_segments_and_can_pan(cx: &mut Test
         w.click("map-surface", cx);
         assert!(w.find("map-reading").label().unwrap().contains("Úsek 1"));
         w.click("map-fit", cx);
+        let fitted = previous_position(cx);
+        assert_ne!(w.find("map-zoom-out").disabled(), Some(true));
+        w.click("map-zoom-out", cx);
+        assert!(previous_position(cx).x > fitted.x);
+        w.click("map-country", cx);
         assert_eq!(w.find("map-zoom-out").disabled(), Some(true));
+        w.click("map-fit", cx);
+        assert_eq!(previous_position(cx), fitted);
         w.click("map-prev", cx);
         w.click("map-surface", cx);
         assert!(w.find("map-reading").label().unwrap().contains("Úsek 2"));
@@ -679,7 +676,7 @@ fn area_form_runs_through_qgis_results_and_switches_environment(cx: &mut TestApp
     let grid = v.files.path().join("grid.csv");
     std::fs::write(
         &grid,
-        "ID,POCET_OBYV,X_UTM,Y_UTM\n41,90,209900,5339200\n42,10,210000,5339200",
+        "ID,POCET_OBYV,X_UTM,Y_UTM\n41,90,209900,5339200\n42,10,210000,5339200\n43,500,210100,5339200",
     )
     .unwrap();
     v.frame(cx, |w, cx| {
@@ -692,6 +689,38 @@ fn area_form_runs_through_qgis_results_and_switches_environment(cx: &mut TestApp
         assert_eq!(c.task(), Mode::Area);
         assert_eq!(c.coverage.building_db, 30.);
         assert_eq!(c.column_mapping_names["frequency"], "Frequency");
+        w.click(("page", Page::Map as usize), cx);
+    });
+    v.frame(cx, |w, cx| w.click("map-reference", cx));
+    v.frame(cx, |w, cx| {
+        assert_eq!(
+            w.find("map-reference-info").label(),
+            Some("Zóny v mriežke · 3")
+        );
+        assert!(w.find("map-reading").label().unwrap().contains("Zóna 41"));
+        w.click("map-grid-fit", cx);
+        let definition =
+            engine::ReferenceGrid::read(grid.to_str().unwrap(), "", &Default::default()).unwrap();
+        let mut missing = None;
+        let [a, _, b, _] = definition.corners();
+        definition.visit(a, b, |cell| {
+            if cell.id == 43 {
+                missing = Some(cell.projected())
+            }
+        });
+        let at = v.desktop.read(cx).screen_at(missing.unwrap());
+        w.click_at(
+            "map-surface",
+            at - w.find("map-surface").bounds().origin,
+            cx,
+        );
+        assert_eq!(
+            w.find("map-reference-cell").label(),
+            Some("Zóna 43 · 500 obyv.")
+        );
+        w.click("map-reference-close", cx);
+        w.click("map-back", cx);
+        assert_eq!(v.desktop.read(cx).page, Page::Mapping);
         w.click("process", cx);
     });
     let s = v.finished(cx);
@@ -719,6 +748,33 @@ fn area_form_runs_through_qgis_results_and_switches_environment(cx: &mut TestApp
                 .unwrap()
                 .contains("Nevyhovuje")
         );
+        w.click("map-both", cx);
+    });
+    v.frame(cx, |w, cx| {
+        assert_eq!(w.find("map-surface").label(), Some("Mapa meraní · 6 bodov"));
+        w.click("map-reference", cx);
+    });
+    v.frame(cx, |w, cx| {
+        assert_eq!(
+            w.find("map-reference-info").label(),
+            Some("Zóny v mriežke · 3")
+        );
+        assert!(
+            w.find("map-reading")
+                .label()
+                .unwrap()
+                .contains("Obyvatelia zóny · 90")
+        );
+        w.click("map-grid-fit", cx);
+        w.click("map-surface", cx);
+        assert!(
+            w.find("map-reading")
+                .label()
+                .unwrap()
+                .contains("Zóna ID 42")
+        );
+        w.click("map-results", cx);
+        assert_eq!(w.find("map-surface").label(), Some("Mapa meraní · 2 body"));
     });
 }
 
@@ -927,4 +983,171 @@ fn area_nsa_protocol_from_three_technologies_and_companion_gsm_selection(cx: &mu
     assert_eq!(sh.cell("F7").unwrap().value_number(), Some(0.1));
     assert_eq!(sh.cell("F19").unwrap().value_number(), Some(0.9));
     assert_eq!(sh.cell("B20").unwrap().value(), "2/100");
+}
+
+#[gpui_kit::test]
+fn map_shows_every_fix_before_export_and_cycles_matching_locations(cx: &mut TestAppContext) {
+    let v = View::open(cx, (990., 640.), &["meranie_lte.csv", "meranie_5g.csv"]);
+    let path = v.files.path().join("meranie_lte.csv");
+    let row = engine::read_observations(
+        &engine::MapInput {
+            path: path.to_str().unwrap().into(),
+            ..Default::default()
+        },
+        &Default::default(),
+    )
+    .unwrap()
+    .points[0];
+    v.frame(cx, |w, cx| {
+        w.click(("mode", 0usize), cx);
+        w.click(("geometry", 1usize), cx);
+        w.click(("page", Page::Map as usize), cx);
+    });
+    v.frame(cx, |w, cx| {
+        assert_eq!(w.find("map-surface").label(), Some("Mapa meraní · 8 bodov"));
+        assert_eq!(
+            w.find("map-count").label(),
+            Some("Body s GPS · 8   /   Preskočené GPS · 0")
+        );
+        assert_eq!(w.find("map-both").disabled(), Some(true));
+        assert_eq!(w.find("map-results").disabled(), Some(true));
+        assert!(w.find("map-file").visible());
+        assert!(w.find("map-network").visible());
+        let info = w.find("map-reading");
+        let text = info.label().unwrap();
+        assert!(
+            text.contains("231 / 3") && text.contains("PCI 31") && text.contains("-96.00 dBm"),
+            "{text}"
+        );
+        let at = |w: &Window, cx: &App| {
+            v.desktop.read(cx).screen_at((row.east, row.north))
+                - w.find("map-surface").bounds().origin
+        };
+        let offset = at(w, cx);
+        w.click_at("map-surface", offset, cx);
+        let info = w.find("map-reading");
+        let text = info.label().unwrap();
+        assert!(
+            text.contains("meranie_5g.csv") && text.contains("-92.00 dBm"),
+            "{text}"
+        );
+        w.click_at("map-surface", offset, cx);
+        assert!(
+            w.find("map-reading")
+                .label()
+                .unwrap()
+                .contains("meranie_lte.csv")
+        );
+        w.press("right", cx);
+        assert!(w.find("map-reading").label().unwrap().contains("riadok 3"));
+        w.click("map-reference", cx);
+        assert!(
+            w.find("map-reference-info")
+                .label()
+                .unwrap()
+                .contains("100 m")
+        );
+        assert!(w.find("map-reading").label().unwrap().contains("Štvorec"));
+        let (x, y) = row.outline(100.)[0];
+        let inside = v.desktop.read(cx).screen_at((x + 7., y + 7.));
+        assert!((inside.y - w.find("map-surface").bounds().origin.y - at(w, cx).y).abs() > px(16.));
+        w.click_at(
+            "map-surface",
+            inside - w.find("map-surface").bounds().origin,
+            cx,
+        );
+        assert!(w.find("map-reading").label().unwrap().contains("riadok 2"));
+        w.click("map-base", cx);
+        w.click("map-grid", cx);
+        w.click("map-power", cx);
+        let before = at(w, cx);
+        w.scroll(
+            "map-surface",
+            gpui_kit::ScrollDelta::Lines(gpui_kit::point(0., 3.)),
+            cx,
+        );
+        assert_ne!(before, at(w, cx));
+        w.press("0", cx);
+        assert_eq!(before, at(w, cx));
+        w.press("escape", cx);
+        assert_eq!(v.desktop.read(cx).page, Page::Files);
+    });
+    assert_eq!(std::fs::read_dir(v.files.path()).unwrap().count(), 2);
+}
+
+#[gpui_kit::test]
+fn imported_and_processed_layers_share_a_view_only_for_matching_inputs(cx: &mut TestAppContext) {
+    let v = View::open(cx, (1240., 828.), &["meranie_5g.csv"]);
+    v.frame(cx, |w, cx| {
+        w.click(("mode", 0usize), cx);
+        w.click("Doplniť prázdne zóny a úseky", cx);
+        w.click("process", cx);
+    });
+    v.finished(cx);
+    v.frame(cx, |w, cx| {
+        w.click("view-map", cx);
+        assert_ne!(w.find("map-both").disabled(), Some(true));
+        w.click("map-both", cx);
+    });
+    v.frame(cx, |w, cx| {
+        assert_eq!(w.find("map-surface").label(), Some("Mapa meraní · 9 bodov"));
+        w.click("map-zoom-in", cx);
+        let first = v.desktop.read(cx).map_position(0);
+        w.click("map-raw", cx);
+        assert_eq!(v.desktop.read(cx).map_position(0), first);
+        assert_eq!(w.find("map-surface").label(), Some("Mapa meraní · 4 body"));
+        assert!(
+            w.find("map-reading")
+                .label()
+                .unwrap()
+                .contains("-92.00 dBm")
+        );
+        w.click("map-results", cx);
+        assert_eq!(v.desktop.read(cx).map_position(0), first);
+        assert_eq!(w.find("map-surface").label(), Some("Mapa meraní · 5 bodov"));
+        w.click("map-raw", cx);
+        let file = v.files.path().join("meranie_5g.csv");
+        let mut data = std::fs::read_to_string(&file).unwrap();
+        data.push_str("\n10.9.2026;14:00:38;48.14;17.107;231;1;54;424000;2120000000;-82;12\n");
+        std::fs::write(file, data).unwrap();
+        w.click("map-refresh", cx);
+    });
+    v.frame(cx, |w, cx| {
+        assert_eq!(w.find("map-surface").label(), Some("Mapa meraní · 5 bodov"));
+        assert_eq!(w.find("map-both").disabled(), Some(true));
+        w.click("map-results", cx);
+        assert!(
+            w.find("map-reading")
+                .label()
+                .unwrap()
+                .contains("-91.00 dBm")
+        );
+        w.click("map-back", cx);
+        assert_eq!(v.desktop.read(cx).page, Page::Results);
+    });
+}
+
+#[gpui_kit::test]
+fn map_accepts_gps_only_and_a_broken_source_does_not_hide_valid_points(cx: &mut TestAppContext) {
+    let v = View::open(cx, (990., 640.), &[]);
+    v.frame(cx, |w, cx| {
+        w.click(("page", Page::Map as usize), cx);
+        assert!(w.find("map-add").visible());
+        let paths = ["gps.csv", "broken.csv", "gps2.csv"].map(|name| v.files.path().join(name));
+        std::fs::write(&paths[0], "Lat;Lng\n48.14;17.10\n0;0\n48.14;17.102\n").unwrap();
+        std::fs::write(&paths[1], "Time;Noise\n12;13\n").unwrap();
+        std::fs::write(&paths[2], "Latitude;Longitude\n48.142;17.10\n").unwrap();
+        v.desktop
+            .update(cx, |a, cx| a.add(List::Main, paths.to_vec(), w, cx));
+    });
+    v.frame(cx, |w, cx| {
+        assert_eq!(
+            w.find("map-count").label(),
+            Some("Body s GPS · 3   /   Preskočené GPS · 1")
+        );
+        assert_eq!(w.find("process").disabled(), Some(true));
+        w.click("map-next", cx);
+        w.click("map-next", cx);
+        assert!(w.find("map-reading").label().unwrap().contains("gps2.csv"));
+    });
 }

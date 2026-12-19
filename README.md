@@ -28,7 +28,9 @@ Výsledky sa predvolene uložia vedľa prvého vstupu. Aplikácia sa pred nahrad
 
 Na karte **Výsledky** uvidíš počty a podiely vyhovujúcich zón za každého operátora alebo zhodu operátora v strede a na okrajoch pásma podľa technológie. Priebeh, časy spracovania a chybové hlásenia nájdeš v **Denníku**, ktorý sa dá skopírovať alebo uložiť ako TXT.
 
-Tlačidlo **Mapa** otvorí priestorový náhľad výsledkov bez internetového pripojenia. Vyber sieť a klikni na bod alebo sa presúvaj šípkami ← a →. Uvidíš GPS súradnice, silu signálu a vyhodnotenie. Tlačidlami **+** a **−** zmeníš mierku. Priblíženú mapu môžeš posúvať ťahaním. Kláves **Esc** ťa vráti k súhrnu.
+Na karte **[Mapa](docs/mapa.md) → Merania** uvidíš GPS body hneď po pridaní CSV. Pri štvorcoch alebo území zapni **Zóny**. Po spracovaní môžeš vybrať **Výsledky** alebo **Spolu** a porovnať pôvodné merania s výsledkom konkrétnej siete. Klikni na bod, šípkami ← a → prechádzaj záznamy, kolieskom približuj a ťahaním posúvaj mapu. **0** obnoví pohľad na všetky zobrazené body.
+
+Podklad Slovenska funguje offline. Mapové údaje pochádzajú z [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright) pod licenciou ODbL 1.0. [Zdroj, dátum a formát podkladu](docs/mapa.md#podklad-slovenska).
 
 | Akcia | macOS | Windows |
 |---|---|---|

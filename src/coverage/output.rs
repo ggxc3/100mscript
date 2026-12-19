@@ -237,7 +237,15 @@ pub(super) fn write(
                     } else {
                         Reading::Generated
                     };
-                    plot.record((&mcc, &mnc), Some(tech.label()), zone, site.xy, reading);
+                    let marker =
+                        plot.record((&mcc, &mnc), Some(tech.label()), zone, site.xy, reading);
+                    marker.detail = MarkerDetail {
+                        samples: w.map_or(0, |v| v.count),
+                        frequency_hz: w.and_then(|v| v.hz),
+                        pci: w.and_then(|v| v.pci),
+                        nr: w.filter(|_| nsa || tech == Technology::Lte).map(|v| v.nr),
+                        area: site.cell.map(|cell| (cell.center, cell.residents)),
+                    };
                 }
                 out.exported_rows += 1;
                 out.generated_rows += usize::from(missing);

@@ -19,7 +19,8 @@ Na kontrolu frekvencií a okrajov pásma slúži samostatný režim **Frekvencie
 2. V **Mapovaní** skontroluj polohu, sieť, frekvenciu, PCI a signál. Pri GSM vyber druh výkonu. Pri 5G majú RSRP a SINR pochádzať z tej istej dvojice. 100mscript na začiatku ponúkne výkon −110 dBm a pri LTE a 5G aj SINR −5 dB. Ide o zmeniteľné východiskové hodnoty. **Pred hodnotením zadaj prahy pre konkrétne meranie** vrátane GSM a doplnkového LTE, ak sú súčasťou protokolu.
 3. Na karte **Filtre** skontroluj sady TXT. Pri vypnutí filtrov sa ponechá sieť z merania. **Započítať zdieľanie siete** ponechá pri zmene siete aj výsledok pôvodnému operátorovi.
 4. Vyplň údaje potrebné pre vybraný typ merania. Pri obci pridaj mriežku. Ak potrebuješ protokol, zapni **Vyplniť šablónu Excelu** a pridaj podklady podľa [typu šablóny](#protokoly-v-exceli).
-5. Skontroluj vstupy, prahy, korekcie a výstupné cesty. Klikni na **Spustiť spracovanie**. Vo **Výsledkoch** skontroluj počty neplatných a nepriradených riadkov aj podiely jednotlivých sietí. **Mapa** umožňuje prepínať siete a hodnotenie vonku a vnútri.
+5. Otvor **[Mapa](mapa.md) → Merania** a skontroluj polohu bodov. V režime územia zapni **Zóny** a klikni na plochu štvorca. Over jeho ID, kód obce a počet obyvateľov. Výber na mape nemení zoznam navštívených zón.
+6. Skontroluj vstupy, prahy, korekcie a výstupné cesty. Klikni na **Spustiť spracovanie**. Vo **Výsledkoch** skontroluj počty neplatných a nepriradených riadkov aj podiely jednotlivých sietí. Na mape prepínaj siete a hodnotenie vonku a vnútri. **Spolu** zobrazí aj pôvodné merania pred vyradením neplatných vzoriek a aplikovaním pravidiel.
 
 ### Príklad obce
 

@@ -81,6 +81,8 @@ mod exports;
 mod frequencies;
 #[path = "common/mobile.rs"]
 mod mobile;
+#[path = "common/observations.rs"]
+mod observations;
 #[path = "common/overview.rs"]
 mod overview;
 #[path = "common/standard.rs"]

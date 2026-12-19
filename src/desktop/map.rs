@@ -1,137 +1,163 @@
-//! Offline map of exported areas. The plot uses metre coordinates directly,
-//! with one colour per outcome and no invented line across missing fixes.
+//! Offline map. The input preview and the immutable result of a completed
+//! calculation are separate layers and share a single metric viewport.
 use super::*;
 use engine::{MapLayer, Marker, Reading, local_fields};
 use gpui_kit::{
-    Bounds, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role,
-    TestSupportExt, canvas, fill, point, size,
+    Bounds, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PinchEvent,
+    Pixels, Point, Role, ScrollDelta, ScrollEvent, TestSupportExt, canvas, fill, point, size,
 };
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+mod basemap;
+mod camera;
+mod measurements;
+mod paint;
+mod panel;
+mod reference;
+mod route;
+use camera::{Camera, Drag, Extent, View, XY, contains};
+use measurements::Raw;
+pub(super) use measurements::{Inputs, Version};
+use paint::{polygon, segment};
 
 type Screen = Point<Pixels>;
 type Frame = Bounds<Pixels>;
-const MAX_ZOOM: u8 = 10;
-const PAD: f64 = 26.;
-
-#[derive(Clone, Copy)]
-struct Camera {
-    min: (f64, f64),
-    max: (f64, f64),
-    center: (f64, f64),
-    step: u8,
-    size_m: f64,
+fn screen_distance(a: Screen, b: Screen) -> f32 {
+    f32::from(a.x - b.x).hypot(f32::from(a.y - b.y))
 }
 
-impl Camera {
-    fn fit(layers: &[MapLayer], size_m: f64) -> Self {
-        let mut min = (f64::INFINITY, f64::INFINITY);
-        let mut max = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for m in layers.iter().flat_map(|l| &l.points) {
-            min.0 = min.0.min(m.east);
-            min.1 = min.1.min(m.north);
-            max.0 = max.0.max(m.east);
-            max.1 = max.1.max(m.north);
-        }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Raw,
+    Results,
+    Both,
+}
+
+pub(super) struct MapState {
+    stage: Stage,
+    back: Page,
+    inspect_raw: bool,
+    camera: Camera,
+    frame: Rc<Cell<Frame>>,
+    drag: Option<Drag>,
+    atlas: Rc<RefCell<basemap::Atlas>>,
+    base: bool,
+    grid: bool,
+    shapes: bool,
+    signal: bool,
+    preview: reference::Preview,
+    raw: Option<Raw>,
+    inputs: Option<Inputs>,
+    reader: Option<engine::Cancellation>,
+    failure: Option<String>,
+}
+
+impl Default for MapState {
+    fn default() -> Self {
         Self {
-            min,
-            max,
-            center: ((min.0 + max.0) / 2., (min.1 + max.1) / 2.),
-            step: 0,
-            size_m,
-        }
-    }
-
-    fn scale(&self, frame: Frame) -> f64 {
-        let axis = |width: Pixels, length: f64| {
-            (f64::from(f32::from(width)) - 2. * PAD).max(1.) / length.max(self.size_m).max(0.01)
-        };
-        let x = axis(frame.size.width, self.max.0 - self.min.0);
-        let y = axis(frame.size.height, self.max.1 - self.min.1);
-        x.min(y) * f64::from(1u32 << self.step)
-    }
-
-    fn focus(&mut self, m: Marker) {
-        self.center = (m.east, m.north);
-    }
-
-    fn reset(&mut self) {
-        self.step = 0;
-        self.center = (
-            (self.min.0 + self.max.0) / 2.,
-            (self.min.1 + self.max.1) / 2.,
-        );
-    }
-
-    fn pan(&mut self, drag: Drag, now: Screen, frame: Frame) {
-        let s = self.scale(frame);
-        self.center.0 = (drag.center.0 - f64::from(f32::from(now.x - drag.start.x)) / s)
-            .clamp(self.min.0, self.max.0);
-        self.center.1 = (drag.center.1 + f64::from(f32::from(now.y - drag.start.y)) / s)
-            .clamp(self.min.1, self.max.1);
-    }
-
-    fn project(&self, frame: Frame) -> impl Fn(&Marker) -> Screen + use<> {
-        let scale = self.scale(frame);
-        let origin = frame.center();
-        let (x, y) = self.center;
-        move |m| {
-            point(
-                origin.x + px(((m.east - x) * scale) as f32),
-                origin.y - px(((m.north - y) * scale) as f32),
-            )
+            stage: Stage::Raw,
+            back: Page::Files,
+            inspect_raw: true,
+            camera: Camera::default(),
+            frame: Default::default(),
+            drag: None,
+            atlas: Default::default(),
+            base: true,
+            grid: false,
+            shapes: true,
+            signal: true,
+            preview: Default::default(),
+            raw: None,
+            inputs: None,
+            reader: None,
+            failure: None,
         }
     }
 }
-
-#[derive(Clone, Copy)]
-struct Drag {
-    start: Screen,
-    center: (f64, f64),
-    moved: bool,
+impl Drop for MapState {
+    fn drop(&mut self) {
+        if let Some(task) = self.reader.take() {
+            task.cancel();
+        }
+    }
 }
-
+impl MapState {
+    fn check_version(&mut self, result: Option<&Finished>) {
+        if self.stage != Stage::Both {
+            return;
+        }
+        let Some(done) = result else { return };
+        if self.inputs.as_ref() != Some(&done.map_inputs)
+            || done.map_version.is_none()
+            || self.raw.as_ref().and_then(|r| r.version.as_ref()) != done.map_version.as_ref()
+        {
+            self.stage = Stage::Raw;
+            self.inspect_raw = true;
+            self.failure =
+                Some("Vstupy sa zmenili. Pre spoločnú mapu spusti výpočet znova.".into());
+        }
+    }
+}
+#[derive(Clone)]
 pub(super) struct Plot {
     layers: Arc<Vec<MapLayer>>,
     selected: usize,
     layer: usize,
     segmented: bool,
+    task: Mode,
     filters: bool,
     indoor: bool,
-    camera: Camera,
-    frame: Rc<Cell<Frame>>,
-    drag: Option<Drag>,
+    size_m: f64,
+    extent: Extent,
 }
 
 impl Plot {
-    pub fn new(layers: Vec<MapLayer>, segmented: bool, size_m: f64, filters: bool) -> Option<Self> {
+    pub fn new(
+        mut layers: Vec<MapLayer>,
+        task: Mode,
+        segmented: bool,
+        size_m: f64,
+        filters: bool,
+    ) -> Option<Self> {
+        layers.retain(|l| !l.points.is_empty());
         if layers.is_empty() {
             return None;
         }
-        let camera = Camera::fit(&layers, size_m);
+        let mut extent = Extent::default();
+        for m in layers.iter().flat_map(|l| &l.points) {
+            extent.add((m.east, m.north));
+            if !segmented && !matches!(task, Mode::Area | Mode::Points) {
+                for corner in m.outline(size_m) {
+                    extent.add(corner);
+                }
+            }
+        }
+        let extent = match task {
+            Mode::Area => extent.pad(56.),
+            Mode::Points => extent.pad(size_m * 0.55),
+            _ => extent,
+        };
         Some(Self {
             layers: Arc::new(layers),
             layer: 0,
             selected: 0,
             segmented,
+            task,
             filters,
             indoor: false,
-            camera,
-            frame: Default::default(),
-            drag: None,
+            size_m,
+            extent,
         })
     }
-
     fn points(&self) -> &[Marker] {
         &self.layers[self.layer].points
     }
 
     fn current(&self) -> Marker {
         self.points()[self.selected]
-    }
-
-    #[cfg(all(test, feature = "ui-tests"))]
-    pub(super) fn screen_position(&self, index: usize) -> Screen {
-        self.camera.project(self.frame.get())(&self.points()[index])
     }
 
     fn choose_layer(&mut self, layer: usize) {
@@ -150,41 +176,20 @@ impl Plot {
                     })
                     .map_or(0, |(i, _)| i)
             });
-        self.reveal();
     }
 
-    fn reveal(&mut self) {
-        if self.camera.step != 0 {
-            self.camera.focus(self.current())
+    fn hit(&self, m: Marker, xy: XY) -> bool {
+        if self.segmented
+            || (m.east - xy.0).abs() > self.size_m * 1.1
+            || (m.north - xy.1).abs() > self.size_m * 1.1
+        {
+            return false;
         }
-    }
-
-    fn zoom(&mut self, by: i8) {
-        self.camera.step = self.camera.step.saturating_add_signed(by).min(MAX_ZOOM);
-        if self.camera.step == 0 {
-            self.camera.reset();
+        if self.task == Mode::Points {
+            (xy.0 - m.east).hypot(xy.1 - m.north) <= self.size_m / 2.
         } else {
-            self.reveal();
+            contains(xy, &m.outline(self.size_m))
         }
-    }
-
-    fn pick(&mut self, position: Screen) {
-        let frame = self.frame.get();
-        let project = self.camera.project(frame);
-        let mut distance = 15.;
-        let mut selected = self.selected;
-        for (i, marker) in self.points().iter().enumerate() {
-            let at = project(marker);
-            if !frame.contains(&at) {
-                continue;
-            }
-            let d = f32::from(at.x - position.x).hypot(f32::from(at.y - position.y));
-            if d < distance {
-                distance = d;
-                selected = i;
-            }
-        }
-        self.selected = selected;
     }
 }
 
@@ -238,661 +243,234 @@ fn dot(window: &mut Window, at: Screen, radius: f32, color: Hsla, round: bool) {
     window.paint_quad(fill(bounds, color).corner_radii(if round { r } else { r * 0.22 }));
 }
 
-struct Scene {
-    layers: Arc<Vec<MapLayer>>,
-    layer: usize,
-    camera: Camera,
-    filters: bool,
-    indoor: bool,
-    selected: usize,
-    segmented: bool,
-}
-
-impl Scene {
-    fn paint(&self, frame: Frame, p: Palette, window: &mut Window, cx: &mut App) {
-        let project = self.camera.project(frame);
-        let radius = (self.camera.scale(frame) * self.camera.size_m * 0.4).clamp(2.1, 6.) as f32;
-        // A metric graticule moves with the data, including at high zoom.
-        let s = self.camera.scale(frame);
-        let target = 52. / s;
-        let base = 10f64.powf(target.log10().floor());
-        let step = [1., 2., 5., 10.]
-            .into_iter()
-            .map(|n| n * base)
-            .find(|n| *n >= target)
-            .unwrap_or(base);
-        let interval = step * s;
-        let (x, y) = self.camera.center;
-        for vertical in [true, false] {
-            let length = f64::from(f32::from(if vertical {
-                frame.size.width
-            } else {
-                frame.size.height
-            }));
-            let mut offset =
-                (length / 2. + if vertical { -x * s } else { y * s }).rem_euclid(interval);
-            while offset < length {
-                let t = px(offset.round() as f32);
-                let mut bounds = frame;
-                if vertical {
-                    bounds.origin.x += t;
-                    bounds.size.width = px(1.);
-                } else {
-                    bounds.origin.y += t;
-                    bounds.size.height = px(1.);
-                }
-                window.paint_quad(fill(bounds, p.line.opacity(0.72)));
-                offset += interval;
-            }
-        }
-        let scale = if step >= 1000. {
-            format!("{} km", step / 1000.)
-        } else if step >= 1. {
-            format!("{step:.0} m")
-        } else {
-            format!("{step:.3} m").replace('.', ",")
-        };
-        let mut style = window.text_style();
-        style.color = p.subtle;
-        style.font_weight = FontWeight::SEMIBOLD;
-        let run = style.to_run(scale.len());
-        let line = window
-            .text_system()
-            .shape_line(scale.into(), px(11.), &[run], None);
-        let x = frame.left() + px(14.);
-        let y = frame.bottom() - px(12.);
-        let width = px(interval as f32);
-        window.paint_quad(
-            fill(
-                Bounds::new(
-                    point(x - px(6.), y - px(10.)),
-                    size(width + line.width + px(20.), px(19.)),
-                ),
-                p.panel.opacity(0.94),
-            )
-            .corner_radii(px(5.)),
-        );
-        for end in [x, x + width] {
-            window.paint_quad(fill(
-                Bounds::new(point(end, y - px(4.)), size(px(1.5), px(7.))),
-                p.subtle,
-            ));
-        }
-        window.paint_quad(fill(
-            Bounds::new(point(x, y), size(width, px(1.5))),
-            p.subtle,
-        ));
-        let _ = line.paint(
-            point(x + width + px(7.), y - px(8.)),
-            px(15.),
-            gpui_kit::TextAlign::Left,
-            None,
-            window,
-            cx,
-        );
-        let points = &self.layers[self.layer].points;
-        for m in points {
-            let at = project(m);
-            if !frame.contains(&at) {
-                continue;
-            }
-            let color = Outcome::of(m.reading, self.filters, self.indoor).color(p);
-            dot(window, at, radius, color, self.segmented);
-            if m.reading == Reading::Generated {
-                dot(window, at, radius * 0.55, p.panel, self.segmented);
-            }
-        }
-        let mark = &points[self.selected];
-        let at = project(mark);
-        if frame.contains(&at) {
-            for (r, color) in [
-                (10., p.ink),
-                (8., p.bg),
-                (
-                    5.,
-                    Outcome::of(mark.reading, self.filters, self.indoor).color(p),
-                ),
-            ] {
-                dot(window, at, r, color, true)
-            }
-        }
-    }
-}
-
-fn legend(plot: &Plot, p: Palette) -> Div {
-    use Outcome::*;
-    let entries: &[(Outcome, &str)] =
-        if !matches!(plot.current().reading, Reading::Frequencies { .. }) {
-            &[(Good, "Vyhovuje"), (Poor, "Nevyhovuje"), (Gap, "Doplnené")]
-        } else if plot.filters {
-            &[
-                (Good, "Zhoda BW na všetkých frekvenciách"),
-                (Partial, "Čiastočná zhoda"),
-                (Poor, "Bez zhody BW"),
-            ]
-        } else {
-            &[(Measured, "Merania bez kontroly filtrov")]
-        };
-    let mut list = row().gap_4().flex_wrap();
-    for &(outcome, text) in entries {
-        let color = outcome.color(p);
-        list = list.child(
-            row()
-                .gap_2()
-                .child(
-                    div()
-                        .size(px(9.))
-                        .rounded_full()
-                        .bg(color)
-                        .when(matches!(outcome, Gap), |v| {
-                            v.bg(p.bg).border_2().border_color(color)
-                        }),
-                )
-                .child(note(text, p)),
-        );
-    }
-    list
-}
-
-fn describe(m: Marker, plot: &Plot) -> (String, String) {
-    match m.reading {
-        Reading::Signal { rsrp, sinr, good } => {
-            let quality = sinr
-                .map(|q| format!("    SINR  {q:.2} dB"))
-                .unwrap_or_default();
-            (
-                if good { "Vyhovuje" } else { "Nevyhovuje" }.into(),
-                format!("RSRP  {rsrp:.2} dBm{quality}"),
-            )
-        }
-        Reading::Coverage {
-            power,
-            sinr,
-            outside,
-            inside,
-            lte,
-        } => {
-            let title = if plot.layers[plot.layer].technology == Some("GSM") {
-                "Výkon"
-            } else {
-                "RSRP"
-            };
-            let good = if plot.indoor { inside } else { outside };
-            let quality = sinr
-                .map(|q| format!(" · SINR {q:.2} dB"))
-                .unwrap_or_default();
-            let anchor = match lte.map(|(a, b)| if plot.indoor { b } else { a }) {
-                Some(true) => " · LTE áno",
-                Some(false) => " · LTE nevyhovuje",
-                None => "",
-            };
-            (
-                (if good { "Vyhovuje" } else { "Nevyhovuje" }).to_owned(),
-                format!("{title} {power:.2} dBm{quality}{anchor}"),
-            )
-        }
-        Reading::Generated => (
-            "Doplnené".into(),
-            "V tomto mieste chýba meranie operátora.".into(),
-        ),
-        Reading::Frequencies {
-            strongest,
-            channels,
-            matching,
-            matching_bw,
-        } => (
-            if plot.filters {
-                format!("Zhoda BW  {matching_bw} / {channels}")
-            } else {
-                format!("Frekvencie  {channels}")
-            },
-            if plot.filters {
-                format!(
-                    "Zhoda v strede  {matching} / {channels}    ·    Max. RSRP  {strongest:.2} dBm"
-                )
-            } else {
-                format!("Max. RSRP  {strongest:.2} dBm    ·    Filtre vypnuté")
-            },
-        ),
-    }
-}
-
 impl Desktop {
+    fn plot(&self) -> Option<&Plot> {
+        self.result.as_ref()?.map.as_ref()
+    }
     fn plot_mut(&mut self) -> Option<&mut Plot> {
         self.result.as_mut()?.map.as_mut()
     }
-
+    fn same_import(&self, done: &Finished, cx: &App) -> bool {
+        !self.loading
+            && done.map_version.is_some()
+            && self.map.inputs.as_ref().map_or_else(
+                || self.map_inputs(cx) == done.map_inputs,
+                |i| i == &done.map_inputs,
+            )
+            && self
+                .map
+                .raw
+                .as_ref()
+                .is_none_or(|raw| raw.version == done.map_version)
+    }
+    pub(super) fn open_map(&mut self, from: Page, cx: &mut Cx) {
+        self.map.back = from;
+        self.map.camera.moved = false;
+        let stage = if from == Page::Results && self.plot().is_some() {
+            Stage::Results
+        } else {
+            Stage::Raw
+        };
+        self.switch_stage(stage, cx);
+    }
+    pub(super) fn close_map(&mut self, cx: &mut Cx) {
+        self.navigate(self.map.back, cx);
+    }
+    fn switch_stage(&mut self, stage: Stage, cx: &mut Cx) {
+        let keep_view = self.map.camera.moved
+            && self.map.stage != stage
+            && self
+                .result
+                .as_ref()
+                .is_some_and(|r| self.same_import(r, cx));
+        self.map.drag = None;
+        self.map.preview.selected = None;
+        self.map.stage = stage;
+        self.map.inspect_raw = stage == Stage::Raw;
+        self.load_map_inputs(cx);
+        if self.map.reader.is_none() {
+            self.map.check_version(self.result.as_ref());
+        }
+        if !keep_view {
+            self.fit_map();
+        }
+        cx.notify();
+    }
+    pub(super) fn fit_map(&mut self) {
+        let mut bounds = Extent::default();
+        if self.map.stage != Stage::Raw
+            && let Some(plot) = self.plot()
+        {
+            bounds.include(plot.extent);
+        }
+        if self.map.stage != Stage::Results
+            && let Some(raw) = &self.map.raw
+        {
+            bounds.include(raw.visible.extent);
+        }
+        if bounds.valid() {
+            let min_span = if self.map.stage == Stage::Raw {
+                100.
+            } else {
+                30.
+            };
+            bounds = bounds.pad((min_span - bounds.span()).max(0.) * 0.5);
+        }
+        if self.can_reference() {
+            if let Some(size) = self.map.preview.square
+                && bounds.valid()
+            {
+                bounds = bounds.pad(size);
+            } else if let Some(grid) = self.map.preview.extent() {
+                // Fit a small local definition, but do not lose a short
+                // recording within a nationwide reference table.
+                if bounds.valid() {
+                    bounds = bounds.pad(100.);
+                }
+                let mut all = bounds;
+                all.include(grid);
+                if !bounds.valid() || all.span() <= bounds.span() * 1.75 {
+                    bounds = all;
+                }
+            }
+        }
+        self.map.camera = Camera::fit(bounds);
+        self.map.drag = None;
+    }
+    fn selected_location(&self) -> Option<XY> {
+        if let Some(cell) = self.map.preview.selected {
+            return Some(cell.projected());
+        }
+        if self.map.inspect_raw {
+            let (_, p) = self.map.raw.as_ref()?.current()?;
+            Some((p.east, p.north))
+        } else {
+            let m = self.plot()?.current();
+            Some((m.east, m.north))
+        }
+    }
+    fn reveal(&mut self) {
+        if self.map.camera.moved
+            && let Some(xy) = self.selected_location()
+        {
+            self.map.camera.center = xy;
+        }
+    }
+    pub(super) fn map_zoom(&mut self, factor: f64, cx: &mut Cx) {
+        let frame = self.map.frame.get();
+        if factor > 1.
+            && let Some(xy) = self.selected_location()
+        {
+            self.map.camera.center = xy;
+        }
+        self.map.camera.zoom_at(factor, frame.center(), frame);
+        cx.notify();
+    }
     pub(super) fn move_map_selection(&mut self, step: isize, cx: &mut Cx) {
-        if let Some(plot) = self.plot_mut() {
+        self.map.preview.selected = None;
+        if self.map.inspect_raw {
+            if let Some(raw) = &mut self.map.raw {
+                raw.selected = raw
+                    .selected
+                    .saturating_add_signed(step)
+                    .min(raw.visible.len.saturating_sub(1));
+            }
+        } else if let Some(plot) = self.plot_mut() {
             plot.selected = plot
                 .selected
                 .saturating_add_signed(step)
                 .min(plot.points().len() - 1);
-            plot.reveal();
-            cx.notify();
         }
+        self.reveal();
+        cx.notify();
     }
-
-    fn map_surface(&self, plot: &Plot, p: Palette, cx: &Cx) -> impl IntoElement {
-        let frame = plot.frame.clone();
-        let scene = Scene {
-            layers: plot.layers.clone(),
-            layer: plot.layer,
-            camera: plot.camera,
-            filters: plot.filters,
-            indoor: plot.indoor,
-            selected: plot.selected,
-            segmented: plot.segmented,
-        };
-        div()
-            .id("map-surface")
-            .role(Role::Group)
-            .aria_label(format!("Mapa meraní · {} bodov", plot.points().len()))
-            .relative()
-            .overflow_hidden()
-            .w_full()
-            .h(px(if self.compact { 223. } else { 321. }))
-            .flex_shrink_0()
-            .border_1()
-            .border_color(p.line)
-            .rounded(px(11.))
-            .bg(p.panel)
-            .cursor_pointer()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|app, e: &MouseDownEvent, _, _| {
-                    if let Some(plot) = app.plot_mut() {
-                        plot.drag = Some(Drag {
-                            start: e.position,
-                            center: plot.camera.center,
-                            moved: false,
-                        });
-                    }
-                }),
-            )
-            .on_mouse_move(cx.listener(|app, e: &MouseMoveEvent, _, cx| {
-                if let Some(plot) = app.plot_mut()
-                    && let Some(drag) = &mut plot.drag
-                    && plot.camera.step > 0
-                    && e.dragging()
-                    && (drag.moved
-                        || f32::from(e.position.x - drag.start.x)
-                            .hypot(f32::from(e.position.y - drag.start.y))
-                            > 3.)
-                {
-                    drag.moved = true;
-                    plot.camera.pan(*drag, e.position, plot.frame.get());
-                    cx.notify();
-                }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|app, e: &MouseUpEvent, _, cx| {
-                    if let Some(plot) = app.plot_mut()
-                        && plot.drag.take().is_some_and(|d| !d.moved)
-                    {
-                        plot.pick(e.position);
-                        cx.notify();
-                    }
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|app, _: &MouseUpEvent, _, _| {
-                    if let Some(plot) = app.plot_mut() {
-                        plot.drag = None;
-                    }
-                }),
-            )
-            .child(
-                canvas(
-                    move |bounds, _, _| frame.set(bounds),
-                    move |bounds, _, w, cx| scene.paint(bounds, p, w, cx),
-                )
-                .size_full(),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top_2()
-                    .right_2()
-                    .child(tag("↑  S", false, p)),
-            )
-            .test_support()
+    #[cfg(all(test, feature = "ui-tests"))]
+    pub(super) fn screen_at(&self, xy: XY) -> Screen {
+        self.map.camera.view(self.map.frame.get()).screen(xy)
     }
-
-    fn map_info(&self, plot: &Plot, p: Palette, cx: &Cx) -> Div {
-        let m = plot.current();
-        let (lat, lon) = m.coordinates();
-        let gps = format!("{lat}, {lon}");
-        let at = if plot.segmented {
-            let group = self
-                .result
-                .as_ref()
-                .and_then(|r| r.summary.diagnostics.as_ref())
-                .filter(|d| d.route_starts.len() > 1)
-                .and_then(|d| d.route_segment(m.cell.0 as u64));
-            let distance =
-                group.map_or(m.cell.0 as u64, |(_, local)| local) as f64 * plot.camera.size_m;
-            let unit = if distance >= 1000. {
-                format!("{:.2} km", distance / 1000.)
-            } else {
-                format!("{distance:.1} m")
-            };
-            let prefix = group.map_or_else(String::new, |(route, _)| format!("Trasa {route}  ·  "));
-            format!("{prefix}Úsek {}  ·  {}", m.cell.0, unit.replace('.', ","))
-        } else {
-            match self.result.as_ref().map(|r| r.task) {
-                Some(Mode::Area) => format!("Zóna ID {}", m.cell.0),
-                Some(Mode::Points) => format!("Stanovište {}", m.cell.0),
-                _ => format!("Zóna {} × {}", m.cell.0, m.cell.1),
+    #[cfg(all(test, feature = "ui-tests"))]
+    pub(super) fn map_position(&self, index: usize) -> Screen {
+        let m = self.plot().unwrap().points()[index];
+        self.screen_at((m.east, m.north))
+    }
+    fn pick_location(&mut self, point: Screen) {
+        let view = self.map.camera.view(self.map.frame.get());
+        let xy = view.world(point);
+        // Prefer a nearer symbol. Consecutive clicks at an identical
+        // location cycle all coincident rows, including the result marker.
+        let mut distance = 15_f32;
+        let mut hits = vec![];
+        let mut test = |location, raw, i| {
+            let at = view.screen(location);
+            if !view.frame.contains(&at) {
+                return;
+            }
+            let d = screen_distance(at, point);
+            if d + 0.01 < distance {
+                hits.clear();
+                distance = d;
+            }
+            if d <= distance + 0.01 {
+                hits.push((raw, i));
             }
         };
-        let (status, data) = describe(m, plot);
-        let color = Outcome::of(m.reading, plot.filters, plot.indoor).color(p);
-        let navigate = |delta, glyph, hint: &'static str| {
-            tool(if delta < 0 { "map-prev" } else { "map-next" }, glyph, hint)
-                .small()
-                .disabled(if delta < 0 {
-                    plot.selected == 0
-                } else {
-                    plot.selected + 1 == plot.points().len()
-                })
-                .on_click(cx.listener(move |a, _, _, cx| a.move_map_selection(delta, cx)))
-        };
-        panel(p)
-            .gap_1()
-            .px_3()
-            .py_2()
-            .child(
-                row()
-                    .gap_2()
-                    .child(label(at.clone()).truncate())
-                    .child(spring())
-                    .child(note(
-                        format!("{} / {}", plot.selected + 1, plot.points().len()),
-                        p,
-                    ))
-                    .child(navigate(-1, Glyph::ChevronLeft, "Predchádzajúci bod"))
-                    .child(navigate(1, Glyph::ChevronRight, "Nasledujúci bod")),
-            )
-            .child(
-                row()
-                    .gap_3()
-                    .id("map-reading")
-                    .role(Role::Group)
-                    .aria_label(format!("{at} · {status} · {data}"))
-                    .child(label(status).text_color(color))
-                    .child(note(data, p))
-                    .test_support(),
-            )
-            .child(
-                row()
-                    .gap_2()
-                    .child(note(gps.clone(), p).font_family(cx.theme().mono_font_family.clone()))
-                    .child(
-                        tool("map-copy", Glyph::Copy, "Skopírovať GPS súradnice")
-                            .small()
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
-                                    gps.clone(),
-                                ));
-                                app.flash("GPS súradnice skopírované.", cx)
-                            })),
-                    ),
-            )
-    }
-
-    pub(super) fn map_page(&self, cx: &Cx) -> Div {
-        let p = Palette::new(cx);
-        let Some(plot) = self.result.as_ref().and_then(|r| r.map.as_ref()) else {
-            return col().child(note("Mapa sa zobrazí po spracovaní meraní s GPS.", p));
-        };
-        let done = self.result.as_ref().unwrap();
-        let mut layers = row().gap_2().flex_wrap();
-        for (i, layer) in plot.layers.iter().enumerate() {
-            let id = format!("{} / {}", layer.mcc, layer.mnc);
-            let name = match layer.technology {
-                Some(t) => format!("{}  ·  {id}", t.to_uppercase()),
-                None => id,
-            };
-            let active = plot.layer == i;
-            let button = Button::new(("map-layer", i))
-                .small()
-                .label(name.clone())
-                .accessibility_label(name)
-                .on_click(cx.listener(move |a, _, _, cx| {
-                    if let Some(plot) = a.plot_mut() {
-                        plot.choose_layer(i);
-                        cx.notify();
-                    }
-                }));
-            layers = layers.child(if active {
-                button.primary()
-            } else {
-                button.outline()
+        if self.map.stage != Stage::Results
+            && let Some(raw) = &self.map.raw
+        {
+            let near = Extent { min: xy, max: xy }.pad(16. / view.scale);
+            raw.visit(near, |i, p| test((p.east, p.north), true, i));
+        }
+        let mut cell = None;
+        if self.map.stage != Stage::Raw
+            && let Some(plot) = self.plot()
+        {
+            for (i, &m) in plot.points().iter().enumerate() {
+                test((m.east, m.north), false, i);
+                if self.map.shapes && plot.hit(m, xy) {
+                    cell = Some((false, i));
+                }
+            }
+        } else if hits.is_empty()
+            && self.map.stage == Stage::Raw
+            && let Some(size) = self.map.preview.square
+            && size * view.scale >= reference::MIN_SPAN
+            && let Some(raw) = &self.map.raw
+        {
+            // Within a preview square select the closest original reading.
+            // An empty area never manufactures a processed value.
+            let mut best = f64::INFINITY;
+            raw.visit(Extent { min: xy, max: xy }.pad(size), |i, p| {
+                let d = (p.east - xy.0).hypot(p.north - xy.1);
+                if d < best && contains(xy, &p.outline(size)) {
+                    best = d;
+                    cell = Some((true, i));
+                }
             });
         }
-        let zoom = |by, glyph, hint: &'static str| {
-            tool(
-                if by > 0 {
-                    "map-zoom-in"
-                } else {
-                    "map-zoom-out"
-                },
-                glyph,
-                hint,
-            )
-            .small()
-            .disabled(if by > 0 {
-                plot.camera.step == MAX_ZOOM
-            } else {
-                plot.camera.step == 0
-            })
-            .on_click(cx.listener(move |app, _, _, cx| {
-                if let Some(plot) = app.plot_mut() {
-                    plot.zoom(by);
-                    cx.notify();
-                }
-            }))
-        };
-        col()
-            .gap(px(if self.compact { 8. } else { 13. }))
-            .child(
-                row()
-                    .gap_2()
-                    .child(
-                        action("map-back", Glyph::ArrowLeft, "Výsledky")
-                            .small()
-                            .ghost()
-                            .on_click(cx.listener(|a, _, _, cx| a.navigate(Page::Results, cx))),
-                    )
-                    .child(heading(if plot.segmented {
-                        "Mapa úsekov"
-                    } else if done.task == Mode::Points {
-                        "Mapa stanovíšť"
-                    } else {
-                        "Mapa zón"
-                    }))
-                    .child(spring())
-                    .child(zoom(-1, Glyph::Minus, "Oddialiť"))
-                    .child(tag(format!("{}×", 1u32 << plot.camera.step), false, p))
-                    .child(zoom(1, Glyph::Plus, "Priblížiť vybraný bod"))
-                    .child(
-                        tool("map-fit", Glyph::Maximize, "Zobraziť celú trasu")
-                            .small()
-                            .on_click(cx.listener(|a, _, _, cx| {
-                                if let Some(plot) = a.plot_mut() {
-                                    plot.camera.reset();
-                                    cx.notify();
-                                }
-                            })),
-                    ),
-            )
-            .child(layers)
-            .child(self.map_surface(plot, p, cx))
-            .child(row().gap_2().flex_wrap().child(legend(plot, p)).when(
-                done.task.is_coverage(),
-                |v| {
-                    v.child(spring()).child(
-                        Button::new("map-environment")
-                            .small()
-                            .outline()
-                            .label(if plot.indoor { "Vnútri" } else { "Vonku" })
-                            .tooltip("Prepnúť prostredie hodnotenia")
-                            .on_click(cx.listener(|a, _, _, cx| {
-                                if let Some(plot) = a.plot_mut() {
-                                    plot.indoor = !plot.indoor;
-                                    cx.notify();
-                                }
-                            })),
-                    )
-                },
-            ))
-            .child(self.map_info(plot, p, cx))
-            .when(done.task == Mode::Coverage && plot.segmented, |v| {
-                v.child(self.route_actions(done, plot, p, cx))
-            })
-            .child(note(
-                "Kliknutím alebo šípkami vyber bod. Po priblížení môžeš mapu posúvať ťahaním.",
-                p,
-            ))
-    }
-}
-
-impl Desktop {
-    fn route_actions(&self, done: &Finished, plot: &Plot, p: Palette, cx: &Cx) -> Div {
-        if self.task != Mode::Coverage
-            || self.zone != 0
-            || !self.sources.iter().map(|s| &s.path).eq(&done.sources)
-            || done.route != self.route_inputs(cx)
-        {
-            return note("Pre výber rozsahu znovu spracuj aktuálnu trasu.", p);
-        }
-        let id = plot.current().cell.0;
-        let mut actions = row().gap_2().flex_wrap();
-        for (i, title) in ["Od úseku", "Po úsek"].into_iter().enumerate() {
-            let text = self.coverage.span[i]
-                .map(|n| format!("{title} {n}"))
-                .unwrap_or_else(|| title.into());
-            actions = actions.child(
-                Button::new(("range", i))
-                    .small()
-                    .outline()
-                    .label(text)
-                    .disabled(self.locked())
-                    .on_click(cx.listener(move |a, _, _, cx| {
-                        let mut span = a.coverage.span;
-                        span[i] = Some(id as u64);
-                        if let [Some(first), Some(last)] = span
-                            && first > last
-                        {
-                            span[1 - i] = None;
-                        }
-                        a.coverage.span = span;
-                        a.change(cx);
-                    })),
-            );
-        }
-        actions = actions.child(
-            Button::new("map-range-reset")
-                .small()
-                .ghost()
-                .label("Celá trasa")
-                .disabled(self.locked())
-                .on_click(cx.listener(|a, _, _, cx| {
-                    a.coverage.clear_span();
-                    a.change(cx);
-                })),
-        );
-        let mut box_ = panel(p)
-            .gap_2()
-            .p_3()
-            .child(label("Rozsah ďalšieho výpočtu"))
-            .child(actions);
-        if let Some(times) = done.summary.segment_times.get(&id) {
-            for (&source, &(from, to)) in times {
-                let start = self.coverage.cut_start;
-                let label_text = match start {
-                    None => "Začať výrez",
-                    Some((s, _, _)) if s == source || self.coverage.contiguous => "Ukončiť výrez",
-                    _ => "Iný prejazd",
-                };
-                let Ok([date, time]) = local_fields(from) else {
-                    continue;
-                };
-                let title = format!("{} · {date} {time}", filename(&done.sources[source]));
-                box_ = box_.child(
-                    row()
-                        .gap_2()
-                        .child(note(title, p).flex_1().truncate().text_ellipsis_middle())
-                        .child(
-                            Button::new(("map-cut", source))
-                                .small()
-                                .outline()
-                                .label(label_text)
-                                .disabled(
-                                    self.locked()
-                                        || start.is_some_and(|(s, _, _)| {
-                                            s != source && !self.coverage.contiguous
-                                        }),
-                                )
-                                .on_click(cx.listener(move |a, _, w, cx| {
-                                    if let Some((source_id, x, y)) = a.coverage.cut_start {
-                                        if source_id != source && !a.coverage.contiguous {
-                                            return;
-                                        }
-                                        match (local_fields(from.min(x)), local_fields(to.max(y))) {
-                                            (Ok([d0, t0]), Ok([d1, t1])) => {
-                                                a.coverage.cut_start = None;
-                                                a.add_interval(w, cx);
-                                                let interval = a.timings.last().unwrap();
-                                                for (f, v) in
-                                                    interval.fields.iter().zip([d0, t0, d1, t1])
-                                                {
-                                                    f.update(cx, |field, cx| {
-                                                        field.set_value(v, w, cx)
-                                                    });
-                                                }
-                                                a.navigate(Page::Time, cx);
-                                                a.flash("Skontroluj časy a potvrď interval.", cx);
-                                            }
-                                            _ => a.fail("Čas sa nedá previesť na miestny dátum."),
-                                        }
-                                    } else {
-                                        a.coverage.cut_start = Some((source, from, to));
-                                        a.change(cx);
-                                    }
-                                })),
-                        ),
-                );
-            }
+        let current = if self.map.inspect_raw {
+            self.map.raw.as_ref().map(|r| (true, r.selected))
         } else {
-            box_ = box_.child(note(
-                "Tento úsek nemá časovú značku. Výrez začni alebo ukonči na meranom úseku.",
-                p,
-            ));
-        }
-        if let Some((_, start, _)) = self.coverage.cut_start
-            && let Ok([date, time]) = local_fields(start)
+            self.plot().map(|p| (false, p.selected))
+        };
+        let idx = hits
+            .iter()
+            .position(|h| Some(*h) == current)
+            .map_or(0, |i| (i + 1) % hits.len());
+        if let Some((raw, i)) = hits.get(idx).copied().or(cell) {
+            self.map.preview.selected = None;
+            self.map.inspect_raw = raw;
+            if raw {
+                if let Some(r) = &mut self.map.raw {
+                    r.selected = i;
+                }
+            } else if let Some(p) = self.plot_mut() {
+                p.selected = i;
+            }
+        } else if self.can_reference()
+            && let Some(grid) = &self.map.preview.grid
+            && view.scale * 100. >= reference::MIN_SPAN
         {
-            box_ = box_.child(
-                row()
-                    .gap_2()
-                    .child(note(format!("Začiatok výrezu · {date} {time}"), p))
-                    .child(spring())
-                    .child(
-                        Button::new("discard-cut")
-                            .small()
-                            .ghost()
-                            .label("Zrušiť výber")
-                            .on_click(cx.listener(|a, _, _, cx| {
-                                a.coverage.cut_start = None;
-                                a.change(cx);
-                            })),
-                    ),
-            );
+            self.map.preview.selected = grid.at(xy);
         }
-        box_
     }
 }

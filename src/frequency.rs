@@ -262,16 +262,17 @@ pub(super) fn save(
             stats.matching += usize::from(center);
             stats.matching_bw += usize::from(wide);
             if let Some(map) = &mut map {
-                map.record(
+                map.channel(
                     (k.mcc, k.mnc),
-                    Some(name),
+                    name,
                     k.zone,
                     ds.points[&k.zone],
-                    Reading::Frequencies {
-                        strongest: g.best.rsrp,
-                        channels: 1,
-                        matching: usize::from(center),
-                        matching_bw: usize::from(wide),
+                    Channel {
+                        hz: f,
+                        power: g.best.rsrp,
+                        samples: g.count,
+                        matching: center,
+                        matching_bw: wide,
                     },
                 );
             }

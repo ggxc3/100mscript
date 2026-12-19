@@ -127,9 +127,11 @@ Výstupy `*_frequencies_lte.csv` a `*_frequencies_5g.csv` majú každý vlastnú
 
 Tento režim nepoužíva prahy pokrytia, dopĺňanie prázdnych zón, vlastných operátorov, vylúčenie podľa čísel riadkov ani synchronizáciu NSA LTE.
 
-## Mapa výsledkov
+## Mapa meraní a výsledkov
 
-Mapa vykresľuje polohy z exportu v súradniciach S-JTSK s rovnakou mierkou na oboch osiach. Zobrazuje iba vybrané dáta bez podkladových máp a webových služieb. Mierka vľavo dole zodpovedá vzdialenosti medzi čiarami mriežky. Kruhy označujú úseky a štvorce zóny. Veľkosť značky slúži na čitateľnosť. Prázdne miesta medzi bodmi sa nespájajú čiarou.
+Na karte **[Mapa](mapa.md)** otvor **Merania** aj pred spustením výpočtu. **Výsledky** obsahujú polohy a hodnoty posledného úspešného exportu. **Spolu** pridá k výsledku modré body z pôvodných CSV. Pri zmene vstupov obnov merania a zopakuj výpočet. Podklad Slovenska aj metrickú mriežku môžeš nezávisle vypnúť.
+
+Mapa používa S-JTSK s rovnakou mierkou na oboch osiach. Mierka vľavo dole zodpovedá vzdialenosti medzi čiarami pomocnej mriežky. Kruhy označujú úseky a štvorce zóny. Značka má veľkosť vhodnú na čítanie. Samostatný obrys ukazuje hranice štvorca v nastavenej veľkosti aj pri umiestnení značky na prvom bode. Prázdne miesta medzi bodmi sa nespájajú čiarou.
 
 - Pri **zónach** je každá vrstva jedným operátorom. Farba vychádza z rovnakých podmienok ako štatistika vrátane kontroly NSA LTE. Dutá značka označuje vygenerovaný riadok. Chýbajúce meranie nemá skutočnú hodnotu signálu.
 - Pri **frekvenciách** vyberieš technológiu aj operátora. Jeden bod spája všetky frekvencie v danej zóne. Zobrazuje najsilnejšie RSRP a počet zhôd v strede aj v celom BW. Farba rozlišuje zhodu všetkých, niektorých alebo žiadnej z frekvencií podľa `Operator_sedi_BW`. Pri vypnutých filtroch sú body neutrálne.

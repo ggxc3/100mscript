@@ -349,7 +349,7 @@ pub(super) fn save(
             point
         };
         if let Some(map) = &mut map {
-            map.record(
+            let marker = map.record(
                 (&row[m.mcc], &row[m.mnc]),
                 None,
                 s.zone,
@@ -360,6 +360,9 @@ pub(super) fn save(
                     good: v.passes(c),
                 },
             );
+            marker.detail.samples = v.rows.len();
+            marker.detail.pci = row[m.pci].trim().parse().ok();
+            marker.detail.nr = (nr < row.len()).then_some(v.nr);
         }
         let ids = v
             .rows

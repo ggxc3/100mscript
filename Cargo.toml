@@ -11,8 +11,10 @@ default-run = "100mscript"
 # even in an unpacked project that has no Git metadata.
 include = [
     "/Cargo.toml", "/Cargo.lock", "/build.rs", "/README.md",
-    "/src/**/*.rs", "/tests/**/*.rs", "/assets/icon.*", "/assets/terrain.svg",
-    "/docs/*.md", "/scripts/*.py", "/scripts/package-macos.sh",
+    "/src/**/*.rs", "/tests/**/*.rs", "/assets/icon.*", "/assets/terrain.svg", "/assets/slovensko.zip",
+    "/docs/mapa.md", "/docs/pokrytie.md", "/docs/rust-gpui.md",
+    "/docs/spracovanie.md", "/docs/zony-app-licencia.md",
+    "/scripts/*.py", "/scripts/package-macos.sh",
     "/filters/Filter_pre_231-*.txt", "/filtre_5G/Filter_pre_231-*.txt",
     "/examples/AKO_ZACAT.txt", "/examples/meranie_lte.csv", "/examples/meranie_5g.csv",
     "/examples/pokrytie.json", "/examples/zony.json", "/examples/frekvencie.json",

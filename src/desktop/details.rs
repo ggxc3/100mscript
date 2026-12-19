@@ -324,6 +324,14 @@ impl Desktop {
             .child(note("Merania mobilných sietí sa vyhodnocujú priamo na tomto počítači.", p))
             .child(rule(p))
             .child(page_title(
+                "Mapa",
+                "Merania zobrazia body z CSV pred výpočtom. V režime Spolu sú modré body pôvodné merania nad výsledkom vybranej siete. Koliesko približuje, ťahanie posúva, kláves 0 zobrazí všetky body. Podklad Slovenska funguje offline.",
+                p,
+            ))
+            .child(Button::new("about-basemap").ghost().small()
+                .label("© OpenStreetMap contributors · ODbL 1.0 · Geofabrik")
+                .on_click(|_,_,cx| cx.open_url("https://www.openstreetmap.org/copyright")))
+            .child(page_title(
                 "Pokrytie",
                 "Vyber GSM, LTE, 5G NSA alebo 5G SA. Každá sieť má vlastný výsledok vonku aj vnútri. Chýbajúce merania sa počítajú ako nepokryté. V QGIS použi X_SJTSK a Y_SJTSK s EPSG 5514.",
                 p,

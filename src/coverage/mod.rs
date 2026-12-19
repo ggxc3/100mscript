@@ -3,7 +3,7 @@
 use super::*;
 mod aggregate;
 mod geometry;
-mod grid;
+pub(crate) mod grid;
 mod output;
 mod radio;
 mod workbook;

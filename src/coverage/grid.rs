@@ -71,6 +71,15 @@ fn inverse(Point(east, north): Point) -> Point {
     Point(21. + lon.to_degrees(), phi.to_degrees())
 }
 
+/// Transform each corner separately. A square in UTM is rotated relative
+/// to the metric S-JTSK coordinate system used by the desktop map.
+pub(crate) fn outline((east, north): Center) -> [(f64, f64); 4] {
+    [(-50., -50.), (50., -50.), (50., 50.), (-50., 50.)].map(|(x, y)| {
+        let Point(e, n) = projection::forward(inverse(Point(east as f64 + x, north as f64 + y)));
+        (e, n)
+    })
+}
+
 fn snap(Point(e, n): Point) -> Center {
     let rounded = |v: f64| ((v / 100.).round() * 100.) as i32;
     (rounded(e), rounded(n))
@@ -86,8 +95,19 @@ pub struct Cell {
     metadata: u32,
 }
 impl Cell {
-    pub fn location(self) -> Point {
+    pub(crate) fn location(self) -> Point {
         inverse(Point(self.center.0.into(), self.center.1.into()))
+    }
+    pub fn projected(self) -> (f64, f64) {
+        let Point(e, n) = projection::forward(self.location());
+        (e, n)
+    }
+    pub fn outline(self) -> [(f64, f64); 4] {
+        outline(self.center)
+    }
+    pub fn coordinates(self) -> (f64, f64) {
+        let Point(lon, lat) = self.location();
+        (lat, lon)
     }
 }
 
@@ -198,6 +218,94 @@ impl Grid {
         }
         ensure!(!cells.is_empty(), "Prázdna definičná mriežka.");
         Ok(Self { cells, labels })
+    }
+}
+
+/// Optional context for a map. The original definition is kept apart
+/// from the set of visited zones and never enters coverage denominators.
+pub struct ReferenceGrid {
+    grid: Grid,
+    bounds: [(f64, f64); 4],
+}
+
+impl ReferenceGrid {
+    pub fn read(path: &str, municipality: &str, stop: &Cancellation) -> Result<Self> {
+        stop.check()?;
+        let municipality = municipality.trim();
+        let mut cfg = Config::default();
+        cfg.coverage.grid_file_path = path.to_owned();
+        cfg.coverage.municipality_code = municipality.to_owned();
+        let mut grid = Grid::read(&cfg, stop)?;
+        let mut min = (i32::MAX, i32::MAX);
+        let mut max = (i32::MIN, i32::MIN);
+        grid.cells.retain(|&(x, y), row| {
+            if !municipality.is_empty() && grid.labels[row[2] as usize][1] != municipality {
+                return false;
+            }
+            min.0 = min.0.min(x);
+            min.1 = min.1.min(y);
+            max.0 = max.0.max(x);
+            max.1 = max.1.max(y);
+            true
+        });
+        stop.check()?;
+        ensure!(
+            !grid.cells.is_empty(),
+            "V mriežke chýbajú zóny pre túto obec."
+        );
+        let bounds = [min, (min.0, max.1), max, (max.0, min.1)].map(|(x, y)| {
+            let Point(e, n) = projection::forward(inverse(Point(x as f64, y as f64)));
+            (e, n)
+        });
+        Ok(Self { grid, bounds })
+    }
+    pub fn corners(&self) -> [(f64, f64); 4] {
+        self.bounds
+    }
+    pub fn count(&self) -> usize {
+        self.grid.cells.len()
+    }
+    pub fn at(&self, (e, n): (f64, f64)) -> Option<Cell> {
+        self.grid.lookup(projection::inverse(Point(e, n)))
+    }
+    pub fn for_observation(&self, point: &Observation) -> Option<Cell> {
+        self.grid.lookup(Point(point.longitude, point.latitude))
+    }
+    pub fn municipality(&self, cell: Cell) -> &str {
+        self.grid
+            .labels
+            .get(cell.metadata as usize)
+            .map_or("", |labels| labels[1].as_str())
+    }
+    /// Only probe centres near the visible S-JTSK rectangle. In particular
+    /// never project millions of national grid cells for a single pan.
+    pub fn visit(&self, min: (f64, f64), max: (f64, f64), mut callback: impl FnMut(Cell)) {
+        let corners = [min, (min.0, max.1), max, (max.0, min.1)]
+            .map(|(e, n)| snap(forward(projection::inverse(Point(e, n)))));
+        let span = |axis: fn(&Center) -> i32| {
+            let lo = corners.iter().map(axis).min().unwrap().saturating_sub(100);
+            let hi = corners.iter().map(axis).max().unwrap().saturating_add(100);
+            (lo, hi)
+        };
+        let (x0, x1) = span(|v| v.0);
+        let (y0, y1) = span(|v| v.1);
+        let count = |a: i32, b: i32| u64::from(a.abs_diff(b) / 100 + 1);
+        if count(x0, x1) * count(y0, y1) > 25_000 {
+            return;
+        }
+        for x in (x0..=x1).step_by(100) {
+            for y in (y0..=y1).step_by(100) {
+                let center = (x, y);
+                if let Some(&[id, residents, metadata]) = self.grid.cells.get(&center) {
+                    callback(Cell {
+                        id,
+                        residents,
+                        center,
+                        metadata,
+                    });
+                }
+            }
+        }
     }
 }
 

@@ -35,7 +35,7 @@ pub(super) struct CoverageForm {
     pub span: [Option<u64>; 2],
     pub cut_start: Option<(usize, i64, i64)>,
     pub grid: Field,
-    code: Field,
+    pub(super) code: Field,
     place: Field,
     radius: Field,
     speed: Field,
@@ -45,7 +45,7 @@ pub(super) struct CoverageForm {
     building: Field,
     point_prefer: bool,
     both_gsm: bool,
-    gsm_sch: bool,
+    pub(super) gsm_sch: bool,
     nr_column: Field,
     lte_quality: bool,
     report: [bool; 2],
@@ -140,7 +140,7 @@ impl Desktop {
     fn point_index(&self) -> usize {
         usize::from(self.task == Mode::Points)
     }
-    fn reporting(&self) -> bool {
+    pub(super) fn reporting(&self) -> bool {
         matches!(self.task, Mode::Area | Mode::Points)
             && self.coverage.technology != Technology::Gsm
             && self.coverage.report[self.point_index()]

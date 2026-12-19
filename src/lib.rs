@@ -17,6 +17,7 @@ mod filters;
 mod frequency;
 mod input;
 mod mobile;
+mod observations;
 mod overview;
 mod progress;
 mod projection;
@@ -25,6 +26,7 @@ mod route;
 mod standard;
 mod timing;
 pub use config::*;
+pub use coverage::grid::{Cell as ReferenceCell, ReferenceGrid};
 pub use coverage::{suggest_coverage, validate_coverage_mapping};
 pub use export::{destinations, outputs, save_log};
 use filters::Rule;
@@ -33,7 +35,8 @@ use input::*;
 pub use input::{
     KEYS, Schema, preview, preview_as, suggest, suggest_for_technology, token, validate_mapping,
 };
-pub use overview::{MapLayer, Marker, Reading};
+pub use observations::{MapInput, Observation, Observations, read_observations};
+pub use overview::{Channel, MapLayer, Marker, MarkerDetail, Reading};
 use progress::Reporter;
 pub use progress::{Cancellation, Progress};
 use projection::Point;

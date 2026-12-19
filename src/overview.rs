@@ -34,9 +34,38 @@ pub struct Marker {
     pub east: f64,
     pub north: f64,
     pub reading: Reading,
+    pub detail: MarkerDetail,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MarkerDetail {
+    pub samples: usize,
+    pub pci: Option<u16>,
+    pub frequency_hz: Option<f64>,
+    pub nr: Option<bool>,
+    /// Definition centre in UTM 34N and population, also for generated rows.
+    pub area: Option<((i32, i32), u32)>,
+}
+
+#[derive(Debug)]
+pub struct Channel {
+    pub hz: f64,
+    pub power: f64,
+    pub matching: bool,
+    pub matching_bw: bool,
+    pub samples: usize,
 }
 
 impl Marker {
+    /// Corners in the same coordinates as the map, independent of whether
+    /// the export chose the cell centre or the first observation.
+    pub fn outline(&self, size_m: f64) -> [(f64, f64); 4] {
+        if let Some((center, _)) = self.detail.area {
+            return coverage::grid::outline(center);
+        }
+        square_outline(self.cell, size_m)
+    }
+
     /// WGS84 latitude and longitude, rounded for the desktop inspector.
     pub fn coordinates(&self) -> (String, String) {
         let Point(lon, lat) = projection::inverse(Point(self.east, self.north));
@@ -44,18 +73,30 @@ impl Marker {
     }
 }
 
-#[derive(Debug)]
+pub(super) fn square_outline(cell: (i64, i64), size_m: f64) -> [(f64, f64); 4] {
+    let x = cell.0 as f64 * size_m;
+    let y = cell.1 as f64 * size_m;
+    [
+        (x, y),
+        (x + size_m, y),
+        (x + size_m, y + size_m),
+        (x, y + size_m),
+    ]
+}
+
+#[derive(Debug, Default)]
 pub struct MapLayer {
     pub mcc: String,
     pub mnc: String,
     /// Absent in standard mode, where technology is not a grouping key.
     pub technology: Option<&'static str>,
     pub points: Vec<Marker>,
+    pub channels: BTreeMap<(i64, i64), Vec<Channel>>,
 }
 
 #[derive(Default)]
 pub(super) struct Collector {
-    layers: HashMap<(String, String, Option<&'static str>), Vec<Marker>>,
+    layers: HashMap<(String, String, Option<&'static str>), MapLayer>,
 }
 impl Collector {
     pub(super) fn record(
@@ -65,11 +106,43 @@ impl Collector {
         Zone(a, b): Zone,
         Point(east, north): Point,
         reading: Reading,
-    ) {
-        let points = self
+    ) -> &mut Marker {
+        let points = &mut self
             .layers
             .entry((network.0.to_owned(), network.1.to_owned(), technology))
+            .or_default()
+            .points;
+        points.push(Marker {
+            cell: (a, b),
+            east,
+            north,
+            reading,
+            detail: MarkerDetail::default(),
+        });
+        points.last_mut().unwrap()
+    }
+
+    pub(super) fn channel(
+        &mut self,
+        network: (&str, &str),
+        technology: &'static str,
+        Zone(a, b): Zone,
+        Point(east, north): Point,
+        channel: Channel,
+    ) {
+        let layer = self
+            .layers
+            .entry((network.0.to_owned(), network.1.to_owned(), Some(technology)))
             .or_default();
+        let reading = Reading::Frequencies {
+            strongest: channel.power,
+            channels: 1,
+            matching: usize::from(channel.matching),
+            matching_bw: usize::from(channel.matching_bw),
+        };
+        let samples = channel.samples;
+        layer.channels.entry((a, b)).or_default().push(channel);
+        let points = &mut layer.points;
         // Frequencies are emitted in zone order. Collapse channels only for
         // the map, keeping exact counts for the centre and the full band.
         if let Reading::Frequencies {
@@ -91,6 +164,7 @@ impl Collector {
             *channels += 1;
             *center += matching;
             *wide += matching_bw;
+            last.detail.samples += samples;
             return;
         }
         points.push(Marker {
@@ -98,6 +172,10 @@ impl Collector {
             east,
             north,
             reading,
+            detail: MarkerDetail {
+                samples,
+                ..Default::default()
+            },
         });
     }
 
@@ -105,14 +183,14 @@ impl Collector {
         let mut result = self
             .layers
             .into_iter()
-            .map(|((mcc, mnc, technology), mut points)| {
+            .map(|((mcc, mnc, technology), mut layer)| {
                 // Generated cells are written after all measured entries in CSV.
-                points.sort_unstable_by_key(|point| point.cell);
+                layer.points.sort_unstable_by_key(|point| point.cell);
                 MapLayer {
                     mcc,
                     mnc,
                     technology,
-                    points,
+                    ..layer
                 }
             })
             .collect::<Vec<_>>();

@@ -89,7 +89,7 @@ pub(super) fn local(date: &str, time: &str) -> Option<i64> {
         .ok()
         .map(|t| t.as_millisecond())
 }
-fn utc(s: &str) -> Option<i64> {
+pub(super) fn utc(s: &str) -> Option<i64> {
     if let Some(n) = number(s) {
         let v = match n.abs() {
             a if a >= 1e17 => n / 1e6,

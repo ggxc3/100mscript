@@ -18,6 +18,7 @@ class SourcePackage(unittest.TestCase):
             required = {
                 "src/main.rs", "src/lib.rs", "src/cli.rs", "tests/regression.rs",
                 "assets/icon.icns", "assets/icon.ico", "assets/terrain.svg",
+                "assets/slovensko.zip", "scripts/build_basemap.py", "docs/mapa.md",
                 "examples/meranie_lte.csv", "examples/meranie_5g.csv",
                 "examples/pokrytie.json", "examples/zony.json", "examples/frekvencie.json",
                 "examples/AKO_ZACAT.txt",
@@ -26,6 +27,7 @@ class SourcePackage(unittest.TestCase):
                 "data/measurements.csv", "data/results/audit.json", "data/notes.txt",
                 "examples/meranie_lte_zones.csv", "examples/own.csv", "examples/custom.json",
                 "examples/meranie_lte_zones.xlsx", "docs/private.docx",
+                "assets/other.zip", "docs/private.md", "docs/private.txt",
                 "measurements.csv", "my-config.json", "scripts/__pycache__/test.pyc",
             }
             for name in required | private:

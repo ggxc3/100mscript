@@ -77,7 +77,7 @@ pub fn preview(path: &str) -> Result<Schema> {
     preview_as(path, Encoding::Auto)
 }
 pub fn preview_as(path: &str, encoding: Encoding) -> Result<Schema> {
-    read_source(path, encoding, 0, None, &|_| Ok(())).with_context(|| path.to_owned())
+    read_source(path, encoding, 0, Sink::Preview, &|_| Ok(())).with_context(|| path.to_owned())
 }
 // Infer the delimiter once from the header. Decimal commas in measurement
 // rows must never change how a subsequent block is decoded.
@@ -126,6 +126,7 @@ fn fields<'a>(line: &'a str, record: &'a mut StringRecord, sep: char) -> Vec<&'a
 fn header(lines: &[&str]) -> usize {
     let mut first = None;
     let mut candidate = None;
+    let mut gps = None;
     for (i, &line) in lines.iter().enumerate() {
         if !line.bytes().any(|b| b.is_ascii_alphabetic()) {
             continue;
@@ -135,6 +136,13 @@ fn header(lines: &[&str]) -> usize {
         let cols = fields(line, &mut buf, sep);
         let keys: Vec<_> = cols.iter().map(|s| token(s)).collect();
         let has = |k: &str| keys.iter().any(|s| s == k);
+        if gps.is_none()
+            && ["latitude", "longitude"]
+                .iter()
+                .all(|k| aliases(k).iter().any(|a| has(a)))
+        {
+            gps = Some(i);
+        }
         if has("mcc")
             && has("mnc")
             && (["latitude", "longitude", "rsrp"]
@@ -164,7 +172,7 @@ fn header(lines: &[&str]) -> usize {
             }
         }
     }
-    candidate.or(first).unwrap_or(0)
+    gps.or(candidate).or(first).unwrap_or(0)
 }
 // Read complete physical lines, even when a UTF-8 character or a CRLF
 // falls on a block boundary. Previews never read beyond the one-MiB sample
@@ -188,14 +196,34 @@ fn read_block(reader: &mut BufReader<fs::File>, raw: &mut Vec<u8>, preview: bool
     Ok(())
 }
 
+enum Sink<'a> {
+    Preview,
+    Table(&'a mut Vec<Row>),
+    Visit(&'a mut dyn FnMut(&Row)),
+}
+
+/// Stream the exact rows the importer would see, without a second full
+/// measurement table living beside the map. Only one record is borrowed.
+pub(super) fn visit_rows(
+    path: &str,
+    encoding: Encoding,
+    stop: &Cancellation,
+    mut visit: impl FnMut(&Row),
+) -> Result<()> {
+    read_source(path, encoding, 0, Sink::Visit(&mut visit), &|_| {
+        stop.check()
+    })?;
+    Ok(())
+}
+
 fn read_source(
     path: &str,
     encoding: Encoding,
     source: usize,
-    mut rows: Option<&mut Vec<Row>>,
+    mut sink: Sink<'_>,
     report: &dyn Fn(f64) -> Result<()>,
 ) -> Result<Schema> {
-    let preview = rows.is_none();
+    let preview = matches!(sink, Sink::Preview);
     ensure!(Path::new(path).is_file(), "Vyber bežný súbor.");
     let mut reader = BufReader::with_capacity(64 * 1024, fs::File::open(path)?);
     let len = reader.get_ref().metadata()?.len();
@@ -254,7 +282,7 @@ fn read_source(
         None
     };
     let mut line_number = h + 1;
-    if let Some(rows) = rows.as_mut() {
+    if let Sink::Table(rows) = &mut sink {
         let sample = lines.len() - h - 1;
         let estimate = (len as usize).saturating_mul(sample) / raw.len();
         rows.reserve(estimate.min(1_000_000));
@@ -296,13 +324,16 @@ fn read_source(
             }
             record
         };
-        if let Some(rows) = rows.as_mut() {
-            rows.push(Row {
-                data,
-                source,
-                original: line_number,
-                time: None,
-            })
+        let row = Row {
+            data,
+            source,
+            original: line_number,
+            time: None,
+        };
+        match &mut sink {
+            Sink::Table(rows) => rows.push(row),
+            Sink::Visit(visit) => visit(&row),
+            Sink::Preview => unreachable!(),
         }
     };
     lines.into_iter().skip(h + 1).for_each(&mut parse_line);
@@ -542,7 +573,7 @@ pub(super) fn read_files(
             let completed = (i as f64 + fraction) / paths.len() as f64;
             progress.step(phase, start + ((end - start) as f64 * completed) as usize)
         };
-        let schema = read_source(path, encoding, i, Some(&mut t.rows), &report)
+        let schema = read_source(path, encoding, i, Sink::Table(&mut t.rows), &report)
             .with_context(|| path.clone())?;
         t.schemas.push(schema);
         report(1.)?;

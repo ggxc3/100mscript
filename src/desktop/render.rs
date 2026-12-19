@@ -162,6 +162,7 @@ impl Desktop {
             (Page::Mapping, "Mapovanie", Glyph::TableProperties),
             (Page::Filters, "Filtre", Glyph::Funnel),
             (Page::Time, "Časové výrezy", Glyph::Clock),
+            (Page::Map, "Mapa", Glyph::MapPin),
         ] {
             let active = self.page == page;
             let count = match page {
@@ -177,6 +178,7 @@ impl Desktop {
                     .border_color(if active { p.accent } else { p.bg })
                     .child(
                         action(("page", page as usize), glyph, text)
+                            .when(self.compact, |b| b.small())
                             .ghost()
                             .compact()
                             .text_color(if active { p.accent } else { p.subtle })
@@ -203,6 +205,29 @@ impl Desktop {
     }
     fn content(&self, cx: &Cx) -> Div {
         let p = Palette::new(cx);
+        if self.page == Page::Map {
+            return col()
+                .flex_1()
+                .min_h_0()
+                .bg(p.bg)
+                .child(
+                    div()
+                        .px(px(if self.compact { 20. } else { 29. }))
+                        .child(self.tabs(cx)),
+                )
+                .child(self.map_page(cx))
+                .when_some(self.message.as_ref(), |v, (msg, _)| {
+                    v.child(
+                        row()
+                            .bg(p.tinted)
+                            .px_5()
+                            .py_2()
+                            .gap_2()
+                            .child(icon(Glyph::Check, 15., p.accent))
+                            .child(label(msg.clone())),
+                    )
+                });
+        }
         let page = match self.page {
             Page::Files => self.files_page(cx),
             Page::Mapping => self.mapping_page(cx),
@@ -212,7 +237,7 @@ impl Desktop {
             Page::About => self.about_page(cx),
             Page::Output => self.output_page(cx),
             Page::Results => self.result_page(cx),
-            Page::Map => self.map_page(cx),
+            Page::Map => unreachable!(),
         };
         let transient = matches!(
             self.page,
@@ -457,7 +482,7 @@ impl Desktop {
         }
         v
     }
-    fn run_bar(&self, cx: &Cx) -> Div {
+    pub(super) fn run_bar(&self, cx: &Cx) -> Div {
         let p = Palette::new(cx);
         let mut body = col()
             .flex_shrink_0()
@@ -548,11 +573,13 @@ impl Desktop {
                             16.,
                             if ready { p.accent } else { p.subtle },
                         ))
-                        .child(note(desc, p).flex_1().text_color(if ready {
-                            p.accent
-                        } else {
-                            p.subtle
-                        })),
+                        .child(
+                            note(desc, p)
+                                .min_w_0()
+                                .flex_1()
+                                .line_clamp(3)
+                                .text_color(if ready { p.accent } else { p.subtle }),
+                        ),
                 );
             }
             body = body.child(
@@ -628,9 +655,15 @@ impl Render for Desktop {
             .on_key_down(cx.listener(|a, e: &KeyDownEvent, _, cx| {
                 if a.page == Page::Map {
                     match e.keystroke.key.as_str() {
-                        "escape" => a.navigate(Page::Results, cx),
+                        "escape" => a.close_map(cx),
                         "left" => a.move_map_selection(-1, cx),
                         "right" => a.move_map_selection(1, cx),
+                        "+" | "=" => a.map_zoom(2., cx),
+                        "-" => a.map_zoom(0.5, cx),
+                        "0" => {
+                            a.fit_map();
+                            cx.notify();
+                        }
                         _ => {}
                     }
                     return;
@@ -651,7 +684,7 @@ impl Render for Desktop {
                     .flex_1()
                     .min_h_0()
                     .child(self.content(cx))
-                    .child(self.sidebar(cx)),
+                    .when(self.page != Page::Map, |v| v.child(self.sidebar(cx))),
             )
     }
 }

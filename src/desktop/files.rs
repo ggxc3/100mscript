@@ -212,6 +212,7 @@ impl Desktop {
     }
 
     pub(super) fn reload(&mut self, force: bool, window: &mut Window, cx: &mut Cx) {
+        self.clear_map_inputs();
         let id = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let generation = self.generation.clone();
         let paths: Vec<_> = self
@@ -271,6 +272,7 @@ impl Desktop {
                     }
                 }
                 app.rebuild(false, window, cx);
+                app.load_map_inputs(cx);
                 app.log(format!(
                     "Náhľad · {} súborov, {} stĺpcov",
                     app.sources.len(),

@@ -36,10 +36,23 @@ Frekvencie LTE + 5G
 
 Kontrola na mape
 
+Pred spracovaním otvor Mapa → Merania. V meranie_5g.csv sú štyri polohy.
+Pri oboch ukážkových súboroch je na nich spolu osem meraní. Klikni
+opakovane na rovnaký bod a porovnaj sieť, výkon a číslo riadka v CSV.
+Pri geometrii Štvorce zapni Zóny a pozri si hranice pred výpočtom.
+
 Po dokončení otvor vo Výsledkoch Mapu. Klikni na bod alebo prejdi šípkami
 na ďalší úsek. V režime pokrytia sú prázdne úseky označené dutými bodmi.
 Vo frekvenciách prepni LTE a 5G a porovnaj signál na tom istom úseku.
-Tlačidlom + priblížiš vybraný bod. Esc ťa vráti do prehľadu.
+V režime Spolu sú modré bodky merania z CSV pred filtrami a výrezmi.
+Ich sieť sa vyberá pri Vstupných CSV nezávisle od siete výsledku.
+Tlačidlom + priblížiš vybraný bod. Kláves 0 vráti celú trasu na obrazovku.
+Esc ťa vráti do prehľadu.
+
+Podklad Slovenska je zabudovaný priamo v aplikácii a funguje offline.
+© OpenStreetMap contributors · ODbL 1.0 · https://www.openstreetmap.org/copyright
+Údaje poskytol Geofabrik. Zdroj podkladu a návod na obnovu nájdeš na
+https://github.com/ggxc3/100mscript/blob/main/docs/mapa.md
 
 Príkazový riadok
 

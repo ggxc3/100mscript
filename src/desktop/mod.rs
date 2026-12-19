@@ -112,6 +112,8 @@ struct Finished {
     route: Option<coverage::RouteInputs>,
     sources: Vec<String>,
     map: Option<map::Plot>,
+    map_inputs: map::Inputs,
+    map_version: Option<map::Version>,
     settings: String,
     used_filters: bool,
     steps: Vec<Step>,
@@ -149,6 +151,7 @@ pub struct Desktop {
     busy_dialog: bool,
     job: Option<Job>,
     result: Option<Finished>,
+    map: map::MapState,
     error: Option<String>,
     logs: Vec<String>,
     message: Option<(String, Instant)>,
@@ -201,6 +204,7 @@ impl Desktop {
             busy_dialog: false,
             job: None,
             result: None,
+            map: Default::default(),
             error: None,
             logs: vec![],
             message: None,
@@ -256,6 +260,7 @@ impl Desktop {
         .detach()
     }
     fn navigate(&mut self, page: Page, cx: &mut Cx) {
+        let from = self.page;
         self.calendar = None;
         if matches!(
             self.page,
@@ -264,7 +269,13 @@ impl Desktop {
             self.previous = self.page;
         }
         self.focus_page = true;
+        if from == Page::Map && page != Page::Map {
+            self.clear_map_inputs();
+        }
         self.page = page;
+        if page == Page::Map && from != Page::Map {
+            self.open_map(from, cx);
+        }
         cx.notify();
     }
     fn change(&mut self, cx: &mut Cx) {

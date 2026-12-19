@@ -1,0 +1,397 @@
+use super::*;
+use engine::{MapInput, Observation, Observations};
+use std::collections::BTreeSet;
+
+pub(super) type Network = (u16, u16);
+
+/// A result may outlive edits to the list or to a CSV on disk. Never
+/// overlay the current import onto results from a different set of sources.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::desktop) struct Inputs {
+    files: Vec<MapInput>,
+    pub(super) grid: Option<(String, String)>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::desktop) struct Version(Vec<(u64, SystemTime)>);
+
+impl Inputs {
+    pub fn version(&self) -> Option<Version> {
+        self.files
+            .iter()
+            .map(|f| &f.path)
+            .chain(self.grid.iter().map(|(path, _)| path))
+            .map(|path| {
+                let metadata = std::fs::metadata(path).ok()?;
+                Some((metadata.len(), metadata.modified().ok()?))
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(Version)
+    }
+}
+
+pub(super) struct SourceData {
+    pub name: String,
+    pub data: Observations,
+    pub error: Option<String>,
+    pub networks: BTreeSet<Network>,
+}
+
+/// Contiguous blocks in acquisition order. Skip whole blocks while panning
+/// a long trace. Every row, including co-located fixes, remains selectable.
+struct Chunk {
+    source: usize,
+    start: usize,
+    extent: Extent,
+    rows: Vec<usize>,
+}
+#[derive(Default)]
+pub(super) struct Subset {
+    pub len: usize,
+    pub extent: Extent,
+    chunks: Vec<Chunk>,
+}
+
+impl Subset {
+    fn new(files: &[SourceData], file: Option<usize>, network: Option<Network>) -> Self {
+        let mut subset = Self::default();
+        for (i, f) in files.iter().enumerate() {
+            if file.is_some_and(|s| s != i) {
+                continue;
+            }
+            for (part, points) in f.data.points.chunks(256).enumerate() {
+                let mut chunk = Chunk {
+                    source: i,
+                    start: subset.len,
+                    extent: Extent::default(),
+                    rows: Vec::new(),
+                };
+                for (j, p) in points.iter().enumerate() {
+                    if network.is_some() && p.network != network {
+                        continue;
+                    }
+                    chunk.rows.push(part * 256 + j);
+                    chunk.extent.add((p.east, p.north));
+                }
+                if !chunk.rows.is_empty() {
+                    subset.len += chunk.rows.len();
+                    subset.extent.include(chunk.extent);
+                    subset.chunks.push(chunk);
+                }
+            }
+        }
+        subset
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Raw {
+    pub files: Arc<Vec<SourceData>>,
+    pub visible: Arc<Subset>,
+    pub file: Option<usize>,
+    pub network: Option<Network>,
+    pub selected: usize,
+    pub version: Option<Version>,
+}
+
+impl Raw {
+    fn read(input: &Inputs, stop: &engine::Cancellation) -> Option<Self> {
+        let version = input.version();
+        let mut files = vec![];
+        for file in &input.files {
+            if stop.is_cancelled() {
+                return None;
+            }
+            let (data, error) = match engine::read_observations(file, stop) {
+                Ok(data) => (data, None),
+                Err(e) => (Observations::default(), Some(format!("{e:#}"))),
+            };
+            let networks = data.points.iter().filter_map(|p| p.network).collect();
+            files.push(SourceData {
+                name: filename(&file.path),
+                data,
+                error,
+                networks,
+            });
+        }
+        if stop.is_cancelled() {
+            return None;
+        }
+        let visible = Arc::new(Subset::new(&files, None, None));
+        let version = version.filter(|before| Some(before) == input.version().as_ref());
+        Some(Self {
+            files: Arc::new(files),
+            visible,
+            file: None,
+            network: None,
+            selected: 0,
+            version,
+        })
+    }
+    pub fn filter(&mut self, file: Option<usize>, network: Option<Network>) {
+        self.file = file;
+        self.network = network;
+        self.visible = Arc::new(Subset::new(&self.files, file, network));
+        self.selected = 0;
+    }
+    pub fn current(&self) -> Option<(&SourceData, &Observation)> {
+        let index = self
+            .visible
+            .chunks
+            .partition_point(|c| c.start <= self.selected)
+            .checked_sub(1)?;
+        let chunk = &self.visible.chunks[index];
+        let f = &self.files[chunk.source];
+        let row = *chunk.rows.get(self.selected - chunk.start)?;
+        Some((f, &f.data.points[row]))
+    }
+    pub fn shown_files(&self) -> impl Iterator<Item = &SourceData> {
+        self.files
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| self.file.is_none_or(|s| s == *i))
+            .map(|(_, f)| f)
+    }
+    pub fn visit(&self, area: Extent, mut f: impl FnMut(usize, &Observation)) {
+        for c in &self.visible.chunks {
+            if !area.intersects(c.extent) {
+                continue;
+            }
+            let points = &self.files[c.source].data.points;
+            for (i, row) in c.rows.iter().enumerate() {
+                let p = &points[*row];
+                if p.east >= area.min.0
+                    && p.east <= area.max.0
+                    && p.north >= area.min.1
+                    && p.north <= area.max.1
+                {
+                    f(c.start + i, p);
+                }
+            }
+        }
+    }
+}
+
+impl Desktop {
+    pub(in crate::desktop) fn map_inputs(&self, cx: &App) -> Inputs {
+        let names = self.columns.each_ref().map(|m| m.names(cx));
+        let mut files = vec![];
+        for source in &self.sources {
+            let (mut cols, technology) = if self.task.is_coverage() {
+                let inferred = source.schema.as_ref().map(|s| s.technology.as_str());
+                let selected = match inferred {
+                    Some("gsm") => Some(Technology::Gsm),
+                    Some("lte") => Some(Technology::Lte),
+                    Some("5g")
+                        if !matches!(
+                            self.coverage.technology,
+                            Technology::Sa | Technology::Nsa
+                        ) =>
+                    {
+                        None
+                    }
+                    Some("unknown") if !self.coverage.manual_tech => None,
+                    _ => Some(self.coverage.technology),
+                };
+                (names[3].clone(), selected)
+            } else if self.frequency() {
+                match source.technology.as_str() {
+                    "lte" => (names[1].clone(), Some(Technology::Lte)),
+                    "5g" => (names[2].clone(), None),
+                    _ => (Names::new(), None),
+                }
+            } else {
+                (names[0].clone(), None)
+            };
+            if self.frequency()
+                && let Some(s) = &source.frequency
+                && let Some(freq) = selected(s, cx)
+            {
+                cols.insert("frequency".to_owned(), freq);
+            }
+            if let Some(schema) = &source.schema {
+                // Automatic mappings from a union of headers can use Lat in
+                // one file and Latitude in another. Keep custom choices strict.
+                for (key, aliases) in [
+                    ("latitude", &["latitude", "lat"][..]),
+                    ("longitude", &["longitude", "lon", "lng"][..]),
+                ] {
+                    if let Some(col) = cols.get(key)
+                        && aliases.contains(&engine::token(col).as_str())
+                        && !schema
+                            .columns
+                            .iter()
+                            .any(|name| engine::token(name) == engine::token(col))
+                    {
+                        cols.remove(key);
+                    }
+                }
+            }
+            files.push(MapInput {
+                path: source.path.clone(),
+                encoding: source.charset(cx),
+                names: cols,
+                technology,
+            });
+        }
+        let mut add = |paths: &[String], tech, names: Names| {
+            for path in paths {
+                if !files.iter().any(|f| &f.path == path) {
+                    files.push(MapInput {
+                        path: path.clone(),
+                        technology: Some(tech),
+                        names: names.clone(),
+                        ..Default::default()
+                    });
+                }
+            }
+        };
+        if self.task == Mode::Zones && self.mobile {
+            add(&self.nsa, Technology::Lte, Names::new());
+        }
+        if self.task.is_coverage() {
+            if self.coverage.technology == Technology::Nsa
+                || self.task == Mode::Area
+                    && self.reporting()
+                    && self.coverage.technology == Technology::Sa
+            {
+                add(&self.coverage.lte, Technology::Lte, Names::new());
+            }
+            if self.task == Mode::Area && self.reporting() {
+                let mut names = Names::new();
+                if self.coverage.gsm_sch {
+                    names.insert("rsrp".into(), "SCHPower".into());
+                }
+                add(&self.coverage.gsm, Technology::Gsm, names);
+            }
+        }
+        let grid = (self.task == Mode::Area)
+            .then(|| {
+                (
+                    value(&self.coverage.grid, cx),
+                    value(&self.coverage.code, cx),
+                )
+            })
+            .filter(|(path, _)| !path.is_empty());
+        Inputs { files, grid }
+    }
+
+    pub(in crate::desktop) fn clear_map_inputs(&mut self) {
+        let map = &mut self.map;
+        if let Some(task) = map.reader.take() {
+            task.cancel();
+        }
+        map.raw = None;
+        map.preview = Default::default();
+        map.inputs = None;
+        map.failure = None;
+        if self.page == Page::Map {
+            map.stage = Stage::Raw;
+            map.inspect_raw = true;
+            map.camera = Camera::default();
+        }
+    }
+    pub(in crate::desktop) fn load_map_inputs(&mut self, cx: &mut Cx) {
+        if self.loading || self.page != Page::Map || self.map.stage == Stage::Results {
+            return;
+        }
+        let inputs = self.map_inputs(cx);
+        if self.map.inputs.as_ref() == Some(&inputs) {
+            return;
+        }
+        if let Some(stop) = self.map.reader.take() {
+            stop.cancel();
+        }
+        self.map.raw = None;
+        self.map.preview = Default::default();
+        self.map.failure = None;
+        self.map.inputs = Some(inputs.clone());
+        if inputs.files.is_empty() {
+            self.map.camera = Camera::default();
+            return;
+        }
+        let stop = engine::Cancellation::default();
+        self.map.reader = Some(stop.clone());
+        let cancel = stop.clone();
+        let task =
+            cx.background_spawn(
+                async move { std::panic::catch_unwind(|| Raw::read(&inputs, &cancel)) },
+            );
+        cx.spawn(async move |this, cx| {
+            let raw = task.await;
+            let _ = this.update(cx, |a, cx| {
+                if stop.is_cancelled() {
+                    return;
+                }
+                a.map.reader = None;
+                if let Ok(Some(raw)) = raw {
+                    a.map.raw = Some(raw);
+                    a.map.check_version(a.result.as_ref());
+                } else {
+                    a.map.failure = Some("Body sa nepodarilo načítať. Obnov vstupy.".into());
+                }
+                if a.map.stage != Stage::Results && !a.map.camera.moved {
+                    a.fit_map();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn subset_retains_row_identity_across_chunks_files_and_networks() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = vec![];
+        for file in 0..2 {
+            let path = dir.path().join(format!("{file}.csv"));
+            let mut rows = String::from("Lat;Lon;MCC;MNC\n");
+            for i in 0..2050 {
+                rows.push_str(&format!(
+                    "48.14;17.{:05};231;{}\n",
+                    i + 10000 * file,
+                    1 + i % 3
+                ));
+            }
+            std::fs::write(&path, rows).unwrap();
+            files.push(MapInput {
+                path: path.to_str().unwrap().into(),
+                ..Default::default()
+            });
+        }
+        let inputs = Inputs { files, grid: None };
+        let stop = engine::Cancellation::default();
+        let mut raw = Raw::read(&inputs, &stop).unwrap();
+        assert_eq!(raw.visible.len, 4100);
+        let west = raw.files[0].data.points[0];
+        let near = Extent {
+            min: (west.east, west.north),
+            max: (west.east, west.north),
+        }
+        .pad(0.1);
+        let mut hits = vec![];
+        raw.visit(near, |i, _| hits.push(i));
+        assert_eq!(hits, [0]);
+        raw.filter(Some(1), Some((231, 3)));
+        assert_eq!(raw.visible.len, 683);
+        raw.visit(near, |_, _| panic!("other file"));
+        for i in [0, 85, 255, 256, 512, 682] {
+            raw.selected = i;
+            let (f, point) = raw.current().unwrap();
+            assert_eq!(f.name, "1.csv");
+            assert_eq!(point.row, 4 + 3 * i);
+            assert_eq!(point.network, Some((231, 3)));
+        }
+        raw.filter(None, Some((231, 6)));
+        assert_eq!(raw.visible.len, 0);
+        assert!(raw.current().is_none());
+        raw.filter(None, None);
+        raw.selected = 2050;
+        assert_eq!(raw.current().unwrap().1.row, 2);
+        stop.cancel();
+        assert!(Raw::read(&inputs, &stop).is_none());
+    }
+}

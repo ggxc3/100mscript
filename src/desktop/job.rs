@@ -388,15 +388,20 @@ impl Desktop {
             }
         }
         let (sender, receiver) = mpsc::channel();
+        let map_inputs = self.map_inputs(cx);
+        let snapshot = map_inputs.clone();
         let work = cx.background_spawn(async move {
             std::panic::catch_unwind(|| {
-                engine::run_with_map(
+                let version = snapshot.version();
+                let (summary, layers) = engine::run_with_map(
                     &cfg,
                     &|name, p| {
                         let _ = sender.send((name, p, start.elapsed()));
                     },
                     &stop,
-                )
+                )?;
+                let version = version.filter(|s| Some(s) == snapshot.version().as_ref());
+                Ok((summary, layers, version))
             })
             .unwrap_or_else(|_| Err(anyhow::anyhow!("Neočakávaná chyba počas spracovania.")))
         });
@@ -452,7 +457,7 @@ impl Desktop {
                     .map_or_else(|| job.start.elapsed(), |s| s.start)
                     .as_secs_f64();
                 match result {
-                    Ok((summary, layers)) => {
+                    Ok((summary, layers, map_version)) => {
                         app.log(format!(
                             "Hotovo za {seconds:.2} s · zóny/úseky {} · riadky {} · z toho doplnené {}",
                             summary.exported_zones, summary.exported_rows, summary.generated_rows
@@ -493,7 +498,9 @@ impl Desktop {
                             task,
                             sources,
                             route,
-                            map: map::Plot::new(layers, segmented, zone_size, used_filters),
+                            map: map::Plot::new(layers, task, segmented, zone_size, used_filters),
+                            map_inputs,
+                            map_version,
                             settings,
                             used_filters,
                             summary,
