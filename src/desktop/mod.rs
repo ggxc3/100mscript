@@ -9,8 +9,8 @@ use gpui_kit::{
     prelude::*,
 };
 use measurements::{
-    self as engine, Config, CustomOperator, Encoding, FrequencyInput, Names, Schema, Summary,
-    TimeWindow,
+    self as engine, Config, CustomOperator, Encoding, FrequencyInput, Mode, Names, Schema, Summary,
+    Technology, TimeWindow,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -24,6 +24,7 @@ use std::{
 };
 mod calendar;
 mod controls;
+mod coverage;
 mod details;
 mod files;
 mod job;
@@ -58,6 +59,8 @@ enum List {
     Main,
     Nsa,
     Rules,
+    Lte,
+    Gsm,
 }
 
 #[derive(Default)]
@@ -91,7 +94,7 @@ struct Editors {
     tolerance: Field,
     bandwidth: [Field; 2],
     operators: Field,
-    output: [[Field; 2]; 2],
+    output: [[Field; 2]; 5],
 }
 struct Step {
     label: &'static str,
@@ -105,6 +108,9 @@ struct Job {
     steps: Vec<Step>,
 }
 struct Finished {
+    task: Mode,
+    route: Option<coverage::RouteInputs>,
+    sources: Vec<String>,
     map: Option<map::Plot>,
     settings: String,
     used_filters: bool,
@@ -119,15 +125,16 @@ pub struct Desktop {
     focus_page: bool,
     page: Page,
     previous: Page,
-    freq: bool,
+    task: Mode,
+    coverage: coverage::CoverageForm,
     zone: usize,
     compact: bool,
     sources: Vec<Source>,
     nsa: Vec<String>,
     auto_filters: Vec<String>,
-    filters: [FilterSelection; 2],
+    filters: [FilterSelection; 5],
     selection: HashSet<(List, String)>,
-    columns: [Columns; 3],
+    columns: [Columns; 4],
     timings: Vec<Interval>,
     pause_intervals: bool,
     calendar: Option<(usize, jiff::civil::Date)>,
@@ -170,7 +177,8 @@ impl Desktop {
             focus_page: false,
             page: Page::Files,
             previous: Page::Files,
-            freq: false,
+            task: Mode::Coverage,
+            coverage: coverage::CoverageForm::new(window, cx),
             zone: 0,
             compact: false,
             sources: vec![],
@@ -260,38 +268,53 @@ impl Desktop {
         cx.notify();
     }
     fn change(&mut self, cx: &mut Cx) {
+        if (self.coverage.span != [None; 2] || self.coverage.cut_start.is_some())
+            && self
+                .result
+                .as_ref()
+                .is_none_or(|done| done.route != self.route_inputs(cx))
+        {
+            self.coverage.clear_span();
+        }
         self.error = None;
         cx.notify();
     }
     fn locked(&self) -> bool {
         self.job.is_some() || self.busy_dialog
     }
+    fn frequency(&self) -> bool {
+        self.task == Mode::Frequencies
+    }
     fn current_filters(&self) -> &FilterSelection {
-        &self.filters[self.freq as usize]
+        &self.filters[self.task as usize]
     }
     fn current_outputs(&self) -> &[Field; 2] {
-        &self.form.output[self.freq as usize]
+        &self.form.output[self.task as usize]
     }
     fn mode(&self) -> &'static str {
         ["segments", "center", "original"][self.zone]
     }
     fn output_labels(&self) -> [&'static str; 2] {
-        if self.freq {
+        if self.frequency() {
             ["5G", "LTE"]
+        } else if self.task == Mode::Points {
+            ["Stanovištia", "Štatistiky"]
         } else {
             ["Zóny", "Štatistiky"]
         }
     }
     fn paths(&self, cx: &App) -> [String; 2] {
         let mut c = Config {
+            mode: Some(self.task),
             file_path: self
                 .sources
                 .first()
                 .map_or_else(String::new, |s| s.path.clone()),
-            frequency_mode_enabled: self.freq,
-            mobile_mode_enabled: self.mobile && !self.freq,
+            frequency_mode_enabled: self.frequency(),
+            mobile_mode_enabled: self.mobile && self.task == Mode::Zones,
             ..Default::default()
         };
+        c.coverage.technology = self.coverage.technology;
         if c.file_path.is_empty() {
             c.file_path = "merania.csv".into()
         }

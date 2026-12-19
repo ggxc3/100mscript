@@ -127,7 +127,7 @@ pub(super) fn save(
     c: &Config,
     rules: &[Rule],
     out: &mut Summary,
-    files: &mut export::Pair,
+    files: &mut export::Files,
     progress: &Reporter,
     mut map: Option<&mut overview::Collector>,
 ) -> Result<()> {

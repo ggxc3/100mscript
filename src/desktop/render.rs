@@ -67,17 +67,19 @@ impl Desktop {
     fn header(&self, cx: &Cx) -> Div {
         let p = Palette::new(cx);
         let mut mode = row().gap_1().rounded(px(10.)).p(px(4.)).bg(p.faint);
-        for (freq, title, glyph) in [
-            (false, "Zóny a pokrytie", Glyph::Map),
-            (true, "Frekvencie LTE + 5G", Glyph::Radio),
+        for (task, title, glyph) in [
+            (self.coverage.last, "Pokrytie", Glyph::Map),
+            (Mode::Frequencies, "Frekvencie", Glyph::Radio),
+            (Mode::Zones, "Pôvodné zóny", Glyph::Grid2x2),
         ] {
-            let active = self.freq == freq;
-            let el = action(("mode", freq as usize), glyph, title)
+            let active = self.task == task;
+            let el = action(("mode", (task as usize).min(2)), glyph, title)
                 .ghost()
+                .when(self.compact, |b| b.small())
                 .disabled(self.locked())
                 .on_click(cx.listener(move |a, _, _, cx| {
-                    if a.freq != freq {
-                        a.freq = freq;
+                    if a.task != task {
+                        a.task = task;
                         a.selection.clear();
                         a.error = None;
                         a.navigate(Page::Files, cx);
@@ -266,6 +268,9 @@ impl Desktop {
     }
     fn geometry(&self, cx: &Cx) -> Div {
         let p = Palette::new(cx);
+        if matches!(self.task, Mode::Area | Mode::Points) {
+            return self.coverage_sidebar(cx);
+        }
         let height = px(if self.compact { 35. } else { 51. });
         let mut modes = col().gap(px(if self.compact { 5. } else { 7. }));
         for (i, (glyph, title, explanation)) in [
@@ -329,6 +334,9 @@ impl Desktop {
                     .when(self.compact, |v| v.tooltip(explanation))
                     .child(tile)
                     .on_click(cx.listener(move |a, _, _, cx| {
+                        if a.zone != i {
+                            a.coverage.clear_span();
+                        }
                         a.zone = i;
                         a.change(cx)
                     })),
@@ -357,11 +365,13 @@ impl Desktop {
                 "m",
                 p,
             ))
-            .child(if self.freq {
+            .child(if self.frequency() {
                 pair(
                     self.editor(&self.form.bandwidth[0], "BW pre LTE", "± MHz", p),
                     self.editor(&self.form.bandwidth[1], "BW pre 5G", "± MHz", p),
                 )
+            } else if self.task.is_coverage() {
+                self.coverage_thresholds(cx)
             } else {
                 pair(
                     self.editor(&self.form.rsrp, "Hranica RSRP", "dBm", p),
@@ -411,6 +421,26 @@ impl Desktop {
                             .on_click(
                                 cx.listener(move |a, _, w, cx| a.save_dialog(Some(i), w, cx)),
                             ),
+                    ),
+            );
+        }
+        if let Some(path) = self.workbook_path(cx) {
+            v = v.child(
+                row()
+                    .gap_2()
+                    .child(
+                        col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(label("Excel"))
+                            .child(note(filename(&path), p).truncate().text_ellipsis_middle()),
+                    )
+                    .child(
+                        tool("workbook-dest", Glyph::FolderOpen, path)
+                            .disabled(self.locked())
+                            .on_click(cx.listener(|a, _, w, cx| {
+                                a.coverage_dialog(coverage::File::Workbook, w, cx)
+                            })),
                     ),
             );
         }

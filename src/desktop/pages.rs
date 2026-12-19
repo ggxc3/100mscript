@@ -15,6 +15,16 @@ impl Desktop {
                 "Pridaj jeden alebo viac súborov na synchronizáciu.",
                 "Vybrať LTE",
             ),
+            List::Lte => (
+                "Merania LTE",
+                "Pridaj podporné merania vo formáte CSV.",
+                "Vybrať LTE",
+            ),
+            List::Gsm => (
+                "Merania GSM",
+                "Pridaj súbory GSM pre protokol obce.",
+                "Vybrať GSM",
+            ),
             List::Rules => (
                 "Vlastné filtre",
                 "Presuň sem filtračné súbory vo formáte TXT.",
@@ -27,7 +37,11 @@ impl Desktop {
             .id(("drop", id))
             .w_full()
             .flex_shrink_0()
-            .h(px(if main { 206. } else { 148. }))
+            .h(px(if main && !self.task.is_coverage() {
+                206.
+            } else {
+                148.
+            }))
             .relative()
             .overflow_hidden()
             .rounded(px(13.))
@@ -76,11 +90,13 @@ impl Desktop {
                     ),
             )
     }
-    fn file_list(&self, which: List, cx: &Cx) -> Div {
+    pub(super) fn file_list(&self, which: List, cx: &Cx) -> Div {
         let p = Palette::new(cx);
         let items: Vec<_> = match which {
             List::Main => self.sources.iter().map(|s| &s.path).collect(),
             List::Nsa => self.nsa.iter().collect(),
+            List::Lte => self.coverage.lte.iter().collect(),
+            List::Gsm => self.coverage.gsm.iter().collect(),
             List::Rules => self.current_filters().manual.iter().collect(),
         };
         if items.is_empty() {
@@ -189,6 +205,34 @@ impl Desktop {
                                     v.child(tag(s.technology.to_uppercase(), true, p))
                                 })
                         })
+                        .when(
+                            which == List::Main
+                                && self.task == Mode::Coverage
+                                && self.zone == 0
+                                && self.coverage.contiguous
+                                && self.sources.len() > 1,
+                            |v| {
+                                v.child(
+                                    tool(
+                                        ("part-up", i),
+                                        Glyph::ChevronLeft,
+                                        "Presunúť časť jazdy vyššie",
+                                    )
+                                    .small()
+                                    .disabled(locked || self.loading || i == 0)
+                                    .on_click(cx.listener(
+                                        move |a, _, w, cx| {
+                                            if i > 0 && i < a.sources.len() {
+                                                a.sources.swap(i, i - 1);
+                                                a.coverage.clear_span();
+                                                a.rebuild(false, w, cx);
+                                                a.change(cx);
+                                            }
+                                        },
+                                    )),
+                                )
+                            },
+                        )
                         .child(self.folder_button(("open-file", id), path.clone()).small())
                         .child(
                             tool(("remove", id), Glyph::X, "Odstrániť zo zoznamu")
@@ -199,6 +243,8 @@ impl Desktop {
                                     let name = match which {
                                         List::Main => a.sources[i].path.clone(),
                                         List::Nsa => a.nsa[i].clone(),
+                                        List::Lte => a.coverage.lte[i].clone(),
+                                        List::Gsm => a.coverage.gsm[i].clone(),
                                         List::Rules => a.current_filters().manual[i].clone(),
                                     };
                                     a.selection.insert((which, name));
@@ -210,7 +256,7 @@ impl Desktop {
                 if let Some(e) = &s.error {
                     item = item.child(note(e.clone(), p).text_color(p.error));
                 }
-                if self.freq
+                if self.frequency()
                     && let (Some(f), Some(plmn)) = (&s.frequency, &s.plmn)
                 {
                     let mut tech = row().gap_1();
@@ -256,14 +302,26 @@ impl Desktop {
         let p = Palette::new(cx);
         let mut v = col()
             .gap(px(if self.compact { 12. } else { 19. }))
+            .when(self.task.is_coverage(), |v| {
+                v.child(self.coverage_header(cx))
+            })
             .child(
                 row()
                     .gap(px(10.))
-                    .child(heading("Vstupné súbory"))
+                    .child(heading(if self.task.is_coverage() {
+                        "Hlavné merania"
+                    } else {
+                        "Vstupné súbory"
+                    }))
+                    .when(self.task.is_coverage(), |v| {
+                        v.child(tag(self.coverage.technology.label(), true, p))
+                    })
                     .when(self.loading, |v| v.child(note("Načítavam stĺpce…", p))),
             )
             .child(self.file_list(List::Main, cx));
-        if self.freq {
+        if self.task.is_coverage() {
+            v = v.child(self.coverage_options(cx));
+        } else if self.frequency() {
             v = v.child(note(
                     "Pri každom súbore potvrď LTE alebo 5G. Pre LTE vyber Frequency, pre 5G SSRef. PLMN slúži na opravu MNC.",
                     p,
@@ -368,7 +426,7 @@ impl Desktop {
     pub(super) fn filter_page(&self, cx: &Cx) -> Div {
         let p = Palette::new(cx);
         let filters = self.current_filters();
-        let description = if self.freq {
+        let description = if self.frequency() {
             "Pravidlá pre LTE a 5G kontrolujú zhodu operátora v strede a na oboch okrajoch pásma."
         } else {
             "Pri zhode viacerých filtrov má prednosť pravidlo s najväčším počtom splnených podmienok."
@@ -381,7 +439,7 @@ impl Desktop {
                 "Načítajú sa z priečinkov filters a filtre_5G.",
                 !filters.disable_auto,
                 cx,
-                |a, b| a.filters[a.freq as usize].disable_auto = !b,
+                |a, b| a.filters[a.task as usize].disable_auto = !b,
             ));
         if !filters.disable_auto {
             let mut list = panel(p).px_3().py_2().child(
@@ -411,13 +469,31 @@ impl Desktop {
             }
             v = v.child(list);
         }
-        if !self.freq {
+        if !self.frequency() {
             v = v.child(self.toggle(
-                "Ponechať aj pôvodné riadky",
-                "Pri zhode sa zachová pôvodné meranie aj jeho upravené verzie.",
-                self.originals,
+                if self.task.is_coverage() {
+                    "Započítať zdieľanie siete"
+                } else {
+                    "Ponechať aj pôvodné riadky"
+                },
+                if self.task.is_coverage() {
+                    "Ak filter zmení sieť, meranie pripíš aj pôvodnému operátorovi."
+                } else {
+                    "Pri zhode sa zachová pôvodné meranie aj jeho upravené verzie."
+                },
+                if self.task.is_coverage() {
+                    self.coverage.share
+                } else {
+                    self.originals
+                },
                 cx,
-                |a, b| a.originals = b,
+                |a, b| {
+                    if a.task.is_coverage() {
+                        a.coverage.share = b
+                    } else {
+                        a.originals = b
+                    }
+                },
             ));
         }
         v.child(rule(p))
@@ -426,7 +502,7 @@ impl Desktop {
                 "Dodatočné pravidlá zo súborov .txt.",
                 !filters.manual_off,
                 cx,
-                |a, b| a.filters[a.freq as usize].manual_off = !b,
+                |a, b| a.filters[a.task as usize].manual_off = !b,
             ))
             .when(!filters.manual_off, |v| {
                 v.child(self.file_list(List::Rules, cx))
@@ -453,7 +529,7 @@ impl Desktop {
         if self.sources.is_empty() {
             return v.child(note("Najprv pridaj vstupné súbory.", p));
         }
-        if self.freq && self.sources.iter().any(|s| s.technology.is_empty()) {
+        if self.frequency() && self.sources.iter().any(|s| s.technology.is_empty()) {
             v = v.child(
                 note(
                     "Na karte Súbory treba priradiť technológiu ku každému CSV.",
@@ -462,7 +538,7 @@ impl Desktop {
                 .text_color(p.error),
             );
         }
-        let names = [
+        let mut names = [
             "Zemepisná šírka",
             "Zemepisná dĺžka",
             "Kanál / frekvencia",
@@ -472,12 +548,39 @@ impl Desktop {
             "RSRP",
             "SINR · voliteľné",
         ];
-        for i in if self.freq { 1..3 } else { 0..1 } {
+        if self.task.is_coverage() {
+            names[6] = if self.coverage.technology == Technology::Gsm {
+                "Výkon GSM"
+            } else {
+                "RSRP"
+            };
+            if self.coverage.use_sinr {
+                names[7] = "SINR";
+            }
+            let hint = if self.coverage.technology == Technology::Gsm {
+                "Vyber TotalPower alebo SCHPower. Frequency sa uvádza v Hz. Pri GSM nepotrebuješ PCI ani SINR."
+            } else {
+                "Použi rovnaký druh signálu pre RSRP a SINR. Frequency a SSRef sú v Hz. Na stanovištiach sa v Exceli uvedú MHz."
+            };
+            v = v.child(note(hint, p));
+        }
+        for i in if self.frequency() {
+            1..3
+        } else if self.task.is_coverage() {
+            3..4
+        } else {
+            0..1
+        } {
             let cols = &self.columns[i];
             if cols.items.is_empty() {
                 continue;
             }
-            let title = ["Všetky súbory", "LTE", "5G"][i];
+            let title = [
+                "Všetky súbory",
+                "LTE",
+                "5G",
+                self.coverage.technology.label(),
+            ][i];
             v = v.child(row().gap_2().child(label(title)).child(tag(
                 format!("{} stĺpcov", cols.items.len()),
                 false,
@@ -496,7 +599,7 @@ impl Desktop {
                             } else {
                                 "Vyber stĺpec"
                             },
-                            k == "sinr",
+                            k == "sinr" && !(self.task.is_coverage() && self.coverage.use_sinr),
                         )
                     })
                 })
@@ -510,7 +613,7 @@ impl Desktop {
             .child(rule(p))
             .child(label("Kontrola vstupných hlavičiek"));
         for s in &self.sources {
-            let kind = if !self.freq {
+            let kind = if !self.frequency() {
                 0
             } else if s.technology == "lte" {
                 1
@@ -518,11 +621,15 @@ impl Desktop {
                 2
             };
             let result = if let Some(schema) = &s.schema {
-                engine::validate_mapping(
-                    schema,
-                    &self.columns[kind].names(cx),
-                    self.freq.then(|| s.input(cx)).as_ref(),
-                )
+                if self.task.is_coverage() {
+                    engine::validate_coverage_mapping(schema, &self.coverage_mapping(cx))
+                } else {
+                    engine::validate_mapping(
+                        schema,
+                        &self.columns[kind].names(cx),
+                        self.frequency().then(|| s.input(cx)).as_ref(),
+                    )
+                }
                 .map_err(|e| e.to_string())
             } else {
                 Err(s
@@ -585,7 +692,7 @@ impl Desktop {
             .iter()
             .filter(|t| t.applied(cx).is_some())
             .count();
-        let description = if self.zone == 0 {
+        let description = if self.zone == 0 && !matches!(self.task, Mode::Area | Mode::Points) {
             "Vyradia sa celé úseky zasiahnuté intervalom vrátane medzier medzi meraniami. Ostatné úseky si zachovajú pôvodné čísla."
         } else {
             "Vyradia sa merania v zadaných intervaloch vrátane začiatku aj konca."

@@ -256,7 +256,7 @@ pub(super) fn save(
     c: &Config,
     synchronized_nr: Option<usize>,
     out: &mut Summary,
-    files: &mut export::Pair,
+    files: &mut export::Files,
     progress: &Reporter,
     mut map: Option<&mut overview::Collector>,
 ) -> Result<()> {

@@ -79,20 +79,44 @@ pub fn preview(path: &str) -> Result<Schema> {
 pub fn preview_as(path: &str, encoding: Encoding) -> Result<Schema> {
     read_source(path, encoding, 0, None, &|_| Ok(())).with_context(|| path.to_owned())
 }
-fn fields<'a>(line: &'a str, record: &'a mut StringRecord) -> Vec<&'a str> {
+// Infer the delimiter once from the header. Decimal commas in measurement
+// rows must never change how a subsequent block is decoded.
+pub(super) fn separator(line: &str) -> char {
+    let mut counts = [0; 3];
+    let mut quoted = false;
+    for b in line.bytes() {
+        match b {
+            b'"' => quoted = !quoted,
+            b';' if !quoted => counts[0] += 1,
+            b',' if !quoted => counts[1] += 1,
+            b'\t' if !quoted => counts[2] += 1,
+            _ => {}
+        }
+    }
+    let [semi, comma, tab] = counts;
+    if tab > semi.max(comma) {
+        '\t'
+    } else if comma > semi {
+        ','
+    } else {
+        ';'
+    }
+}
+
+fn fields<'a>(line: &'a str, record: &'a mut StringRecord, sep: char) -> Vec<&'a str> {
     let mut out: Vec<_> = if line.contains('"') {
         let mut reader = csv::ReaderBuilder::new()
-            .delimiter(b';')
+            .delimiter(sep as u8)
             .has_headers(false)
             .flexible(true)
             .from_reader(line.as_bytes());
         if reader.read_record(record).unwrap_or(false) {
             record.iter().collect()
         } else {
-            line.split(';').collect()
+            line.split(sep).collect()
         }
     } else {
-        line.split(';').collect()
+        line.split(sep).collect()
     };
     while out.last() == Some(&"") {
         out.pop();
@@ -107,7 +131,8 @@ fn header(lines: &[&str]) -> usize {
             continue;
         }
         let mut buf = StringRecord::new();
-        let cols = fields(line, &mut buf);
+        let sep = separator(line);
+        let cols = fields(line, &mut buf, sep);
         let keys: Vec<_> = cols.iter().map(|s| token(s)).collect();
         let has = |k: &str| keys.iter().any(|s| s == k);
         if has("mcc")
@@ -115,6 +140,11 @@ fn header(lines: &[&str]) -> usize {
             && (["latitude", "longitude", "rsrp"]
                 .iter()
                 .all(|k| aliases(k).iter().any(|a| has(a)))
+                || has("latitude")
+                    && has("longitude")
+                    && (has("totalpower")
+                        || has("schpower")
+                        || keys.iter().any(|k| k.ends_with("rsrp")))
                 || (has("5gnr") || has("nr")) && (has("utc") || has("date") && has("time")))
         {
             return i;
@@ -125,7 +155,7 @@ fn header(lines: &[&str]) -> usize {
                 .iter()
                 .filter(|s| !s.trim().is_empty())
                 .take(25)
-                .filter(|s| fields(s, &mut StringRecord::new()).len() >= 6.max(cols.len() - 1))
+                .filter(|s| fields(s, &mut StringRecord::new(), sep).len() >= 6.max(cols.len() - 1))
                 .take(2)
                 .count()
                 == 2
@@ -204,8 +234,9 @@ fn read_source(
     );
     let h = header(&lines);
     let original_header = lines[h].to_owned();
+    let sep = separator(&original_header);
     let mut buf = StringRecord::new();
-    let mut cols: Vec<String> = fields(lines[h].trim(), &mut buf)
+    let mut cols: Vec<String> = fields(lines[h].trim(), &mut buf, sep)
         .iter()
         .map(|s| s.trim().to_owned())
         .collect();
@@ -215,7 +246,7 @@ fn read_source(
             .position(|name| token(name) == "date")
             .and_then(|i| {
                 lines.iter().skip(h + 1).find_map(|line| {
-                    let date = local_date(fields(line, &mut buf).get(i)?)?;
+                    let date = local_date(fields(line, &mut buf, sep).get(i)?)?;
                     Some(date.strftime("%d.%m.%Y").to_string())
                 })
             })
@@ -234,7 +265,7 @@ fn read_source(
             return;
         }
         let data = if line.contains('"') {
-            let values = fields(line, &mut buf);
+            let values = fields(line, &mut buf, sep);
             width = width.max(values.len());
             if preview {
                 return;
@@ -246,11 +277,11 @@ fn read_source(
             record
         } else {
             // Avoid an intermediate Vec<&str> for the common unquoted case.
-            let plain = line.trim_end_matches(';');
+            let plain = line.trim_end_matches(sep);
             let count = if plain.is_empty() {
                 0
             } else {
-                plain.matches(';').count() + 1
+                plain.matches(sep).count() + 1
             };
             width = width.max(count);
             if preview {
@@ -259,7 +290,7 @@ fn read_source(
             let bytes = plain.len().saturating_sub(count.saturating_sub(1));
             let mut record = Record::with_capacity(bytes, count);
             if count > 0 {
-                for value in plain.split(';') {
+                for value in plain.split(sep) {
                     record.push_field(value)
                 }
             }
@@ -308,10 +339,26 @@ fn read_source(
             "Nejednoznačné stĺpce pri názve {s}"
         );
     }
-    let technology = if seen.iter().any(|k| k.contains("nrarfcn")) {
+    let technology = if seen.iter().any(|k| k.contains("nrarfcn") || k == "ssref") {
         "5g"
-    } else if seen.iter().any(|k| k.contains("earfcn")) {
+    } else if seen.contains("totalpower") || seen.contains("schpower") {
+        "gsm"
+    } else if seen.iter().any(|k| k.contains("earfcn") || k == "ltersrp") {
         "lte"
+    } else if seen.iter().any(|k| {
+        matches!(
+            k.as_str(),
+            "sspbchrsrp"
+                | "sssrsrp"
+                | "ssspbchrsrp"
+                | "dmrsrsrp"
+                | "pbchrsrp"
+                | "pssrsrp"
+                | "ssrsrp"
+                | "nrssrsrp"
+        )
+    }) {
+        "5g"
     } else {
         "unknown"
     };
@@ -634,8 +681,14 @@ pub(super) fn load(
         t.export_columns = t.columns.clone();
         if paths.len() == 1 {
             let mut buf = StringRecord::new();
-            t.export_columns
-                .truncate(fields(&t.schemas[0].header, &mut buf).len());
+            t.export_columns.truncate(
+                fields(
+                    &t.schemas[0].header,
+                    &mut buf,
+                    separator(&t.schemas[0].header),
+                )
+                .len(),
+            );
         }
     }
     Ok(t)

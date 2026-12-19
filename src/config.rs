@@ -33,9 +33,110 @@ pub struct FrequencyInput {
     pub frequency_column: String,
     pub plmn_column: String,
 }
+/// An omitted mode preserves the two historical JSON workflows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    Zones,
+    Frequencies,
+    Coverage,
+    Area,
+    Points,
+}
+impl Mode {
+    pub fn is_coverage(self) -> bool {
+        matches!(self, Self::Coverage | Self::Area | Self::Points)
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Technology {
+    Gsm,
+    #[default]
+    Lte,
+    #[serde(rename = "5g_sa")]
+    Sa,
+    #[serde(rename = "5g_nsa")]
+    Nsa,
+}
+impl Technology {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Gsm => "GSM",
+            Self::Lte => "LTE",
+            Self::Sa => "5G SA",
+            Self::Nsa => "5G NSA",
+        }
+    }
+}
+
+/// Additional raw measurements for an NSA anchor or a combined report.
+#[derive(Debug, Default, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Companion {
+    pub input_file_paths: Vec<String>,
+    pub column_mapping_names: Names,
+    pub power_threshold: Option<f64>,
+    pub sinr_threshold: Option<f64>,
+    pub use_sinr: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CoverageOptions {
+    pub technology: Technology,
+    pub use_sinr: bool,
+    pub antenna_db: f64,
+    pub building_db: f64,
+    pub grid_file_path: String,
+    pub municipality_code: String,
+    pub radius_m: f64,
+    pub point_prefer_passing: bool,
+    pub check_both_gsm_powers: bool,
+    pub max_speed_kmh: Option<f64>,
+    /// Ordered fragments of one drive, including gaps between consecutive files.
+    pub contiguous_files: bool,
+    pub start_segment: Option<u64>,
+    pub end_segment: Option<u64>,
+    pub lte: Companion,
+    pub gsm: Companion,
+    pub municipality: String,
+    pub template_path: String,
+    pub workbook_path: String,
+    pub db: bool,
+}
+impl Default for CoverageOptions {
+    fn default() -> Self {
+        Self {
+            technology: Technology::Lte,
+            use_sinr: true,
+            antenna_db: 0.,
+            building_db: 0.,
+            grid_file_path: String::new(),
+            municipality_code: String::new(),
+            radius_m: 1.5,
+            point_prefer_passing: false,
+            check_both_gsm_powers: true,
+            max_speed_kmh: None,
+            contiguous_files: false,
+            start_segment: None,
+            end_segment: None,
+            lte: Companion::default(),
+            gsm: Companion::default(),
+            municipality: String::new(),
+            template_path: String::new(),
+            workbook_path: String::new(),
+            db: false,
+        }
+    }
+}
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Config {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
+    pub coverage: CoverageOptions,
     #[serde(deserialize_with = "nullable")]
     pub encoding_overrides: HashMap<String, Encoding>,
     #[serde(deserialize_with = "nullable")]
@@ -85,6 +186,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            mode: None,
+            coverage: CoverageOptions::default(),
             encoding_overrides: Default::default(),
             frequency_column_mappings: Default::default(),
             frequency_5g_output_path: Default::default(),
@@ -123,6 +226,72 @@ impl Default for Config {
         }
     }
 }
+impl Config {
+    pub(crate) fn track_index(&self, source: usize) -> usize {
+        if self.mode == Some(Mode::Coverage) && self.coverage.contiguous_files {
+            0
+        } else {
+            source
+        }
+    }
+
+    pub fn task(&self) -> Mode {
+        self.mode.unwrap_or(if self.frequency_mode_enabled {
+            Mode::Frequencies
+        } else {
+            Mode::Zones
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+pub struct CoverageStats {
+    pub technology: String,
+    pub mcc: u16,
+    pub mnc: u16,
+    pub zones: usize,
+    pub missing: usize,
+    pub outside: usize,
+    pub inside: usize,
+    pub residents: u64,
+    pub residents_outside: u64,
+    pub residents_inside: u64,
+    pub outside_percent: f64,
+    pub inside_percent: f64,
+    pub residents_outside_percent: Option<f64>,
+    pub residents_inside_percent: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct Diagnostics {
+    pub read: usize,
+    pub invalid: usize,
+    /// Each rejected input row contributes its first error once, before
+    /// network sharing or grouping. Spatial exclusions are counted separately.
+    #[serde(default)]
+    pub invalid_by_reason: BTreeMap<String, usize>,
+    pub outside_grid: usize,
+    pub outside_municipality: usize,
+    pub outside_radius: usize,
+    pub missing_anchor: usize,
+    #[serde(default)]
+    pub empty_segments: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub longest_empty_range: Option<[u64; 2]>,
+    /// Global segment number at the start of each independent route
+    /// before cuts. Never count the distance between unrelated recordings.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub route_starts: Vec<u64>,
+    pub examples: Vec<String>,
+    pub warnings: Vec<String>,
+}
+impl Diagnostics {
+    /// One-based route number and zero-based local segment on that route.
+    pub fn route_segment(&self, id: u64) -> Option<(usize, u64)> {
+        let route = self.route_starts.partition_point(|&start| start <= id);
+        Some((route, id - self.route_starts[route.checked_sub(1)?]))
+    }
+}
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct OperatorStats {
     pub mcc: String,
@@ -142,6 +311,14 @@ pub struct FrequencyStats {
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 #[serde(default)]
 pub struct Summary {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub coverage_stats: Vec<CoverageStats>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<Diagnostics>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub workbook_file: String,
+    #[serde(skip)]
+    pub segment_times: BTreeMap<i64, BTreeMap<usize, (i64, i64)>>,
     pub frequency_5g_file: String,
     pub frequency_lte_file: String,
     pub corrected_mnc: usize,

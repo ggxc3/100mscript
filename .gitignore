@@ -4,6 +4,7 @@
 # Private datasets and locally generated exports
 /data/
 *_zones.csv
+*_zones.xlsx
 *_stats.csv
 *_filters.csv
 *_frequencies_lte.csv

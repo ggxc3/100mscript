@@ -82,7 +82,8 @@ def package_windows(binaries, root=ROOT):
         z.write(desktop, desktop.name)
         z.write(cli, cli.name)
         # Ship just the synthetic inputs and configs, never local exports.
-        for name in ("AKO_ZACAT.txt", "meranie_lte.csv", "meranie_5g.csv", "zony.json", "frekvencie.json"):
+        for name in ("AKO_ZACAT.txt", "meranie_lte.csv", "meranie_5g.csv",
+                     "pokrytie.json", "zony.json", "frekvencie.json"):
             path = root / "examples" / name
             z.write(path, path.relative_to(root))
         for folder in ("filters", "filtre_5G"):

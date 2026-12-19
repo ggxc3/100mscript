@@ -29,6 +29,9 @@ fn proportion(pass: usize, total: usize, p: Palette) -> Div {
 
 fn breakdown(done: &Finished, p: Palette) -> Div {
     let summary = &done.summary;
+    if done.task.is_coverage() {
+        return coverage_breakdown(done, p);
+    }
     if summary.exported_rows == 0 {
         return row().p_4().gap_3().rounded(px(11.)).bg(p.panel)
             .child(icon(Glyph::Info, 19., p.subtle))
@@ -134,7 +137,7 @@ impl Desktop {
                 )
                 .child(self.phases(&job.steps, job.start.elapsed().as_secs_f64(), false, p))
                 .child(note(
-                    "Po dokončení sa tu zobrazia výsledky a oba výstupné súbory.",
+                    "Po dokončení sa tu zobrazia výsledky a výstupné súbory.",
                     p,
                 ));
         }
@@ -143,15 +146,34 @@ impl Desktop {
         };
         let r = &done.summary;
         let freq = !r.frequency_5g_file.is_empty();
-        let paths = if freq {
-            [("5G", &r.frequency_5g_file), ("LTE", &r.frequency_lte_file)]
+        let mut paths = if freq {
+            vec![("5G", &r.frequency_5g_file), ("LTE", &r.frequency_lte_file)]
         } else {
-            [("Zóny", &r.zones_file), ("Štatistiky", &r.stats_file)]
+            vec![
+                (
+                    if done.task == Mode::Points {
+                        "Stanovištia"
+                    } else {
+                        "Zóny"
+                    },
+                    &r.zones_file,
+                ),
+                ("Štatistiky", &r.stats_file),
+            ]
         };
+        if !r.workbook_file.is_empty() {
+            paths.push(("Excel", &r.workbook_file));
+        }
         let title = if freq {
             "Frekvencie LTE + 5G"
+        } else if done.task.is_coverage() {
+            match done.task {
+                Mode::Area => "Pokrytie územia",
+                Mode::Points => "Stanovištia",
+                _ => "Pokrytie",
+            }
         } else {
-            "Zóny a pokrytie"
+            "Pôvodné zóny"
         };
         let mut v = col().gap_5().child(
             col()
@@ -180,7 +202,9 @@ impl Desktop {
         let mut metrics = row().gap_4().bg(p.tinted).p_4().rounded(px(11.));
         for (key, n) in [
             (
-                if done.segmented {
+                if done.task == Mode::Points {
+                    "Stanovištia"
+                } else if done.segmented {
                     "Úseky v CSV"
                 } else {
                     "Zóny v CSV"
@@ -228,8 +252,59 @@ impl Desktop {
                     .child(self.folder_button(("open-result", i), path.clone())),
             );
         }
-        v = v.child(list).child(breakdown(done, p));
+        v = v.child(list);
+        if let Some(d) = &r.diagnostics {
+            if let Some([a, b]) = d.longest_empty_range {
+                let gap = if a == b {
+                    format!("Prvý taký úsek má číslo {a}.")
+                } else {
+                    format!("Najdlhšia medzera je od úseku {a} po {b}.")
+                };
+                v = v.child(note(
+                    format!(
+                        "Úseky bez merania pre všetky siete · {}. {gap} Započítali sa ako nepokryté. Priebeh trasy skontroluj na mape.",
+                        d.empty_segments
+                    ),
+                    p,
+                ));
+            }
+            for warning in &d.warnings {
+                v = v.child(note(warning.clone(), p).text_color(p.error));
+            }
+        }
+        v = v.child(breakdown(done, p));
         let mut details = col().gap_2();
+        if let Some(d) = &r.diagnostics {
+            for (k, n) in [
+                ("Načítané riadky", d.read),
+                ("Neplatné riadky", d.invalid),
+                ("Mimo mriežky", d.outside_grid),
+                ("Mimo obce", d.outside_municipality),
+                ("Mimo polomeru", d.outside_radius),
+                ("5G NSA bez potvrdenia LTE vonku", d.missing_anchor),
+            ] {
+                if n > 0 {
+                    details = details.child(
+                        row()
+                            .child(note(k, p))
+                            .child(spring())
+                            .child(label(n.to_string())),
+                    );
+                }
+            }
+            for (reason, count) in &d.invalid_by_reason {
+                details = details.child(
+                    row()
+                        .pl_3()
+                        .child(note(reason.clone(), p))
+                        .child(spring())
+                        .child(label(count.to_string())),
+                );
+            }
+            for example in &d.examples {
+                details = details.child(note(example.clone(), p));
+            }
+        }
         for (key, n) in [
             ("Doplnené riadky", r.generated_rows),
             ("Opravené MNC", r.corrected_mnc),
@@ -267,4 +342,87 @@ impl Desktop {
                 ),
             )
     }
+}
+
+fn coverage_breakdown(done: &Finished, p: Palette) -> Div {
+    let area = done.task == Mode::Area;
+    let unit = if done.task == Mode::Points {
+        "Stanovištia"
+    } else if done.segmented {
+        "Úseky"
+    } else {
+        "Zóny"
+    };
+    let portion = |a: u64, b: u64| {
+        if b == 0 {
+            "—".to_owned()
+        } else {
+            format!("{a} / {b}  ({:.1} %)", 100. * a as f64 / b as f64).replace('.', ",")
+        }
+    };
+    let mut section = col().gap_3();
+    let mut index = 0usize;
+    for group in done
+        .summary
+        .coverage_stats
+        .chunk_by(|a, b| a.technology == b.technology)
+    {
+        let first = &group[0];
+        let mut table = panel(p).px_3().child(
+            row()
+                .py_2()
+                .gap_2()
+                .child(label(first.technology.clone()).w(px(90.)))
+                .child(note("Ukazovateľ", p).w(px(84.)))
+                .child(note("Pokryté vonku", p).flex_1().text_right())
+                .child(note("Pokryté vnútri", p).flex_1().text_right()),
+        );
+        for s in group {
+            let code = format!("{} / {}", s.mcc, s.mnc);
+            let mut measures = col().flex_1().gap_1();
+            let mut description = format!("{} · {code} · chýba {}", s.technology, s.missing);
+            for (key, n, a, b) in [
+                (unit, s.zones as u64, s.outside as u64, s.inside as u64),
+                (
+                    "Obyvatelia",
+                    s.residents,
+                    s.residents_outside,
+                    s.residents_inside,
+                ),
+            ] {
+                if key == "Obyvatelia" && !area {
+                    continue;
+                }
+                let outside = portion(a, n);
+                let inside = portion(b, n);
+                description.push_str(&format!(" · {key} vonku {outside}, vnútri {inside}"));
+                measures = measures.child(
+                    row()
+                        .gap_2()
+                        .child(note(key, p).w(px(84.)))
+                        .child(label(outside).flex_1().text_right())
+                        .child(label(inside).flex_1().text_right()),
+                );
+            }
+            table = table.child(rule(p)).child(
+                row()
+                    .py_2()
+                    .gap_2()
+                    .id(("coverage-row", index))
+                    .role(Role::Group)
+                    .aria_label(description)
+                    .child(
+                        col()
+                            .w(px(90.))
+                            .child(label(code))
+                            .child(note(format!("Chýba {}", s.missing), p)),
+                    )
+                    .child(measures)
+                    .test_support(),
+            );
+            index += 1;
+        }
+        section = section.child(table);
+    }
+    section
 }

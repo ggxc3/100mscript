@@ -7,10 +7,24 @@ pub fn outputs(c: &Config) -> [String; 2] {
     if !suffix.is_empty() && !suffix.starts_with('_') {
         suffix.insert(0, '_')
     }
-    if c.mobile_mode_enabled && !suffix.ends_with("_mobile") {
+    if c.task().is_coverage() {
+        suffix.push_str(match c.task() {
+            Mode::Area => "_area",
+            Mode::Points => "_points",
+            _ => "_coverage",
+        });
+        suffix.push('_');
+        suffix.push_str(
+            &c.coverage
+                .technology
+                .label()
+                .to_lowercase()
+                .replace(' ', "_"),
+        );
+    } else if c.mobile_mode_enabled && !suffix.ends_with("_mobile") {
         suffix.push_str("_mobile")
     }
-    let first = if c.frequency_mode_enabled {
+    let first = if c.task() == Mode::Frequencies {
         c.frequency_inputs.first().map(|f| f.file_path.as_str())
     } else {
         c.input_file_paths
@@ -21,7 +35,7 @@ pub fn outputs(c: &Config) -> [String; 2] {
     let mut path = PathBuf::from(first.unwrap_or(c.file_path.trim()));
     path.set_extension("");
     let base = format!("{}{suffix}", path.display());
-    let values = if c.frequency_mode_enabled {
+    let values = if c.task() == Mode::Frequencies {
         [
             (&c.frequency_5g_output_path, "frequencies_5g"),
             (&c.frequency_lte_output_path, "frequencies_lte"),
@@ -39,6 +53,21 @@ pub fn outputs(c: &Config) -> [String; 2] {
             v.trim().to_owned()
         }
     })
+}
+pub fn destinations(c: &Config) -> Vec<String> {
+    let mut files = Vec::from(outputs(c));
+    if c.task().is_coverage() && !c.coverage.template_path.trim().is_empty() {
+        let name = c.coverage.workbook_path.trim();
+        files.push(if name.is_empty() {
+            Path::new(&files[0])
+                .with_extension("xlsx")
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            name.to_owned()
+        });
+    }
+    files
 }
 fn parent(p: &str) -> &Path {
     Path::new(p)
@@ -102,7 +131,7 @@ pub fn save_log<'a>(
 }
 
 pub(super) fn check(
-    dest: &[String; 2],
+    dest: &[String],
     paths: &[String],
     nsa: &[String],
     filters: &[String],
@@ -118,49 +147,105 @@ pub(super) fn check(
             ensure!(!same(p, q)?, "Rovnaké CSV je vybrané dvakrát: {p}")
         }
     }
-    for d in dest {
+    for (index, d) in dest.iter().enumerate() {
         check_destination(
             d,
             paths.iter().chain(nsa).chain(filters).map(String::as_str),
         )?;
+        for earlier in &dest[..index] {
+            ensure!(!same(d, earlier)?, "Vyber dva rôzne výstupné súbory.");
+        }
     }
-    ensure!(
-        !same(&dest[0], &dest[1])?,
-        "Vyber dva rôzne výstupné súbory."
-    );
     Ok(())
 }
-pub(super) struct Pair(pub [NamedTempFile; 2]);
-impl Pair {
-    pub fn new(dest: &[String; 2]) -> Result<Self> {
+pub(super) struct Files(pub Vec<NamedTempFile>);
+impl Files {
+    pub fn new(dest: &[String]) -> Result<Self> {
         let make = |d: &String| {
             NamedTempFile::new_in(parent(d))
                 .with_context(|| format!("Nedá sa zapisovať do {}", parent(d).display()))
         };
-        Ok(Self([make(&dest[0])?, make(&dest[1])?]))
+        Ok(Self(dest.iter().map(make).collect::<Result<_>>()?))
     }
-    pub fn commit(self, dest: &[String; 2]) -> Result<()> {
-        let [a, b] = self.0;
-        a.as_file().sync_all()?;
-        b.as_file().sync_all()?;
-        // Keep the old first file available until both renames have succeeded.
-        let backup = if Path::new(&dest[0]).exists() {
-            let temp = NamedTempFile::new_in(parent(&dest[0]))?;
-            fs::copy(&dest[0], temp.path())?;
-            Some(temp)
-        } else {
-            None
-        };
-        a.persist(&dest[0]).with_context(|| dest[0].clone())?;
-        if let Err(e) = b.persist(&dest[1]) {
-            if let Some(old) = backup {
-                old.persist(&dest[0])?;
+    pub fn commit(self, dest: &[String]) -> Result<()> {
+        ensure!(self.0.len() == dest.len(), "Chýbajú výstupy.");
+        for file in &self.0 {
+            file.as_file().sync_all()?;
+        }
+        // Prepare every backup before replacing anything. The last file
+        // needs none, since its successful rename completes the transaction.
+        let mut backups = Vec::new();
+        for d in dest.iter().take(dest.len().saturating_sub(1)) {
+            backups.push(if Path::new(d).try_exists()? {
+                let temp = NamedTempFile::new_in(parent(d))?;
+                fs::copy(d, temp.path())?;
+                temp.as_file().sync_all()?;
+                Some(temp)
             } else {
-                fs::remove_file(&dest[0])?
+                None
+            });
+        }
+        for (i, (file, d)) in self.0.into_iter().zip(dest).enumerate() {
+            if let Err(e) = file.persist(d) {
+                let mut failed = Vec::new();
+                for (path, old) in dest[..i].iter().zip(backups).rev() {
+                    if let Some(previous) = old {
+                        if let Err(mut restore) = previous.persist(path) {
+                            // Do not discard the only copy of the old export
+                            // if another process prevents the rollback.
+                            restore.file.disable_cleanup(true);
+                            failed.push(format!(
+                                "{path} ({}). Pôvodný súbor je v {}",
+                                restore.error,
+                                restore.file.path().display()
+                            ));
+                        }
+                    } else if let Err(error) = fs::remove_file(path)
+                        && error.kind() != std::io::ErrorKind::NotFound
+                    {
+                        failed.push(format!("{path} ({error})"));
+                    }
+                }
+                ensure!(
+                    failed.is_empty(),
+                    "Chyba zápisu {d} ({e}). Nepodarilo sa obnoviť {}",
+                    failed.join(", ")
+                );
+                return Err(e).with_context(|| d.clone());
             }
-            return Err(e).with_context(|| dest[1].clone());
         }
         Ok(())
+    }
+}
+
+#[test]
+fn workbook_rename_failure_rolls_back_both_csv_files() {
+    use std::io::Write;
+    for existing in 0..4 {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ["zones.csv", "stats.csv", "report.xlsx"]
+            .map(|s| dir.path().join(s).to_str().unwrap().to_owned());
+        let mut files = Files::new(&paths).unwrap();
+        for (i, path) in paths[..2].iter().enumerate() {
+            if existing & (1 << i) != 0 {
+                fs::write(path, format!("old-{i}")).unwrap();
+            }
+            files.0[i].write_all(b"new").unwrap();
+        }
+        fs::create_dir(&paths[2]).unwrap();
+        assert!(files.commit(&paths).is_err());
+        assert!(Path::new(&paths[2]).is_dir());
+        for (i, path) in paths[..2].iter().enumerate() {
+            if existing & (1 << i) != 0 {
+                assert_eq!(fs::read_to_string(path).unwrap(), format!("old-{i}"));
+            } else {
+                assert!(!Path::new(path).exists());
+            }
+        }
+        assert_eq!(
+            fs::read_dir(dir.path()).unwrap().count(),
+            1 + (existing as u32).count_ones() as usize
+        );
     }
 }
 
@@ -174,7 +259,7 @@ fn a_late_second_rename_failure_restores_the_first_destination() {
         if existing {
             fs::write(&paths[0], "original").unwrap();
         }
-        let mut files = Pair::new(&paths).unwrap();
+        let mut files = Files::new(&paths).unwrap();
         files.0[0].write_all(b"zones").unwrap();
         files.0[1].write_all(b"stats").unwrap();
         // Another process creates a directory while we are still calculating.

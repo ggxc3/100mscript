@@ -2,11 +2,11 @@
 
 [Prvé spustenie](../README.md) · [Príklady](../examples/AKO_ZACAT.txt) · [Vývoj a testy](rust-gpui.md)
 
-Oba režimy používajú rovnaké načítanie, čas, transformáciu GPS a geometriu zón. Pri výbere merania sa rozchádzajú. Pri vyhodnocovaní **pokrytia** rozhodujú priemery za kanál a PCI, pri **frekvenciách** najsilnejšie jednotlivé RSRP na fyzickej frekvencii.
+Tento dokument opisuje **Pôvodné zóny** a **Frekvencie**. Prvý režim používa priemery za kanál a PCI, druhý najsilnejšie jednotlivé RSRP na fyzickej frekvencii. Pre **Pokrytie** platí [samostatný návod pre trasu, územie a stanovištia](pokrytie.md). Zahŕňa rozdiely pri dopĺňaní sietí, filtrovaní a overení NSA.
 
 ## Vstupy a mapovanie
 
-Jeden fyzický riadok predstavuje jeden záznam. Oddeľovačom je bodkočiarka, text s bodkočiarkou môže byť v úvodzovkách a úvodzovku v takom poli treba zdvojiť. Desatinná čiarka aj bodka fungujú pri číselných hodnotách. Úvodné poznámky, BOM a prázdne riadky môžu predchádzať hlavičke.
+Jeden fyzický riadok predstavuje jeden záznam. Oddeľovač sa určí raz pre každý súbor podľa hlavičky. Podporovaná je bodkočiarka, čiarka a tabulátor. Text s oddeľovačom uzavri do úvodzoviek a úvodzovku v takom poli zdvoj. Desatinná čiarka aj bodka fungujú pri číselných hodnotách. Úvodné poznámky, BOM a prázdne riadky môžu predchádzať hlavičke.
 
 Pri pridávaní CSV aplikácia prečíta úvodnú vzorku veľkosti najviac 1 MiB. Hlavička by mala byť v nej. Pri ďalšom pridávaní dokáže použiť uložený náhľad, ak sa nezmenila veľkosť, čas úpravy ani výber kódovania. Pri spracovaní prečíta súbor celý, vrátane neskorších nepomenovaných stĺpcov `extra_col_1`, `extra_col_2` a ďalších. Samotné riadky merania môžu byť dlhšie než jeden blok.
 

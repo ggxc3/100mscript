@@ -379,6 +379,11 @@ impl Rules {
             .iter()
             .all(|(&idx, values)| values.iter().all(|&x| Some(x) == number(r.get(idx))))
     }
+    /// Coverage uses the same winning rule as the frequency probes. Only
+    /// operator fields are assignments in a per-source, physical-Hz plan.
+    pub fn assignment(&self, r: &Row, hz: f64) -> Option<&BTreeMap<usize, Vec<f64>>> {
+        self.select(r, hz).map(|i| &self.0[i].set)
+    }
 }
 pub(super) fn apply(t: &mut Table, rules: &[Rule], keep: bool, stop: &Cancellation) -> Result<()> {
     if rules.is_empty() {

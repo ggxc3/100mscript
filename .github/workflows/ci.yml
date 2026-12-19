@@ -31,6 +31,7 @@ jobs:
       - run: cargo test --locked --all-targets --all-features
       # Audit the same measure.exe that goes into the portable ZIP.
       - run: cargo build --release --locked --bins
+      - run: python scripts/audit_coverage.py
       - run: python scripts/audit_zone_outputs.py
       - run: python scripts/audit_exports.py --generated 20 --tracks 15
       - run: python scripts/distribution.py windows

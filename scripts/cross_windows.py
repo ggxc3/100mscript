@@ -2,9 +2,9 @@
 """Optional local Windows x64 build from macOS using LLVM and Zig.
 
 The primary Windows build runs natively with MSVC and the Windows SDK.
-GPUI 0.3.15 needs Microsoft's fxc.exe for release shaders. For a cross-build
-only, use GPUI's existing runtime compiler with its HLSL embedded instead of
-a path on the build machine. All changes are in a disposable copy. Neither
+GPUI's D3D11 renderer needs Microsoft's fxc.exe for release shaders. For a
+cross-build only, embed its HLSL and compile once per pipeline on Windows
+unless GPUI_SHADERS_DIR is supplied. All changes use a disposable copy. Neither
 the Cargo cache nor the project's manifest and lockfile are modified.
 """
 import argparse
@@ -20,7 +20,63 @@ from distribution import ROOT, package_windows
 
 TARGET = "x86_64-pc-windows-gnu"
 TOOLCHAIN = "x86_64-w64-mingw32"
-RENDERER_SHA = "1052bacfcd49c98c655d253a9f021956d73ee732fad74a72880c4ff5100936ed"
+RENDERER = "gpui_renderer_d3d11"
+RENDERER_SHA = "3c4bc2f83bde9d953d20f3f9543a3133ee67281f42c0e98d90864bae07269423"
+SHADERS_SHA = "2ad091dc17a94084f160656f1bedd7fb76dbe0691e6a2908bd952cd94695b8e2"
+
+# Keep GPUI's match on module and stage. Each expansion owns its bytecode
+# for the life of the process, just as include_bytes! does in a native build.
+SHADERS = r'''
+    fn compile_shader(name: &str) -> Result<Vec<u8>> {
+        use anyhow::Context;
+        use windows::{core::PCSTR, Win32::Graphics::Direct3D::{
+            Fxc::{D3DCompile, D3DCOMPILE_OPTIMIZATION_LEVEL3}, ID3DBlob,
+        }};
+        let (module, stage) = name.rsplit_once('_').context("Invalid GPUI shader name")?;
+        let (suffix, profile) = match stage {
+            "vs" => ("vertex", c"vs_4_1"),
+            "ps" => ("fragment", c"ps_4_1"),
+            _ => anyhow::bail!("Unknown shader stage {stage}"),
+        };
+        let entry = std::ffi::CString::new(format!("{module}_{suffix}"))?;
+        let source = include_bytes!("shaders.hlsl");
+        let (mut code, mut errors): (Option<ID3DBlob>, Option<ID3DBlob>) = (None, None);
+        // All pointers refer to live inputs for the duration of D3DCompile.
+        // Copy the resulting bytecode before releasing the COM blob.
+        let status = unsafe {
+            D3DCompile(
+                source.as_ptr().cast(), source.len(), PCSTR::null(), None, None,
+                PCSTR::from_raw(entry.as_ptr().cast()), PCSTR::from_raw(profile.as_ptr().cast()),
+                D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &mut code, Some(&mut errors),
+            )
+        };
+        fn bytes(blob: &ID3DBlob) -> &[u8] {
+            // A nonempty ID3DBlob owns one contiguous buffer until release.
+            unsafe {
+                let (ptr, len) = (blob.GetBufferPointer(), blob.GetBufferSize());
+                if ptr.is_null() || len == 0 { return &[]; }
+                std::slice::from_raw_parts(ptr.cast(), len)
+            }
+        }
+        status.with_context(|| {
+            let log = errors.as_ref().map(bytes).unwrap_or_default();
+            format!("Compiling {name}: {}", String::from_utf8_lossy(log))
+        })?;
+        let blob = code.context("Empty shader from D3DCompile")?;
+        Ok(bytes(&blob).to_vec())
+    }
+
+    macro_rules! compiled_shader {
+        ($name:literal) => {{
+            static BYTECODE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+            if BYTECODE.get().is_none() {
+                let _ = BYTECODE.set(compile_shader($name)?);
+            }
+            BYTECODE.get().unwrap().as_slice()
+        }};
+    }
+
+'''
 
 # Rust passes the MSVC name for GPUI's COFF manifest and MinGW names for
 # pthreads, synchronization and the C runtime. Give Zig the corresponding
@@ -76,26 +132,26 @@ def copy_renderer(work):
     metadata = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--offline", "--locked", "--format-version", "1",
          "--filter-platform", TARGET], cwd=ROOT))
-    pkg = next(p for p in metadata["packages"] if p["name"] == "gpui-pre-windows")
+    pkg = next((p for p in metadata["packages"] if p["name"] == RENDERER), None)
+    if not pkg or pkg["version"] != "0.3.0":
+        raise SystemExit("Review the cross-build shader adapter for this GPUI version.")
     crate = work / pkg["name"]
     shutil.copytree(Path(pkg["manifest_path"]).parent, crate)
     renderer = crate / "src/directx_renderer.rs"
-    if pkg["version"] != "0.3.15" or sha256(renderer.read_bytes()).hexdigest() != RENDERER_SHA:
-        raise SystemExit("Review the cross-build shader adapter for this GPUI version.")
     hlsl = crate / "src/shaders.hlsl"
-    alpha = (crate / "src/alpha_correction.hlsl").read_text()
-    hlsl.write_text(hlsl.read_text().replace('#include "alpha_correction.hlsl"', alpha))
-    prefix, module, src = renderer.read_text().partition("pub(crate) mod shader_resources {")
-    src = src.replace("#[cfg(debug_assertions)]", "").replace("#[cfg(not(debug_assertions))]", "#[cfg(any())]")
-    src = src.replace("Fxc::{D3DCOMPILE_DEBUG, D3DCOMPILE_SKIP_OPTIMIZATION, D3DCompileFromFile}",
-                      "Fxc::D3DCompile").replace("core::{HSTRING, PCSTR}", "core::PCSTR")
-    src = src[:src.index("use windows::Win32::Graphics::{")] + src[src.index("let entry = format!"):]
-    src = src[:src.index("let shader_path =")] + '''let shader = include_bytes!("shaders.hlsl");
-            let ret = D3DCompile(
-                shader.as_ptr().cast(), shader.len(), PCSTR::null(), None, None,
-                PCSTR::from_raw(entry.as_ptr()), PCSTR::from_raw(target.as_ptr()), 0, 0,
-                ''' + src[src.index("&mut compile_blob,"):]
-    renderer.write_text(prefix + module + src)
+    if (sha256(renderer.read_bytes()).hexdigest() != RENDERER_SHA or
+            sha256(hlsl.read_bytes()).hexdigest() != SHADERS_SHA):
+        raise SystemExit("Review the cross-build shader adapter for this GPUI version.")
+    manifest = crate / "Cargo.toml"
+    # No fxc build step in this copy. The Windows SDK is still used by
+    # native builds, where the registry crate is left intact.
+    manifest.write_text(manifest.read_text().replace('build = "build.rs"', 'build = false')
+                        .replace('"Win32_Graphics_Direct3D",',
+                                 '"Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D_Fxc",'))
+    src = renderer.read_text()
+    renderer.write_text(src[:src.index("    macro_rules! compiled_shader")] + SHADERS
+                        + src[src.index("    pub(crate) fn shader_bytes("):])
+    return hlsl.read_bytes()
 
 
 def main():
@@ -108,21 +164,29 @@ def main():
     with tempfile.TemporaryDirectory(dir=ROOT / "target", prefix="windows-build-") as tmp:
         work = Path(tmp)
         env = compiler_tools(llvm, work)
-        copy_renderer(work)
+        patch = ""
+        hlsl = None
+        if not env.get("GPUI_SHADERS_DIR"):
+            hlsl = copy_renderer(work)
+            patch = f'\n[patch.crates-io]\n{RENDERER} = {{ path = "{RENDERER}" }}\n'
+        else:
+            env["GPUI_SHADERS_DIR"] = str(Path(env["GPUI_SHADERS_DIR"]).resolve(strict=True))
         for folder in ("src", "assets"):
             (work / folder).symlink_to(ROOT / folder, target_is_directory=True)
         for file in ("Cargo.lock", "build.rs"):
             shutil.copyfile(ROOT / file, work / file)
-        (work / "Cargo.toml").write_text((ROOT / "Cargo.toml").read_text() + '''
-[patch.crates-io]
-gpui-pre-windows = { path = "gpui-pre-windows" }
-''')
+        (work / "Cargo.toml").write_text((ROOT / "Cargo.toml").read_text() + patch)
         subprocess.run(["cargo", "build", "--release", "--offline", "--bins", "--target", TARGET],
                        cwd=work, env=env, check=True)
     resources = subprocess.check_output([llvm / "llvm-readobj", "--coff-resources", out / "100mscript.exe"])
     for kind in (b"ICON", b"VERSIONINFO", b"MANIFEST"):
         if b"Type: " + kind not in resources:
             raise SystemExit(f"Missing Windows resource {kind}")
+    if hlsl is not None:
+        exe = out / "100mscript.exe"
+        imports = subprocess.check_output([llvm / "llvm-readobj", "--coff-imports", exe])
+        if hlsl not in exe.read_bytes() or b"D3DCompile " not in imports:
+            raise SystemExit("Missing GPUI shader source or D3DCompile import")
     package_windows(out)
 
 

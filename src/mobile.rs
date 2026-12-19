@@ -10,19 +10,19 @@ fn key(s: &str) -> String {
     number(s).map_or_else(|| s.trim().replace(',', "."), |n| n.to_string())
 }
 #[derive(Default)]
-struct Lookup {
+pub(super) struct Lookup {
     yes: Vec<i64>,
     no: Vec<i64>,
 }
 impl Lookup {
-    fn add(&mut self, ms: i64, yes: bool) {
+    pub(super) fn add(&mut self, ms: i64, yes: bool) {
         if yes { &mut self.yes } else { &mut self.no }.push(ms)
     }
-    fn sort(&mut self) {
+    pub(super) fn sort(&mut self) {
         self.yes.sort_unstable();
         self.no.sort_unstable();
     }
-    fn check(&self, t: i64, w: i64) -> Option<bool> {
+    pub(super) fn check(&self, t: i64, w: i64) -> Option<bool> {
         let hit = |v: &[i64]| {
             v.get(v.partition_point(|&x| x < t.saturating_sub(w)))
                 .is_some_and(|&x| x <= t.saturating_add(w))

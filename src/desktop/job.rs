@@ -1,6 +1,6 @@
 use super::*;
 
-fn parse_number(field: &Field, title: &str, cx: &App) -> Result<f64> {
+pub(super) fn parse_number(field: &Field, title: &str, cx: &App) -> Result<f64> {
     let v = value(field, cx)
         .replace(',', ".")
         .parse::<f64>()
@@ -77,11 +77,16 @@ impl Desktop {
         ensure!(!self.sources.is_empty(), "Pridaj aspoň jeden CSV súbor.");
         ensure!(!self.loading, "Načítavam hlavičky CSV…");
         let mut c = Config {
-            frequency_mode_enabled: self.freq,
+            mode: Some(self.task),
+            frequency_mode_enabled: self.frequency(),
             file_path: self.sources[0].path.clone(),
             input_file_paths: self.sources.iter().map(|s| s.path.clone()).collect(),
             zone_mode: self.mode().into(),
-            zone_size_m: parse_number(&self.form.size, "Veľkosť", cx)?,
+            zone_size_m: if matches!(self.task, Mode::Area | Mode::Points) {
+                100.
+            } else {
+                parse_number(&self.form.size, "Veľkosť", cx)?
+            },
             ..Default::default()
         };
         ensure!(c.zone_size_m > 0., "Veľkosť musí byť kladné číslo.");
@@ -96,7 +101,7 @@ impl Desktop {
             );
         }
         let columns = self.columns.each_ref().map(|m| m.names(cx));
-        if self.freq {
+        if self.frequency() {
             c.frequency_column_mappings = HashMap::from([
                 ("lte".to_string(), columns[1].clone()),
                 ("5g".to_string(), columns[2].clone()),
@@ -117,6 +122,10 @@ impl Desktop {
                 c.frequency_lte_bv_mhz >= 0. && c.frequency_5g_bv_mhz >= 0.,
                 "BW musí byť nezáporné číslo."
             );
+        } else if self.task.is_coverage() {
+            self.configure_coverage(&mut c, cx)?;
+            c.output_zones_file_path = a;
+            c.output_stats_file_path = b;
         } else {
             c.column_mapping_names = columns[0].clone();
             c.rsrp_threshold = parse_number(&self.form.rsrp, "RSRP", cx)?;
@@ -150,7 +159,7 @@ impl Desktop {
                 .as_ref()
                 .with_context(|| format!("Skontroluj vstupný súbor č. {}.", i + 1))?;
             let mut input = None;
-            let col = if self.freq {
+            let col = if self.frequency() {
                 let f = s.input(cx);
                 ensure!(
                     !f.technology.is_empty(),
@@ -169,7 +178,12 @@ impl Desktop {
             } else {
                 0
             };
-            if let Err(e) = engine::validate_mapping(schema, &columns[col], input) {
+            let result = if self.task.is_coverage() {
+                engine::validate_coverage_mapping(schema, &c)
+            } else {
+                engine::validate_mapping(schema, &columns[col], input)
+            };
+            if let Err(e) = result {
                 bail!("Súbor č. {} · {e}", i + 1);
             }
         }
@@ -182,6 +196,10 @@ impl Desktop {
                 );
             }
         }
+        c.filter_paths = Some(self.filter_paths());
+        Ok(c)
+    }
+    pub(super) fn filter_paths(&self) -> Vec<String> {
         let filter = self.current_filters();
         let mut paths = if filter.disable_auto {
             vec![]
@@ -193,8 +211,7 @@ impl Desktop {
         }
         let mut seen = HashSet::new();
         paths.retain(|p| seen.insert(p.clone()));
-        c.filter_paths = Some(paths);
-        Ok(c)
+        paths
     }
     pub(super) fn start(&mut self, window: &mut Window, cx: &mut Cx) {
         if self.locked() {
@@ -267,11 +284,19 @@ impl Desktop {
     }
 
     pub(super) fn process(&mut self, cfg: Config, cx: &mut Cx) {
+        self.coverage.cut_start = None;
+        let route = self.route_inputs(cx);
         self.navigate(Page::Results, cx);
         let start = Instant::now();
         let intervals = cfg.time_windows.len();
-        let segmented = cfg.zone_mode == "segments";
-        let zone_size = cfg.zone_size_m;
+        let task = cfg.task();
+        let sources = cfg.input_file_paths.clone();
+        let segmented = cfg.zone_mode == "segments" && !matches!(task, Mode::Area | Mode::Points);
+        let zone_size = if task == Mode::Points {
+            cfg.coverage.radius_m * 2.
+        } else {
+            cfg.zone_size_m
+        };
         let used_filters = cfg
             .filter_paths
             .as_ref()
@@ -297,7 +322,31 @@ impl Desktop {
                 cfg.rsrp_threshold, cfg.sinr_threshold
             )
         };
-        let settings = format!("{geometry}  ·  {} m  ·  {options}", cfg.zone_size_m);
+        let settings = if task.is_coverage() {
+            let opt = &cfg.coverage;
+            let location = match task {
+                Mode::Area => "Mriežka UTM 34N · 100 m".into(),
+                Mode::Points => format!("Polomer {} m", opt.radius_m),
+                _ if opt.contiguous_files => {
+                    format!("{geometry} · {} m · jedna jazda", cfg.zone_size_m)
+                }
+                _ => format!("{geometry} · {} m", cfg.zone_size_m),
+            };
+            let sinr = if opt.use_sinr && opt.technology != Technology::Gsm {
+                format!(" · SINR {} dB", cfg.sinr_threshold)
+            } else {
+                String::new()
+            };
+            format!(
+                "{} · {location} · {} dBm{sinr} · korekcie {} a {} dB",
+                opt.technology.label(),
+                cfg.rsrp_threshold,
+                opt.antenna_db,
+                opt.building_db
+            )
+        } else {
+            format!("{geometry}  ·  {} m  ·  {options}", cfg.zone_size_m)
+        };
         self.error = None;
         let stop = engine::Cancellation::default();
         self.job = Some(Job {
@@ -308,16 +357,35 @@ impl Desktop {
             steps: vec![],
         });
         self.log(format!(
-            "Spúšťam {} · {} CSV · {} · {} m · {} filtrov · {} intervalov",
-            if self.freq { "frekvencie" } else { "zóny" },
+            "Spúšťam {} · {} hlavných CSV · {} filtrov · {} intervalov",
+            if self.frequency() {
+                "frekvencie"
+            } else if task.is_coverage() {
+                "pokrytie"
+            } else {
+                "zóny"
+            },
             self.sources.len(),
-            cfg.zone_mode,
-            cfg.zone_size_m,
             cfg.filter_paths.as_ref().map_or(0, Vec::len),
             intervals
         ));
+        self.log(&settings);
         for file in &cfg.input_file_paths {
             self.log(format!("Vstup · {file}"))
+        }
+        if task.is_coverage() {
+            let opt = &cfg.coverage;
+            if task == Mode::Area {
+                self.log(format!("Mriežka · {}", opt.grid_file_path));
+            }
+            for (tech, extra) in [("LTE", &opt.lte), ("GSM", &opt.gsm)] {
+                for file in &extra.input_file_paths {
+                    self.log(format!("Doplnkové {tech} · {file}"));
+                }
+            }
+            if !opt.template_path.is_empty() {
+                self.log(format!("Šablóna · {}", opt.template_path));
+            }
         }
         let (sender, receiver) = mpsc::channel();
         let work = cx.background_spawn(async move {
@@ -392,6 +460,7 @@ impl Desktop {
                         for p in [
                             &summary.zones_file,
                             &summary.stats_file,
+                            &summary.workbook_file,
                             &summary.frequency_5g_file,
                             &summary.frequency_lte_file,
                         ] {
@@ -399,7 +468,31 @@ impl Desktop {
                                 app.log(format!("Výstup · {p}"))
                             }
                         }
+                        if let Some(d) = &summary.diagnostics {
+                            app.log(format!(
+                                "Vstupy · {} riadkov · {} neplatných · mimo mriežky {} · mimo obce {} · mimo polomeru {}",
+                                d.read, d.invalid, d.outside_grid, d.outside_municipality, d.outside_radius
+                            ));
+                            if d.missing_anchor > 0 {
+                                app.log(format!("Merania 5G NSA bez potvrdenia LTE vonku · {}", d.missing_anchor));
+                            }
+                            for (reason, count) in &d.invalid_by_reason {
+                                app.log(format!("Vyradené · {reason} · {count}"));
+                            }
+                            if let Some([a, b]) = d.longest_empty_range {
+                                app.log(format!(
+                                    "Úseky bez merania · {} · najdlhšia medzera od {a} po {b}",
+                                    d.empty_segments
+                                ));
+                            }
+                            for message in d.warnings.iter().chain(&d.examples) {
+                                app.log(message);
+                            }
+                        }
                         app.result = Some(Finished {
+                            task,
+                            sources,
+                            route,
                             map: map::Plot::new(layers, segmented, zone_size, used_filters),
                             settings,
                             used_filters,

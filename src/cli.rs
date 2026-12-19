@@ -1,6 +1,6 @@
 //! Command line entry point for batch jobs and regression comparisons.
 use anyhow::{Context, Result, ensure};
-use measurements::{Config, outputs, preview, run};
+use measurements::{Config, destinations, preview, run};
 use std::path::Path;
 
 fn main() -> Result<()> {
@@ -22,6 +22,9 @@ fn main() -> Result<()> {
             println!(
                 "measure [config.json | -]\nmeasure --preview FILE.csv ...\n\
                  Bez argumentov alebo s - číta konfiguráciu JSON zo stdin.\n\
+                 Pokrytie: mode = coverage (trasa, štvorce), area (územie) alebo points (stanovištia).\n\
+                 coverage.technology = gsm, lte, 5g_sa alebo 5g_nsa. Príklady sú v docs/pokrytie.md.\n\
+                 Pri pôvodných režimoch zones a frequencies funguje aj starý JSON bez mode.\n\
                  Výsledok JSON zapisuje na stdout, priebeh a chyby na stderr.\n\
                  Po úspešnom spracovaní nahradí existujúce exporty."
             );
@@ -31,7 +34,7 @@ fn main() -> Result<()> {
             ensure!(args.len() == 0, "Zadaj jeden konfiguračný súbor.");
             let file = std::fs::File::open(p).with_context(|| p.to_owned())?;
             let config: Config = serde_json::from_reader(file).with_context(|| p.to_owned())?;
-            for dest in outputs(&config) {
+            for dest in destinations(&config) {
                 ensure!(
                     !Path::new(&dest).try_exists()? || !same_file::is_same_file(&dest, p)?,
                     "Výstup nesmie prepísať konfiguráciu {p}"

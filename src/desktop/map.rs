@@ -1,7 +1,7 @@
 //! Offline map of exported areas. The plot uses metre coordinates directly,
 //! with one colour per outcome and no invented line across missing fixes.
 use super::*;
-use engine::{MapLayer, Marker, Reading};
+use engine::{MapLayer, Marker, Reading, local_fields};
 use gpui_kit::{
     Bounds, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role,
     TestSupportExt, canvas, fill, point, size,
@@ -96,6 +96,7 @@ pub(super) struct Plot {
     layer: usize,
     segmented: bool,
     filters: bool,
+    indoor: bool,
     camera: Camera,
     frame: Rc<Cell<Frame>>,
     drag: Option<Drag>,
@@ -113,6 +114,7 @@ impl Plot {
             selected: 0,
             segmented,
             filters,
+            indoor: false,
             camera,
             frame: Default::default(),
             drag: None,
@@ -204,9 +206,18 @@ impl Outcome {
             Self::Measured => rgb(if p.dark { 0x86b9ff } else { 0x336cad }).into(),
         }
     }
-    fn of(reading: Reading, filters: bool) -> Self {
+    fn of(reading: Reading, filters: bool, indoor: bool) -> Self {
         match reading {
             Reading::Generated => Self::Gap,
+            Reading::Coverage {
+                outside, inside, ..
+            } => {
+                if if indoor { inside } else { outside } {
+                    Self::Good
+                } else {
+                    Self::Poor
+                }
+            }
             Reading::Signal { good: true, .. } => Self::Good,
             Reading::Signal { good: false, .. } => Self::Poor,
             Reading::Frequencies { .. } if !filters => Self::Measured,
@@ -232,6 +243,7 @@ struct Scene {
     layer: usize,
     camera: Camera,
     filters: bool,
+    indoor: bool,
     selected: usize,
     segmented: bool,
 }
@@ -324,7 +336,7 @@ impl Scene {
             if !frame.contains(&at) {
                 continue;
             }
-            let color = Outcome::of(m.reading, self.filters).color(p);
+            let color = Outcome::of(m.reading, self.filters, self.indoor).color(p);
             dot(window, at, radius, color, self.segmented);
             if m.reading == Reading::Generated {
                 dot(window, at, radius * 0.55, p.panel, self.segmented);
@@ -336,7 +348,10 @@ impl Scene {
             for (r, color) in [
                 (10., p.ink),
                 (8., p.bg),
-                (5., Outcome::of(mark.reading, self.filters).color(p)),
+                (
+                    5.,
+                    Outcome::of(mark.reading, self.filters, self.indoor).color(p),
+                ),
             ] {
                 dot(window, at, r, color, true)
             }
@@ -346,17 +361,18 @@ impl Scene {
 
 fn legend(plot: &Plot, p: Palette) -> Div {
     use Outcome::*;
-    let entries: &[(Outcome, &str)] = if plot.layers[plot.layer].technology.is_none() {
-        &[(Good, "Vyhovuje"), (Poor, "Nevyhovuje"), (Gap, "Doplnené")]
-    } else if plot.filters {
-        &[
-            (Good, "Zhoda BW na všetkých frekvenciách"),
-            (Partial, "Čiastočná zhoda"),
-            (Poor, "Bez zhody BW"),
-        ]
-    } else {
-        &[(Measured, "Merania bez kontroly filtrov")]
-    };
+    let entries: &[(Outcome, &str)] =
+        if !matches!(plot.current().reading, Reading::Frequencies { .. }) {
+            &[(Good, "Vyhovuje"), (Poor, "Nevyhovuje"), (Gap, "Doplnené")]
+        } else if plot.filters {
+            &[
+                (Good, "Zhoda BW na všetkých frekvenciách"),
+                (Partial, "Čiastočná zhoda"),
+                (Poor, "Bez zhody BW"),
+            ]
+        } else {
+            &[(Measured, "Merania bez kontroly filtrov")]
+        };
     let mut list = row().gap_4().flex_wrap();
     for &(outcome, text) in entries {
         let color = outcome.color(p);
@@ -387,6 +403,32 @@ fn describe(m: Marker, plot: &Plot) -> (String, String) {
             (
                 if good { "Vyhovuje" } else { "Nevyhovuje" }.into(),
                 format!("RSRP  {rsrp:.2} dBm{quality}"),
+            )
+        }
+        Reading::Coverage {
+            power,
+            sinr,
+            outside,
+            inside,
+            lte,
+        } => {
+            let title = if plot.layers[plot.layer].technology == Some("GSM") {
+                "Výkon"
+            } else {
+                "RSRP"
+            };
+            let good = if plot.indoor { inside } else { outside };
+            let quality = sinr
+                .map(|q| format!(" · SINR {q:.2} dB"))
+                .unwrap_or_default();
+            let anchor = match lte.map(|(a, b)| if plot.indoor { b } else { a }) {
+                Some(true) => " · LTE áno",
+                Some(false) => " · LTE nevyhovuje",
+                None => "",
+            };
+            (
+                (if good { "Vyhovuje" } else { "Nevyhovuje" }).to_owned(),
+                format!("{title} {power:.2} dBm{quality}{anchor}"),
             )
         }
         Reading::Generated => (
@@ -438,6 +480,7 @@ impl Desktop {
             layer: plot.layer,
             camera: plot.camera,
             filters: plot.filters,
+            indoor: plot.indoor,
             selected: plot.selected,
             segmented: plot.segmented,
         };
@@ -523,18 +566,30 @@ impl Desktop {
         let (lat, lon) = m.coordinates();
         let gps = format!("{lat}, {lon}");
         let at = if plot.segmented {
-            let distance = m.cell.0 as f64 * plot.camera.size_m;
+            let group = self
+                .result
+                .as_ref()
+                .and_then(|r| r.summary.diagnostics.as_ref())
+                .filter(|d| d.route_starts.len() > 1)
+                .and_then(|d| d.route_segment(m.cell.0 as u64));
+            let distance =
+                group.map_or(m.cell.0 as u64, |(_, local)| local) as f64 * plot.camera.size_m;
             let unit = if distance >= 1000. {
                 format!("{:.2} km", distance / 1000.)
             } else {
                 format!("{distance:.1} m")
             };
-            format!("Úsek {}  ·  {}", m.cell.0, unit.replace('.', ","))
+            let prefix = group.map_or_else(String::new, |(route, _)| format!("Trasa {route}  ·  "));
+            format!("{prefix}Úsek {}  ·  {}", m.cell.0, unit.replace('.', ","))
         } else {
-            format!("Zóna {} × {}", m.cell.0, m.cell.1)
+            match self.result.as_ref().map(|r| r.task) {
+                Some(Mode::Area) => format!("Zóna ID {}", m.cell.0),
+                Some(Mode::Points) => format!("Stanovište {}", m.cell.0),
+                _ => format!("Zóna {} × {}", m.cell.0, m.cell.1),
+            }
         };
         let (status, data) = describe(m, plot);
-        let color = Outcome::of(m.reading, plot.filters).color(p);
+        let color = Outcome::of(m.reading, plot.filters, plot.indoor).color(p);
         let navigate = |delta, glyph, hint: &'static str| {
             tool(if delta < 0 { "map-prev" } else { "map-next" }, glyph, hint)
                 .small()
@@ -593,6 +648,7 @@ impl Desktop {
         let Some(plot) = self.result.as_ref().and_then(|r| r.map.as_ref()) else {
             return col().child(note("Mapa sa zobrazí po spracovaní meraní s GPS.", p));
         };
+        let done = self.result.as_ref().unwrap();
         let mut layers = row().gap_2().flex_wrap();
         for (i, layer) in plot.layers.iter().enumerate() {
             let id = format!("{} / {}", layer.mcc, layer.mnc);
@@ -653,6 +709,8 @@ impl Desktop {
                     )
                     .child(heading(if plot.segmented {
                         "Mapa úsekov"
+                    } else if done.task == Mode::Points {
+                        "Mapa stanovíšť"
                     } else {
                         "Mapa zón"
                     }))
@@ -673,11 +731,168 @@ impl Desktop {
             )
             .child(layers)
             .child(self.map_surface(plot, p, cx))
-            .child(legend(plot, p))
+            .child(row().gap_2().flex_wrap().child(legend(plot, p)).when(
+                done.task.is_coverage(),
+                |v| {
+                    v.child(spring()).child(
+                        Button::new("map-environment")
+                            .small()
+                            .outline()
+                            .label(if plot.indoor { "Vnútri" } else { "Vonku" })
+                            .tooltip("Prepnúť prostredie hodnotenia")
+                            .on_click(cx.listener(|a, _, _, cx| {
+                                if let Some(plot) = a.plot_mut() {
+                                    plot.indoor = !plot.indoor;
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                },
+            ))
             .child(self.map_info(plot, p, cx))
+            .when(done.task == Mode::Coverage && plot.segmented, |v| {
+                v.child(self.route_actions(done, plot, p, cx))
+            })
             .child(note(
                 "Kliknutím alebo šípkami vyber bod. Po priblížení môžeš mapu posúvať ťahaním.",
                 p,
             ))
+    }
+}
+
+impl Desktop {
+    fn route_actions(&self, done: &Finished, plot: &Plot, p: Palette, cx: &Cx) -> Div {
+        if self.task != Mode::Coverage
+            || self.zone != 0
+            || !self.sources.iter().map(|s| &s.path).eq(&done.sources)
+            || done.route != self.route_inputs(cx)
+        {
+            return note("Pre výber rozsahu znovu spracuj aktuálnu trasu.", p);
+        }
+        let id = plot.current().cell.0;
+        let mut actions = row().gap_2().flex_wrap();
+        for (i, title) in ["Od úseku", "Po úsek"].into_iter().enumerate() {
+            let text = self.coverage.span[i]
+                .map(|n| format!("{title} {n}"))
+                .unwrap_or_else(|| title.into());
+            actions = actions.child(
+                Button::new(("range", i))
+                    .small()
+                    .outline()
+                    .label(text)
+                    .disabled(self.locked())
+                    .on_click(cx.listener(move |a, _, _, cx| {
+                        let mut span = a.coverage.span;
+                        span[i] = Some(id as u64);
+                        if let [Some(first), Some(last)] = span
+                            && first > last
+                        {
+                            span[1 - i] = None;
+                        }
+                        a.coverage.span = span;
+                        a.change(cx);
+                    })),
+            );
+        }
+        actions = actions.child(
+            Button::new("map-range-reset")
+                .small()
+                .ghost()
+                .label("Celá trasa")
+                .disabled(self.locked())
+                .on_click(cx.listener(|a, _, _, cx| {
+                    a.coverage.clear_span();
+                    a.change(cx);
+                })),
+        );
+        let mut box_ = panel(p)
+            .gap_2()
+            .p_3()
+            .child(label("Rozsah ďalšieho výpočtu"))
+            .child(actions);
+        if let Some(times) = done.summary.segment_times.get(&id) {
+            for (&source, &(from, to)) in times {
+                let start = self.coverage.cut_start;
+                let label_text = match start {
+                    None => "Začať výrez",
+                    Some((s, _, _)) if s == source || self.coverage.contiguous => "Ukončiť výrez",
+                    _ => "Iný prejazd",
+                };
+                let Ok([date, time]) = local_fields(from) else {
+                    continue;
+                };
+                let title = format!("{} · {date} {time}", filename(&done.sources[source]));
+                box_ = box_.child(
+                    row()
+                        .gap_2()
+                        .child(note(title, p).flex_1().truncate().text_ellipsis_middle())
+                        .child(
+                            Button::new(("map-cut", source))
+                                .small()
+                                .outline()
+                                .label(label_text)
+                                .disabled(
+                                    self.locked()
+                                        || start.is_some_and(|(s, _, _)| {
+                                            s != source && !self.coverage.contiguous
+                                        }),
+                                )
+                                .on_click(cx.listener(move |a, _, w, cx| {
+                                    if let Some((source_id, x, y)) = a.coverage.cut_start {
+                                        if source_id != source && !a.coverage.contiguous {
+                                            return;
+                                        }
+                                        match (local_fields(from.min(x)), local_fields(to.max(y))) {
+                                            (Ok([d0, t0]), Ok([d1, t1])) => {
+                                                a.coverage.cut_start = None;
+                                                a.add_interval(w, cx);
+                                                let interval = a.timings.last().unwrap();
+                                                for (f, v) in
+                                                    interval.fields.iter().zip([d0, t0, d1, t1])
+                                                {
+                                                    f.update(cx, |field, cx| {
+                                                        field.set_value(v, w, cx)
+                                                    });
+                                                }
+                                                a.navigate(Page::Time, cx);
+                                                a.flash("Skontroluj časy a potvrď interval.", cx);
+                                            }
+                                            _ => a.fail("Čas sa nedá previesť na miestny dátum."),
+                                        }
+                                    } else {
+                                        a.coverage.cut_start = Some((source, from, to));
+                                        a.change(cx);
+                                    }
+                                })),
+                        ),
+                );
+            }
+        } else {
+            box_ = box_.child(note(
+                "Tento úsek nemá časovú značku. Výrez začni alebo ukonči na meranom úseku.",
+                p,
+            ));
+        }
+        if let Some((_, start, _)) = self.coverage.cut_start
+            && let Ok([date, time]) = local_fields(start)
+        {
+            box_ = box_.child(
+                row()
+                    .gap_2()
+                    .child(note(format!("Začiatok výrezu · {date} {time}"), p))
+                    .child(spring())
+                    .child(
+                        Button::new("discard-cut")
+                            .small()
+                            .ghost()
+                            .label("Zrušiť výber")
+                            .on_click(cx.listener(|a, _, _, cx| {
+                                a.coverage.cut_start = None;
+                                a.change(cx);
+                            })),
+                    ),
+            );
+        }
+        box_
     }
 }

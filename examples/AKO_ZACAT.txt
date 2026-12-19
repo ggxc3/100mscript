@@ -1,12 +1,23 @@
-100mscript  ·  Dve skúšky na vymyslených dátach
+100mscript  ·  Skúšky na vymyslených dátach
 
 Rozbaľ celý ZIP do priečinka, do ktorého môžeš zapisovať.
-Spusti 100mscript. V oboch skúškach použi úseky po trase s dĺžkou 100 m.
+Spusti 100mscript. Na skúšky použi úseky po trase s dĺžkou 100 m.
 Nové CSV nájdeš vedľa prvého vstupného súboru.
 
-Zóny a pokrytie
+Pokrytie
 
-1. Pridaj iba meranie_5g.csv.
+1. Vyber Pokrytie, potom Trasa a štvorce a pridaj iba meranie_5g.csv.
+2. Skontroluj 5G SA a zapnuté „Zohľadniť SINR“. Prahy sú −110 dBm a −5 dB.
+3. Na karte Filtre vypni automatické filtre a nepridávaj vlastné.
+4. Spusti spracovanie. Očakávaj 5 úsekov a 20 riadkov za štyri siete.
+   Sieť 231/1 vyhovela na 2 z 5 úsekov, teda na 40 %. V úsekoch 2 a 3
+   chýbali všetky siete. Vo výslednom CSV sú označené Generated=yes.
+5. Vo Výsledkoch otvor Mapu. Vyber úsek a použi Od úseku alebo Po úsek
+   pre ďalší výpočet. Voľba Celá trasa obnoví pôvodný rozsah.
+
+Pôvodné zóny
+
+1. Vyber Pôvodné zóny. V hlavných súboroch nechaj iba meranie_5g.csv.
 2. Zapni „Synchronizovať 5G NR s NSA LTE“ a ako NSA LTE pridaj meranie_lte.csv.
 3. Nechaj toleranciu 1000 ms, zapni „Doplniť prázdne zóny a úseky“.
 4. Na karte Filtre vypni automatické filtre. Nepridávaj vlastné.
@@ -15,7 +26,7 @@ Zóny a pokrytie
 
 Frekvencie LTE + 5G
 
-1. Pridaj oba súbory na kartu Súbory medzi hlavné merania.
+1. Vyber Frekvencie. Pridaj oba súbory na kartu Súbory medzi hlavné merania.
 2. Pri meranie_lte.csv vyber LTE, Frequency a PLMN.
    Pri meranie_5g.csv vyber 5G, SSRef a ponechaj automatický výber PLMN.
 3. Nastav BW pre LTE na 2,5 MHz a pre 5G na 5 MHz. Použi dodané filtre.
@@ -32,7 +43,12 @@ Tlačidlom + priblížiš vybraný bod. Esc ťa vráti do prehľadu.
 
 Príkazový riadok
 
-Z priečinka s aplikáciou spusti na Macu ./measure examples/zony.json
-alebo ./measure examples/frekvencie.json. Vo Windows PowerShell použi
-.\measure.exe examples\zony.json alebo .\measure.exe examples\frekvencie.json.
-Nástroj measure pri opakovaní nahradí exporty bez otázky.
+Z priečinka s aplikáciou spusti na Macu ./measure examples/pokrytie.json
+alebo vo Windows PowerShell .\measure.exe examples\pokrytie.json.
+Táto skúška používa obe merania. Overuje 5G NSA s toleranciou 1 sekunda
+a so skúšobnou korekciou budovy +20 dB. Pri 231/1 vyhovejú vonku 2 z 5
+úsekov (40 %) a vnútri 1 z 5 (20 %). Prvý úsek má −91 dBm. Vonku stačí
+−110 dBm, vnútri je v tejto skúške potrebných aspoň −90 dBm.
+
+Pre pôvodné výpočty nahraď pokrytie.json názvom zony.json alebo
+frekvencie.json. Nástroj measure pri opakovaní nahradí exporty bez otázky.

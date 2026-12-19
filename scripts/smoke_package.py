@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the contents of a locally built release and run both examples on the native OS."""
+"""Check the contents of a locally built release and run the examples on the native OS."""
 import argparse
 import csv
 import json
@@ -45,6 +45,18 @@ def examples(exe, root, version):
         return p.stdout
 
     require(execute("--version").decode().strip() == f"100mscript {version}", "CLI version mismatch")
+    coverage = json.loads(execute("examples/pokrytie.json"))
+    require((coverage["exported_zones"], coverage["exported_rows"], coverage["generated_rows"]) ==
+            (5, 20, 17), coverage)
+    stats = coverage["coverage_stats"]
+    require([(r["mcc"], r["mnc"]) for r in stats] == [(231, i) for i in (1, 2, 3, 6)], stats)
+    require((stats[0]["technology"], stats[0]["outside_percent"], stats[0]["inside_percent"]) ==
+            ("5G NSA", 40, 20), stats[0])
+    with (work / coverage["zones_file"]).open(newline="", encoding="utf-8") as f:
+        rows = [r for r in csv.DictReader(f, delimiter=";") if r["MNC"] == "1"]
+        require([r["5G NR"] for r in rows] == ["yes", "no", "no", "no", "yes"], rows)
+        require([(r["RSRP"], r["SINR"]) for r in rows if r["Generated"] == "yes"] ==
+                [("-175.00", "-20.00")] * 2, rows)
     zones = json.loads(execute("examples/zony.json"))
     require(zones["exported_zones"] == 5 and zones["generated_rows"] == 2, zones)
     require(zones["operator_stats"] == [{"mcc": "231", "mnc": "1", "good": 2, "bad": 3}], zones)
@@ -95,13 +107,14 @@ def check(windows):
             require(len(originals) == 4, name)
             for original in originals:
                 require((assets / name / original.name).read_bytes() == original.read_bytes(), name)
-        expected = {"AKO_ZACAT.txt", "meranie_5g.csv", "meranie_lte.csv", "zony.json", "frekvencie.json"}
+        expected = {"AKO_ZACAT.txt", "meranie_5g.csv", "meranie_lte.csv",
+                    "pokrytie.json", "zony.json", "frekvencie.json"}
         require({f.name for f in (root / "examples").iterdir()} == expected, "Unexpected example set")
         if windows and sys.platform != "win32":
             print(f"{path.name}: ZIP, PE and resources passed. Windows execution skipped on this host.")
         else:
             examples(exe, root, version)
-            print(f"{path.name}: archive, resources, CLI, both example exports and filter discovery passed.")
+            print(f"{path.name}: archive, resources, CLI, three example exports and filter discovery passed.")
 
 
 if __name__ == "__main__":

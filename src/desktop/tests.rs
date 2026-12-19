@@ -83,6 +83,7 @@ impl View {
 fn compact_layout_and_standard_export(cx: &mut TestAppContext) {
     let v = View::open(cx, (990., 640.), &["meranie_5g.csv"]);
     v.frame(cx, |w, cx| {
+        w.click(("mode", 0usize), cx);
         let run = w.find("process");
         assert!(run.visible() && run.bounds().bottom() <= px(640.));
         assert_ne!(run.disabled(), Some(true));
@@ -135,6 +136,7 @@ fn replace(w: &mut Window, cx: &mut App, id: impl Into<gpui_kit::ElementId>, val
 fn frequency_mode_requires_technology_and_keeps_settings_separate(cx: &mut TestAppContext) {
     let v = View::open(cx, (1240., 828.), &["meranie_lte.csv", "meranie_5g.csv"]);
     v.frame(cx, |w, cx| {
+        w.click(("mode", 0usize), cx);
         w.click(("page", Page::Filters as usize), cx);
         w.click("Použiť automatické filtre", cx);
         assert!(v.desktop.read(cx).current_filters().disable_auto);
@@ -193,6 +195,7 @@ fn frequency_mode_requires_technology_and_keeps_settings_separate(cx: &mut TestA
 fn calendar_edits_invalidate_confirmation_and_pausing_preserves_the_draft(cx: &mut TestAppContext) {
     let v = View::open(cx, (1240., 828.), &["meranie_5g.csv"]);
     v.frame(cx, |w, cx| {
+        w.click(("mode", 0usize), cx);
         w.click(("page", Page::Time as usize), cx);
         w.click("add-time", cx);
         assert_eq!(w.find(("date-input", 0usize)).value(), Some("10.09.2026"));
@@ -242,6 +245,7 @@ fn nsa_input_toggle_and_missing_synchronization_guard(cx: &mut TestAppContext) {
     )
     .unwrap();
     v.frame(cx, |w, cx| {
+        w.click(("mode", 0usize), cx);
         w.click("Synchronizovať 5G NR s NSA LTE", cx);
         assert_eq!(w.find("process").disabled(), Some(true));
         v.desktop.update(cx, |a, cx| {
@@ -475,6 +479,7 @@ fn preview_reuses_only_unchanged_sources_and_preserves_user_choices(cx: &mut Tes
 fn offline_map_selects_generated_and_measured_segments_and_can_pan(cx: &mut TestAppContext) {
     let v = View::open(cx, (990., 640.), &["meranie_5g.csv"]);
     v.frame(cx, |w, cx| {
+        w.click(("mode", 0usize), cx);
         w.click("Doplniť prázdne zóny a úseky", cx);
         w.click("process", cx);
     });
@@ -574,4 +579,352 @@ fn frequency_map_switches_networks_and_preserves_selection(cx: &mut TestAppConte
         w.click("map-back", cx);
         assert!(v.desktop.read(cx).page == Page::Results);
     });
+}
+
+#[gpui_kit::test]
+fn new_coverage_runs_from_compact_home_and_keeps_old_export_separate(cx: &mut TestAppContext) {
+    let v = View::open(cx, (990., 640.), &["meranie_5g.csv"]);
+    v.frame(cx, |w, cx| {
+        let c = v.desktop.read(cx).config(cx).unwrap();
+        assert_eq!(c.task(), Mode::Coverage);
+        assert_eq!(c.coverage.technology, Technology::Sa);
+        assert_eq!(c.column_mapping_names["frequency"], "SSRef");
+        assert!(w.find(("coverage-mode", 2usize)).bounds().right() <= px(666.));
+        assert!(w.find("process").bounds().bottom() <= px(640.));
+        assert!(w.find("Zohľadniť SINR").visible());
+        w.click("Zohľadniť SINR", cx);
+        assert!(!v.desktop.read(cx).config(cx).unwrap().coverage.use_sinr);
+        w.click("Zohľadniť SINR", cx);
+        w.click("process", cx);
+    });
+    let summary = v.finished(cx);
+    assert_eq!(
+        (
+            summary.unique_zones,
+            summary.exported_rows,
+            summary.generated_rows
+        ),
+        (5, 20, 17)
+    );
+    assert!(summary.zones_file.ends_with("_coverage_5g_sa_zones.csv"));
+    assert_eq!(summary.coverage_stats[0].outside, 2);
+    v.frame(cx, |w, cx| {
+        let first = w.find(("coverage-row", 0usize));
+        assert!(first.label().unwrap().contains("2 / 5"));
+        assert!(first.bounds().right() <= px(666.));
+        w.click("view-map", cx);
+        assert!(w.find("map-reading").label().unwrap().contains("Úsek 0"));
+        w.click("map-next", cx);
+        assert!(
+            w.find("map-reading")
+                .label()
+                .unwrap()
+                .contains("Nevyhovuje")
+        );
+        w.click("map-surface", cx);
+        assert!(w.find("map-reading").label().unwrap().contains("Doplnené"));
+        w.click(("mode", 0usize), cx);
+        let old = v.desktop.read(cx).config(cx).unwrap();
+        assert_eq!(old.task(), Mode::Zones);
+        assert_ne!(engine::outputs(&old)[0], summary.zones_file);
+    });
+}
+
+#[gpui_kit::test]
+fn map_selects_segments_and_fills_an_interval_for_confirmation(cx: &mut TestAppContext) {
+    let v = View::open(cx, (1290., 1110.), &["meranie_5g.csv"]);
+    v.frame(cx, |w, cx| w.click("process", cx));
+    v.finished(cx);
+    v.frame(cx, |w, cx| {
+        w.click("view-map", cx);
+        w.click("map-next", cx);
+        w.click(("range", 0usize), cx);
+        w.click("map-surface", cx);
+        w.click(("range", 1usize), cx);
+        let c = v.desktop.read(cx).config(cx).unwrap();
+        assert_eq!(
+            (c.coverage.start_segment, c.coverage.end_segment),
+            (Some(1), Some(2))
+        );
+        w.click("map-range-reset", cx);
+        w.click("map-prev", cx);
+        w.click(("map-cut", 0usize), cx);
+        w.click(("map-cut", 0usize), cx);
+        assert_eq!(v.desktop.read(cx).page, Page::Time);
+        assert_eq!(w.find(("time-input", 0usize)).value(), Some("14:00:12.000"));
+        assert_eq!(w.find("process").disabled(), Some(true));
+        w.click(("confirm-time", 0usize), cx);
+        w.click("edit-files", cx);
+        let a = v.files.path().join("cut.csv");
+        let b = v.files.path().join("cut_stats.csv");
+        replace(w, cx, ("output-path", 0usize), a.to_str().unwrap());
+        replace(w, cx, ("output-path", 1usize), b.to_str().unwrap());
+        w.click("process", cx);
+    });
+    let s = v.finished(cx);
+    assert_eq!(
+        (s.excluded_zones, s.exported_zones, s.exported_rows),
+        (1, 4, 16)
+    );
+    assert!(
+        !std::fs::read_to_string(s.zones_file)
+            .unwrap()
+            .contains("segment_1;")
+    );
+}
+
+#[gpui_kit::test]
+fn area_form_runs_through_qgis_results_and_switches_environment(cx: &mut TestAppContext) {
+    let v = View::open(cx, (1240., 828.), &["meranie_lte.csv"]);
+    let grid = v.files.path().join("grid.csv");
+    std::fs::write(
+        &grid,
+        "ID,POCET_OBYV,X_UTM,Y_UTM\n41,90,209900,5339200\n42,10,210000,5339200",
+    )
+    .unwrap();
+    v.frame(cx, |w, cx| {
+        w.click(("coverage-mode", 1usize), cx);
+        assert_eq!(w.find("process").disabled(), Some(true));
+        replace(w, cx, "Mriežka UTM 34N · 100 m", grid.to_str().unwrap());
+        replace(w, cx, "Budova", "30");
+        w.click(("page", Page::Mapping as usize), cx);
+        let c = v.desktop.read(cx).config(cx).unwrap();
+        assert_eq!(c.task(), Mode::Area);
+        assert_eq!(c.coverage.building_db, 30.);
+        assert_eq!(c.column_mapping_names["frequency"], "Frequency");
+        w.click("process", cx);
+    });
+    let s = v.finished(cx);
+    assert_eq!(s.coverage_stats[0].residents, 100);
+    assert_eq!(s.coverage_stats[0].inside, 0);
+    assert_eq!(s.diagnostics.unwrap().outside_grid, 1);
+    v.frame(cx, |w, cx| {
+        assert!(
+            w.find(("coverage-row", 0usize))
+                .label()
+                .unwrap()
+                .contains("Obyvatelia")
+        );
+        w.click("view-map", cx);
+        assert!(
+            w.find("map-reading")
+                .label()
+                .unwrap()
+                .contains("Zóna ID 41 · Vyhovuje")
+        );
+        w.click("map-environment", cx);
+        assert!(
+            w.find("map-reading")
+                .label()
+                .unwrap()
+                .contains("Nevyhovuje")
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn nsa_station_pair_writes_csv_workbook_and_map_from_the_same_run(cx: &mut TestAppContext) {
+    let v = View::open(cx, (1320., 1480.), &["meranie_5g.csv"]);
+    let aux = v.files.path().join("lte.csv");
+    std::fs::write(&aux, include_str!("../../examples/meranie_lte.csv")).unwrap();
+    let template = v.files.path().join("stations.xlsx");
+    let mut book = umya_spreadsheet::new_file();
+    let sheet = book.sheet_mut(0).unwrap();
+    sheet.cell_mut("A2").set_value("Dátum");
+    sheet.cell_mut("E1").set_value("231");
+    sheet.cell_mut("F1").set_value("1");
+    umya_spreadsheet::writer::xlsx::write(&book, &template).unwrap();
+    v.frame(cx, |w, cx| {
+        w.click(("coverage-mode", 2usize), cx);
+        w.click(("technology", Technology::Nsa as usize), cx);
+        replace(w, cx, "Polomer stanovišťa", "600");
+        v.desktop
+            .update(cx, |a, cx| a.add(List::Lte, vec![aux], w, cx));
+        w.render_frame(cx);
+        w.click("Vyplniť šablónu Excelu", cx);
+        assert_eq!(w.find("process").disabled(), Some(true));
+        replace(w, cx, "Šablóna XLSX", template.to_str().unwrap());
+        let c = v.desktop.read(cx).config(cx).unwrap();
+        assert_eq!(c.coverage.lte.input_file_paths.len(), 1);
+        assert_eq!(engine::destinations(&c).len(), 3);
+        w.click("process", cx);
+    });
+    let s = v.finished(cx);
+    assert_eq!((s.exported_zones, s.generated_rows), (1, 3));
+    assert_eq!(s.operator_stats[0].good, 1);
+    let wb = umya_spreadsheet::reader::xlsx::read(s.workbook_file).unwrap();
+    assert_eq!(wb.sheet(0).unwrap().cell("H3").unwrap().value(), "yes");
+    v.frame(cx, |w, cx| {
+        assert!(w.find(("copy-result", 2usize)).visible());
+        w.click("view-map", cx);
+        let info = w.find("map-reading");
+        let text = info.label().unwrap();
+        assert!(text.contains("Stanovište 1") && text.contains("LTE áno"));
+    });
+}
+
+#[gpui_kit::test]
+fn map_keeps_global_ids_but_restarts_distance_for_separate_drives(cx: &mut TestAppContext) {
+    let v = View::open(cx, (1290., 1110.), &["meranie_5g.csv"]);
+    let second = v.files.path().join("east.csv");
+    let data = include_str!("../../examples/meranie_5g.csv")
+        .replace("17.10", "20.40")
+        .replace(";14:", ";15:");
+    std::fs::write(&second, data).unwrap();
+    v.frame(cx, |w, cx| {
+        v.desktop
+            .update(cx, |a, cx| a.add(List::Main, vec![second], w, cx));
+    });
+    v.frame(cx, |w, cx| w.click("process", cx));
+    let s = v.finished(cx);
+    assert_eq!((s.unique_zones, s.exported_rows), (10, 40));
+    assert_eq!(s.diagnostics.unwrap().route_starts, [0, 5]);
+    v.frame(cx, |w, cx| {
+        w.click("view-map", cx);
+        assert!(w.find("map-reading").label().unwrap().contains("Trasa 1"));
+        for _ in 0..5 {
+            w.click("map-next", cx);
+        }
+        let info = w.find("map-reading");
+        let caption = info.label().unwrap();
+        assert!(caption.contains("Trasa 2") && caption.contains("Úsek 5"));
+        assert!(caption.contains("0,0 m") && !caption.contains("500,0 m"));
+        w.click(("range", 0usize), cx);
+        assert_eq!(
+            v.desktop
+                .read(cx)
+                .config(cx)
+                .unwrap()
+                .coverage
+                .start_segment,
+            Some(5)
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn continuous_drive_order_and_map_selection_follow_the_active_inputs(cx: &mut TestAppContext) {
+    let v = View::open(cx, (1290., 1300.), &[]);
+    let lines: Vec<_> = include_str!("../../examples/meranie_5g.csv")
+        .lines()
+        .collect();
+    let part1 = v.files.path().join("start.csv");
+    let part2 = v.files.path().join("finish.csv");
+    std::fs::write(&part1, lines[..4].join("\n")).unwrap();
+    std::fs::write(&part2, format!("{}\n{}", lines[0], lines[4])).unwrap();
+    v.frame(cx, |w, cx| {
+        v.desktop.update(cx, |a, cx| {
+            a.add(List::Main, vec![part2, part1.clone()], w, cx)
+        });
+    });
+    v.frame(cx, |w, cx| {
+        assert!(
+            !v.desktop
+                .read(cx)
+                .config(cx)
+                .unwrap()
+                .coverage
+                .contiguous_files
+        );
+        w.click("Časti jednej jazdy", cx);
+        w.click(("part-up", 1usize), cx);
+        let c = v.desktop.read(cx).config(cx).unwrap();
+        assert_eq!(c.input_file_paths[0], part1.to_str().unwrap());
+        assert!(c.coverage.contiguous_files);
+        w.click("process", cx);
+    });
+    let s = v.finished(cx);
+    assert_eq!(s.unique_zones, 5);
+    v.frame(cx, |w, cx| {
+        w.click("view-map", cx);
+        w.click("map-next", cx);
+        w.click(("range", 0usize), cx);
+        w.click(("map-cut", 0usize), cx);
+        for _ in 0..3 {
+            w.click("map-next", cx);
+        }
+        w.click(("map-cut", 1usize), cx);
+        assert_eq!(v.desktop.read(cx).page, Page::Time);
+        assert_eq!(w.find(("time-input", 0usize)).value(), Some("14:00:12.000"));
+        w.click(("confirm-time", 0usize), cx);
+        w.click("edit-files", cx);
+        let c = v.desktop.read(cx).config(cx).unwrap();
+        assert_eq!(c.coverage.start_segment, Some(1));
+        assert_eq!(c.time_windows[0].end, "10.09.2026 14:00:36.000");
+        replace(w, cx, "Dĺžka úseku", "50");
+        let c = v.desktop.read(cx).config(cx).unwrap();
+        assert_eq!(c.zone_size_m, 50.);
+        assert_eq!(c.coverage.start_segment, None);
+    });
+}
+
+#[gpui_kit::test]
+fn area_nsa_protocol_from_three_technologies_and_companion_gsm_selection(cx: &mut TestAppContext) {
+    let v = View::open(cx, (1350., 2060.), &["meranie_5g.csv"]);
+    let input = |name: &str, data: &str| {
+        let path = v.files.path().join(name);
+        std::fs::write(&path, data).unwrap();
+        path
+    };
+    let grid = input(
+        "grid.csv",
+        "ID,POCET_OBYV,X_UTM,Y_UTM\n41,90,209900,5339200\n42,10,210000,5339200",
+    );
+    let lte = input("lte.csv", include_str!("../../examples/meranie_lte.csv"));
+    let gsm = input(
+        "gsm.csv",
+        "Latitude;Longitude;MCC;MNC;Frequency;TotalPower;SCHPower\n48.14;17.10000;231;1;950000000;-92;-115\n48.14;17.102;231;1;950000000;-99;-110",
+    );
+    let template = v.files.path().join("area.xlsx");
+    let mut book = umya_spreadsheet::new_file();
+    let sheet = book.sheet_mut(0).unwrap();
+    for (i, key) in [
+        "Meraná obec",
+        "Dátum merania",
+        "Korekcia výšky antény (dB)",
+        "Korekcia vnútorného prostredia (dB)",
+    ]
+    .iter()
+    .enumerate()
+    {
+        sheet.cell_mut((1u32, i as u32 + 1)).set_value_string(*key);
+    }
+    for (i, tech) in [(6u32, "GSM"), (12, "LTE"), (18, "5G NR")] {
+        sheet.cell_mut((1u32, i)).set_value_string(tech);
+        sheet.cell_mut((1u32, i + 1)).set_value_string("231/1");
+        sheet
+            .cell_mut((1u32, i + 2))
+            .set_value_string("Celkový počet zón 100x100m/obyvateľov");
+    }
+    umya_spreadsheet::writer::xlsx::write(&book, &template).unwrap();
+    v.frame(cx, |w, cx| {
+        w.click(("coverage-mode", 1usize), cx);
+        w.click(("technology", Technology::Nsa as usize), cx);
+        replace(w, cx, "Mriežka UTM 34N · 100 m", grid.to_str().unwrap());
+        w.click("Vyplniť šablónu Excelu", cx);
+        assert_eq!(w.find("process").disabled(), Some(true));
+        v.desktop.update(cx, |a, cx| {
+            a.add(List::Lte, vec![lte], w, cx);
+            a.add(List::Gsm, vec![gsm], w, cx);
+        });
+        w.render_frame(cx);
+        replace(w, cx, "Meraná obec", "Test");
+        replace(w, cx, "Šablóna XLSX", template.to_str().unwrap());
+        w.click("Použiť SCHPower pre GSM", cx);
+        let c = v.desktop.read(cx).config(cx).unwrap();
+        assert_eq!(c.coverage.gsm.column_mapping_names["rsrp"], "SCHPower");
+        assert_eq!(c.coverage.lte.input_file_paths.len(), 1);
+        assert_eq!(c.coverage.municipality, "Test");
+        w.click("process", cx);
+    });
+    let s = v.finished(cx);
+    assert_eq!(s.coverage_stats.len(), 12);
+    assert_eq!(s.exported_rows, 24);
+    let wb = umya_spreadsheet::reader::xlsx::read(s.workbook_file).unwrap();
+    let sh = wb.sheet(0).unwrap();
+    assert_eq!(sh.cell("B1").unwrap().value(), "Test");
+    assert_eq!(sh.cell("B7").unwrap().value_number(), Some(0.5));
+    assert_eq!(sh.cell("F7").unwrap().value_number(), Some(0.1));
+    assert_eq!(sh.cell("F19").unwrap().value_number(), Some(0.9));
+    assert_eq!(sh.cell("B20").unwrap().value(), "2/100");
 }

@@ -13,7 +13,11 @@ impl Desktop {
                 let Some(schema) = &s.schema else {
                     return false;
                 };
-                let kind = if !self.freq {
+                if self.task.is_coverage() {
+                    return engine::validate_coverage_mapping(schema, &self.coverage_mapping(cx))
+                        .is_ok();
+                }
+                let kind = if !self.frequency() {
                     0
                 } else if s.technology == "lte" {
                     1
@@ -25,7 +29,7 @@ impl Desktop {
                 engine::validate_mapping(
                     schema,
                     &names[kind],
-                    self.freq.then(|| s.input(cx)).as_ref(),
+                    self.frequency().then(|| s.input(cx)).as_ref(),
                 )
                 .is_ok()
             })
@@ -50,7 +54,7 @@ impl Desktop {
                 Page::Mapping,
             ),
         ];
-        if self.freq {
+        if self.frequency() {
             let tech = self
                 .sources
                 .iter()
@@ -62,13 +66,46 @@ impl Desktop {
                 tech == count,
                 Page::Files,
             ));
-        } else if self.mobile {
+        } else if self.task == Mode::Zones && self.mobile {
             checks.push((
                 "Súbory NSA LTE",
                 self.nsa.len().to_string(),
                 !self.nsa.is_empty(),
                 Page::Files,
             ));
+        } else if self.task.is_coverage() {
+            let f = &self.coverage;
+            let mut required = |title, ready| {
+                checks.push((
+                    title,
+                    if ready { "Vybrané" } else { "Chýba" }.into(),
+                    ready,
+                    Page::Files,
+                ));
+            };
+            if self.task == Mode::Area {
+                required("Mriežka UTM 34N", !value(&f.grid, cx).is_empty());
+            }
+            if self.workbook_path(cx).is_some() {
+                required(
+                    "Šablóna XLSX",
+                    !value(self.coverage_field(coverage::File::Template), cx).is_empty(),
+                );
+                if self.task == Mode::Area {
+                    required("Merania GSM", !f.gsm.is_empty());
+                    if f.technology != Technology::Lte {
+                        required("Merania LTE", !f.lte.is_empty());
+                    }
+                }
+            }
+            if self.task == Mode::Points && f.technology == Technology::Nsa && !f.lte.is_empty() {
+                checks.push((
+                    "Dvojice 5G a LTE",
+                    format!("{} / {count}", f.lte.len()),
+                    f.lte.len() == count,
+                    Page::Files,
+                ));
+            }
         }
         checks.push((
             "Časové výrezy",
@@ -150,7 +187,7 @@ impl Desktop {
         let p = Palette::new(cx);
         let mut v = col().gap_5().child(page_title(
             "Výstupné cesty",
-            "Pri prázdnych poliach sa súbory uložia vedľa prvého CSV. Obe cesty môžeš zmeniť nezávisle.",
+            "Pri prázdnych poliach sa CSV uložia vedľa prvého vstupu a Excel vedľa výsledku so zónami alebo stanovišťami. Cesty môžeš zmeniť nezávisle.",
             p,
         ));
         let paths = self.paths(cx);
@@ -195,6 +232,9 @@ impl Desktop {
                     ),
             );
         }
+        if self.workbook_path(cx).is_some() {
+            v = v.child(self.coverage_file(coverage::File::Workbook, cx));
+        }
         v.child(
             row()
                 .gap_2()
@@ -205,6 +245,10 @@ impl Desktop {
                         .on_click(cx.listener(|a, _, w, cx| {
                             for field in a.current_outputs() {
                                 field.update(cx, |v, cx| v.set_value("", w, cx));
+                            }
+                            if a.workbook_path(cx).is_some() {
+                                a.coverage_field(coverage::File::Workbook)
+                                    .update(cx, |v, cx| v.set_value("", w, cx));
                             }
                             a.change(cx);
                         })),
@@ -280,8 +324,23 @@ impl Desktop {
             .child(note("Merania mobilných sietí sa vyhodnocujú priamo na tomto počítači.", p))
             .child(rule(p))
             .child(page_title(
-                "Zóny a pokrytie",
-                "Pre každého operátora vyberie v zóne najlepšiu kombináciu kanála a PCI podľa priemerného RSRP a hraníc kvality. Zóny a štatistiky uloží do dvoch CSV.",
+                "Pokrytie",
+                "Vyber GSM, LTE, 5G NSA alebo 5G SA. Každá sieť má vlastný výsledok vonku aj vnútri. Chýbajúce merania sa počítajú ako nepokryté. V QGIS použi X_SJTSK a Y_SJTSK s EPSG 5514.",
+                p,
+            ))
+            .child(page_title(
+                "Trasa a štvorce",
+                "Samostatné prejazdy sa zarovnajú podľa GPS. Rozdelený záznam môžeš spojiť v poradí súborov. Na mape vyber rozsah úsekov alebo časový výrez pre ďalší výpočet.",
+                p,
+            ))
+            .child(page_title(
+                "Územie a stanovištia",
+                "Pre obec pridaj mriežku UTM 34N s počtom obyvateľov. Každá navštívená zóna sa započíta raz. Na stanovištiach patrí každému miestu samostatný súbor. Výsledky môžeš zapísať aj do kópie šablóny XLSX.",
+                p,
+            ))
+            .child(page_title(
+                "Pôvodné zóny",
+                "Zachovávajú pôvodný formát CSV, výber podľa kanála a PCI, voliteľné dopĺňanie prázdnych úsekov aj časovú synchronizáciu NSA.",
                 p,
             ))
             .child(page_title(

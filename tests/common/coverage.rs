@@ -1,0 +1,1147 @@
+use super::*;
+use measurements::{Cancellation, Mode, Reading, Technology, destinations, run_with_map};
+use std::process::Command;
+
+const GRID: &str = "ID,POKRYTI,POCET_OBYV,KOD_OBEC,KOD_OKRES,SILNICE,ZELEZNICE,X_UTM,Y_UTM
+41,1,90,0010,BA,0,1,209900,5339200
+42,1,10,0011,BA,1,0,210000,5339200
+43,1,100,0010,BA,0,0,210100,5339200";
+const HEAD: &str = "Date;Time;Latitude;Longitude;MCC;MNC;PCI;Frequency;RSRP;SINR;5G NR;Speed";
+const FIRST: &str = "10.9.2026;14:00:00;48.14;17.10075;231;1;11;806000000;-85;-12;no;20";
+const NEXT: &str = "10.9.2026;14:01:00;48.14;17.10075;231;01;22;806000000;-102;3;yes;10";
+const SECOND: &str = "10.9.2026;14:02:00;48.14;17.10095;231;2;33;806000000;-107;2;yes;10";
+const FIVE:&str="Date;Time;Latitude;Longitude;MCC;MNC;PCI;NR-ARFCN;SSRef;SSS-RSRP;SSS-SINR;SS_PBCH-RSRP;SS_PBCH-SINR
+10.9.2026;14:03:00;48.14;17.10075;231;1;12;424000;2120000000;-118;-1;-92;2
+10.9.2026;14:03:00;48.14;17.10095;231;1;13;424000;2120000000;-119;3;-93;4";
+const GSM: &str = "Date;Time;Latitude;Longitude;MCC;MNC;Frequency;TotalPower;SCHPower
+10.9.2026;14:00:00;48.14;17.10075;231;1;950000000;-85;-91
+10.9.2026;14:00:00;48.14;17.10095;231;1;950000000;-112;-115";
+fn area(dir: &TempDir, csv: &str) -> Config {
+    let mut c = config(dir, csv);
+    c.mode = Some(Mode::Area);
+    c.coverage.grid_file_path = put(dir, "grid.csv", GRID);
+    c
+}
+fn stats(s: &Summary, mnc: u16) -> &measurements::CoverageStats {
+    s.coverage_stats
+        .iter()
+        .find(|r| r.mcc == 231 && r.mnc == mnc)
+        .unwrap()
+}
+fn row<'a>(rows: &'a [Record], id: &str, mnc: &str) -> &'a Record {
+    rows.iter()
+        .find(|r| r["ID"] == id && r["MNC"] == mnc)
+        .unwrap()
+}
+
+#[test]
+fn visited_ids_share_denominators_and_mapped_centres_across_operators() {
+    let dir = tempdir().unwrap();
+    let mut c = area(&dir, &format!("{HEAD}\n{FIRST}\n{NEXT}\n{SECOND}"));
+    let (s, layers) = run_with_map(&c, &|_, _| {}, &Cancellation::default()).unwrap();
+    assert_eq!(
+        (
+            s.unique_zones,
+            s.unique_operators,
+            s.exported_rows,
+            s.generated_rows
+        ),
+        (2, 4, 8, 6)
+    );
+    let v = stats(&s, 1);
+    assert_eq!(
+        (v.outside, v.zones, v.residents_outside, v.residents),
+        (1, 2, 90, 100)
+    );
+    assert_eq!(
+        (v.outside_percent, v.residents_outside_percent),
+        (50., Some(90.))
+    );
+    assert_eq!(stats(&s, 2).residents_outside_percent, Some(10.));
+    for n in [3, 6] {
+        let v = stats(&s, n);
+        assert_eq!(
+            (v.missing, v.outside, v.residents_outside, v.residents),
+            (2, 0, 0, 100)
+        );
+    }
+    let rows = read(&s.zones_file);
+    let winner = row(&rows, "41", "1");
+    assert_eq!(winner["PCI"], "22");
+    assert_eq!(winner["5G NR"], "yes");
+    assert_eq!(winner["KOD_OBEC"], "0010");
+    assert_eq!(winner["ZELEZNICE"], "1");
+    assert_eq!(row(&rows, "42", "2")["X_UTM"], "210000");
+    assert!(!rows.iter().any(|r| r["ID"] == "43"));
+    let missing = row(&rows, "42", "1");
+    assert_eq!(
+        (
+            &missing["RSRP"][..],
+            &missing["SINR"][..],
+            &missing["Generated"][..]
+        ),
+        ("-175.00", "-20.00", "yes")
+    );
+    assert_eq!(layers.len(), 4);
+    let marker = layers[0].points[0];
+    assert_eq!(marker.cell, (41, 0));
+    assert!(matches!(
+        marker.reading,
+        Reading::Coverage {
+            power: -102.,
+            outside: true,
+            ..
+        }
+    ));
+    assert!((marker.east - winner["X_SJTSK"].parse::<f64>().unwrap()).abs() < 0.001);
+    assert!((marker.north - winner["Y_SJTSK"].parse::<f64>().unwrap()).abs() < 0.001);
+    assert_eq!(layers[2].points[1].reading, Reading::Generated);
+    let summary = read(&s.stats_file);
+    assert_eq!(summary[0]["Residents_outside_percent"], "90.00");
+    c.coverage.use_sinr = false;
+    let s = process(&c);
+    assert_eq!(row(&read(&s.zones_file), "41", "1")["PCI"], "11");
+    c.coverage.municipality_code = "0010".into();
+    let s = process(&c);
+    assert_eq!((s.unique_zones, stats(&s, 1).residents), (1, 90));
+    assert_eq!(s.diagnostics.unwrap().outside_municipality, 1);
+}
+#[test]
+fn only_real_samples_can_pass_even_when_limits_are_below_the_missing_values() {
+    let dir = tempdir().unwrap();
+    let mut c = area(&dir, &format!("{HEAD}\n{}", FIRST.replace("-85", "-180")));
+    let s = process(&c);
+    let rows = read(&s.zones_file);
+    assert_eq!(rows[0]["RSRP"], "-180.00");
+    assert_eq!(rows[0]["Generated"], "no");
+    assert_eq!(stats(&s, 1).missing, 0);
+    c.rsrp_threshold = -200.;
+    c.sinr_threshold = -30.;
+    let s = process(&c);
+    assert_eq!(stats(&s, 1).outside, 1);
+    assert_eq!(stats(&s, 2).outside, 0);
+    assert_eq!(stats(&s, 6).inside, 0);
+}
+#[test]
+fn partial_measurements_are_rejected_before_averaging_and_rounding_is_inclusive() {
+    let dir = tempdir().unwrap();
+    let mut c = area(
+        &dir,
+        &format!(
+            "{HEAD}\n{}\n{}\n{}\n{}\n{}\n{}",
+            FIRST.replace("-85;-12", "-112.004;-6"),
+            FIRST
+                .replace("-85;-12", "-108.004;-4")
+                .replace("14:00", "16:00"),
+            FIRST.replace("-12", ""),
+            FIRST.replace("48.14", "987"),
+            FIRST.replace(";20", ";151"),
+            FIRST.replace("-85", "40")
+        ),
+    );
+    let s = process(&c);
+    let d = s.diagnostics.unwrap();
+    assert_eq!(d.invalid, 4);
+    assert_eq!(d.invalid_by_reason.values().sum::<usize>(), d.invalid);
+    assert_eq!(d.invalid_by_reason["LTE · chýba alebo je chybný SINR"], 1);
+    assert_eq!(d.invalid_by_reason["LTE · neplatná šírka GPS"], 1);
+    let rows = read(&s.zones_file);
+    assert_eq!(rows[0]["Samples"], "2");
+    assert_eq!(rows[0]["RSRP"], "-110.00");
+    assert_eq!(rows[0]["SINR"], "-5.00");
+    assert_eq!(rows[0]["Outside"], "yes");
+    c.coverage.use_sinr = false;
+    let s = process(&c);
+    assert_eq!(s.diagnostics.unwrap().invalid, 3);
+    assert_eq!(read(&s.zones_file)[0]["Samples"], "3");
+}
+#[test]
+fn rounding_half_away_from_zero_and_decimal_thresholds_survive_binary_conversion() {
+    let dir = tempdir().unwrap();
+    let mut c = area(
+        &dir,
+        &format!(
+            "{HEAD}\n{}\n{}\n{}",
+            NEXT.replace("-102", "-111.85"),
+            NEXT.replace("-102", "-111.86"),
+            SECOND.replace("-107", "-109.98"),
+        ),
+    );
+    c.coverage.antenna_db = 0.01;
+    c.coverage.building_db = 0.01;
+    let output = read(&process(&c).zones_file);
+    assert_eq!(row(&output, "41", "1")["RSRP"], "-111.86");
+    assert_eq!(row(&output, "42", "2")["Inside"], "yes");
+    c.coverage.building_db = 0.010001;
+    let output = read(&process(&c).zones_file);
+    assert_eq!(row(&output, "42", "2")["Inside"], "no");
+}
+
+#[test]
+fn another_visit_and_another_frequency_do_not_duplicate_residents_or_merge_channels() {
+    let dir = tempdir().unwrap();
+    let mut c = area(&dir, &format!("{HEAD}\n{}", NEXT.replace("-102", "-120")));
+    c.input_file_paths = vec![
+        c.file_path.clone(),
+        put(
+            &dir,
+            "later.csv",
+            format!(
+                "{HEAD}\n{}\n{}",
+                NEXT.replace("-102", "-80").replace("10.9", "12.9"),
+                NEXT.replace("806000000", "816000000")
+                    .replace("-102", "-99")
+            ),
+        ),
+    ];
+    c.coverage.antenna_db = 2.;
+    c.coverage.building_db = 10.;
+    let s = process(&c);
+    let r = read(&s.zones_file);
+    assert_eq!(r[0]["Samples"], "1");
+    assert_eq!(r[0]["Frequency"], "816000000");
+    assert_eq!(
+        (
+            stats(&s, 1).residents,
+            stats(&s, 1).outside,
+            stats(&s, 1).inside
+        ),
+        (90, 1, 0)
+    );
+    c.input_file_paths.pop();
+    c.input_file_paths.push(put(
+        &dir,
+        "last.csv",
+        format!("{HEAD}\n{}", NEXT.replace("-102", "-76")),
+    ));
+    let r = read(&process(&c).zones_file);
+    assert_eq!(r[0]["Samples"], "2");
+    assert_eq!(r[0]["RSRP"], "-98.00");
+    assert_eq!(r[0]["Inside"], "yes");
+}
+#[test]
+fn incomplete_grid_overlap_is_counted_but_invalid_definitions_cannot_replace_results() {
+    let dir = tempdir().unwrap();
+    let c = area(
+        &dir,
+        &format!("{HEAD}\n{NEXT}\n{}", SECOND.replace("17.10095", "17.15")),
+    );
+    let s = process(&c);
+    assert_eq!(s.diagnostics.unwrap().outside_grid, 1);
+    let prior = contents(&s.zones_file);
+    for (grid, error) in [
+        (GRID.replace("42,1", "41,1"), "duplicitné ID"),
+        (GRID.replace("210000", "209900"), "duplicitný stred"),
+        (GRID.replace("209900", "209901"), "násobkoch 100"),
+        (GRID.replace("90,0010", "-90,0010"), "POCET_OBYV"),
+        (GRID.replace("POCET_OBYV", "POP"), "POCET_OBYV"),
+        (GRID.replace("5339200", "5500000"), "mimo mriežky"),
+    ] {
+        put(&dir, "grid.csv", grid);
+        failure(&c, error);
+        assert_eq!(contents(&s.zones_file), prior);
+    }
+    put(
+        &dir,
+        "grid.csv",
+        GRID.replace(",90,", ",0,").replace(',', ";"),
+    );
+    let s = process(&c);
+    assert_eq!(stats(&s, 1).residents_outside_percent, None);
+    assert_eq!(read(&s.stats_file)[0]["Residents_outside_percent"], "");
+}
+#[test]
+fn gsm_power_selection_and_5g_pairs_never_require_a_phantom_pci_or_mix_defaults() {
+    let dir = tempdir().unwrap();
+    let mut c = area(&dir, GSM);
+    c.coverage.technology = Technology::Gsm;
+    c.rsrp_threshold = -88.;
+    let s = process(&c);
+    let rows = read(&s.zones_file);
+    assert_eq!(rows[0]["GSM_dBm"], "-85.00");
+    assert_eq!(rows[0]["PCI"], "");
+    assert_eq!(rows[0]["SCHPower"], "-91.00");
+    assert_eq!(rows[1]["GSM_dBm"], "-174.00");
+    assert_eq!(stats(&s, 1).outside, 1);
+    c.column_mapping_names
+        .insert("rsrp".into(), "SCHPower".into());
+    assert_eq!(stats(&process(&c), 1).outside, 0);
+    c.file_path = put(
+        &dir,
+        "single.csv",
+        GSM.replace("TotalPower;", "")
+            .replace("-85;", "")
+            .replace("-112;", ""),
+    );
+    failure(&c, "TotalPower");
+    c.coverage.check_both_gsm_powers = false;
+    assert_eq!(process(&c).unique_zones, 2);
+    let mut c = area(&dir, FIVE);
+    c.coverage.technology = Technology::Sa;
+    let s = process(&c);
+    assert_eq!(stats(&s, 1).outside, 2);
+    let rows = read(&s.zones_file);
+    assert_eq!(rows[0]["RSRP"], "-92.00");
+    assert_eq!(rows[0]["SSS-RSRP"], "-118.00");
+    assert_eq!(rows[0]["Frequency"], "2120000000");
+    for name in ["SSS", "DM_RS", "PBCH", "PSS", "SSS_PBCH", "SS_PBCH"] {
+        c.file_path = put(
+            &dir,
+            "pair.csv",
+            FIVE.replace("SS_PBCH-", "Alternate-")
+                .replace("SSS-", &format!("{name}-")),
+        );
+        c.column_mapping_names = HashMap::from([
+            ("rsrp".into(), format!("{name}-RSRP")),
+            ("sinr".into(), format!("{name}-SINR")),
+        ]);
+        assert_eq!(stats(&process(&c), 1).outside, 0);
+    }
+    c.column_mapping_names
+        .insert("rsrp".into(), "Not available".into());
+    failure(&c, "Not available");
+}
+
+#[test]
+fn same_operator_means_three_different_things_for_area_station_and_route_nsa() {
+    let dir = tempdir().unwrap();
+    let mut c = area(&dir, FIVE);
+    c.coverage.technology = Technology::Nsa;
+    c.coverage.building_db = 10.;
+    c.coverage.lte.input_file_paths = vec![put(
+        &dir,
+        "anchor.csv",
+        format!(
+            "{HEAD}\n{}\n{}\n{SECOND}",
+            NEXT.replace("yes", "no").replace("-102", "-108"),
+            NEXT.replace("14:01", "14:00")
+        ),
+    )];
+    let s = process(&c);
+    assert_eq!(
+        (
+            stats(&s, 1).outside,
+            stats(&s, 1).inside,
+            stats(&s, 1).residents_outside
+        ),
+        (1, 0, 90)
+    );
+    let rows = read(&s.zones_file);
+    assert_eq!(
+        (
+            rows[0]["5G NR"].as_str(),
+            rows[0]["LTE_Outside"].as_str(),
+            rows[0]["LTE_Inside"].as_str()
+        ),
+        ("yes", "yes", "no")
+    );
+    assert_eq!(s.diagnostics.unwrap().missing_anchor, 1);
+    c.mode = Some(Mode::Points);
+    c.coverage.grid_file_path.clear();
+    c.coverage.radius_m = 15.;
+    let s = process(&c);
+    assert_eq!((stats(&s, 1).outside, stats(&s, 1).inside), (1, 1));
+    let rows = read(&s.zones_file);
+    assert_eq!(rows[0]["5G NR"], "yes");
+    assert_eq!(rows[0]["RSRP"], "-92.00");
+    c.mode = Some(Mode::Coverage);
+    let s = process(&c);
+    assert_eq!(stats(&s, 1).outside, 0);
+    let rows = read(&s.zones_file);
+    assert_eq!(rows[0]["Generated"], "no");
+    assert_eq!(rows[0]["5G NR"], "no");
+    c.coverage.lte.input_file_paths.clear();
+    let s = process(&c);
+    assert_eq!(stats(&s, 1).outside, 0);
+    c.coverage.technology = Technology::Sa;
+    let s = process(&c);
+    assert_eq!(stats(&s, 1).outside, 1);
+}
+
+#[test]
+fn sparse_lte_file_is_matched_inclusively_by_time_and_operator_with_any_yes() {
+    let dir = tempdir().unwrap();
+    let mut c = config(&dir, FIVE);
+    c.mode = Some(Mode::Coverage);
+    c.coverage.technology = Technology::Nsa;
+    c.coverage.lte.input_file_paths = vec![put(
+        &dir,
+        "sparse.csv",
+        "Date;Time;MCC;MNC;5G NR\n10.9.2026;14:03:00;231;1;no\n10.9.2026;14:03:00;231;2;yes\n10.9.2026;14:02:59;231;01;1",
+    )];
+    let s = process(&c);
+    assert_eq!(stats(&s, 1).outside, 1);
+    c.mobile_time_tolerance_ms = 999;
+    assert_eq!(stats(&process(&c), 1).outside, 0);
+    put(
+        &dir,
+        "sparse.csv",
+        "Date;Time;MCC;MNC;5G NR\n10.9.2026;14:03:00;231;1;no",
+    );
+    assert_eq!(stats(&process(&c), 1).outside, 0);
+}
+
+#[test]
+fn qgis_can_reconstruct_the_nr_indication_even_if_the_strongest_lte_cell_lacks_it() {
+    let dir = tempdir().unwrap();
+    let mut c = area(
+        &dir,
+        &format!("{HEAD}\n{}\n{NEXT}", FIRST.replace("-12", "8")),
+    );
+    c.coverage.building_db = 10.;
+    let s = process(&c);
+    let records = read(&s.zones_file);
+    let lte = row(&records, "41", "1");
+    assert_eq!(lte["PCI"], "11");
+    assert_eq!(lte["5G NR"], "no");
+    assert_eq!(lte["Inside"], "yes");
+    assert_eq!(lte["NR_from_LTE_Outside"], "yes");
+    assert_eq!(lte["NR_from_LTE_Inside"], "no");
+    assert_eq!(row(&records, "41", "3")["NR_from_LTE_Outside"], "no");
+}
+
+#[test]
+fn flags_do_not_move_from_an_unqualified_lte_cell_to_another_or_between_stations() {
+    let dir = tempdir().unwrap();
+    let mut c = area(&dir, FIVE);
+    c.coverage.technology = Technology::Nsa;
+    let anchor = format!(
+        "{HEAD}\n{}\n{}",
+        FIRST.replace("-12", "2"),
+        NEXT.replace("-102", "-130")
+    );
+    let file = put(&dir, "anchor.csv", &anchor);
+    c.coverage.lte.input_file_paths = vec![file.clone()];
+    let s = process(&c);
+    assert_eq!(stats(&s, 1).outside, 0);
+    assert_eq!(read(&s.zones_file)[0]["5G NR"], "yes");
+    c.mode = Some(Mode::Points);
+    c.coverage.grid_file_path.clear();
+    c.coverage.radius_m = 12.;
+    c.input_file_paths = vec![c.file_path.clone(), put(&dir, "visit2.csv", FIVE)];
+    failure(&c, "po jednom LTE");
+    c.coverage
+        .lte
+        .input_file_paths
+        .push(put(&dir, "anchor2.csv", anchor.replace("yes", "no")));
+    let s = process(&c);
+    assert_eq!(s.exported_rows, 8);
+    let rows = read(&s.zones_file);
+    assert_eq!(rows[0]["Latitude"], rows[4]["Latitude"]);
+    assert_eq!(rows[0]["Longitude"], rows[4]["Longitude"]);
+    assert_eq!(rows[0]["Outside"], "yes");
+    assert_eq!(rows[4]["Outside"], "no");
+    assert_eq!(rows[4]["Source"], "visit2.csv");
+    assert_eq!(stats(&s, 1).outside_percent, 50.);
+}
+
+#[test]
+fn stations_derive_their_centre_after_validation_and_check_the_geodesic_radius() {
+    let dir = tempdir().unwrap();
+    let data = format!(
+        "{HEAD}\n{FIRST}\n{NEXT}\n{}\n{}",
+        FIRST.replace("17.10075", "17.10081").replace("-85", "-40"),
+        NEXT.replace("17.10075", "17.2").replace(";3;yes", ";;yes")
+    );
+    let mut c = config(&dir, &data);
+    c.mode = Some(Mode::Points);
+    c.coverage.radius_m = 1.6;
+    let s = process(&c);
+    let d = s.diagnostics.unwrap();
+    assert_eq!((d.invalid, d.outside_radius), (1, 1));
+    let rows = read(&s.zones_file);
+    assert_eq!(rows[0]["Longitude"], "17.10077000");
+    assert_eq!(rows[0]["PCI"], "11");
+    assert_eq!(rows[0]["Outside"], "no");
+    c.coverage.point_prefer_passing = true;
+    assert_eq!(read(&process(&c).zones_file)[0]["PCI"], "22");
+    c.coverage.radius_m = 0.1;
+    failure(&c, "mimo polomeru");
+}
+#[test]
+fn sharing_does_not_duplicate_a_measurement_and_filter_assignments_use_hz_even_when_grouping_by_channel()
+ {
+    let dir = tempdir().unwrap();
+    let mut c = area(
+        &dir,
+        &format!(
+            "{HEAD};EARFCN\n{};6300\n{FIRST};6300",
+            NEXT.replace("231;01", "231;3")
+        ),
+    );
+    c.column_mapping_names
+        .insert("frequency".into(), "EARFCN".into());
+    c.filter_paths = Some(vec![
+        put(
+            &dir,
+            "a.txt",
+            r#"("MCC" = 231 AND "MNC" = 1);("Frequency" = 806000000 AND "MCC" = 231 AND "MNC" = 3)"#,
+        ),
+        put(
+            &dir,
+            "b.txt",
+            r#"("MCC" = 231 AND "MNC" = 1);("Frequency" = 801000000-811000000)"#,
+        ),
+    ]);
+    let s = process(&c);
+    assert_eq!((stats(&s, 3).missing, stats(&s, 1).outside), (1, 1));
+    let rows = read(&s.zones_file);
+    assert_eq!(rows[0]["PCI"], "22");
+    assert_eq!(rows[0]["Frequency"], "806000000");
+    assert_eq!(rows[0]["Channel"], "6300");
+    c.keep_original_rows = true;
+    let s = process(&c);
+    assert_eq!(stats(&s, 3).outside, 1);
+    c.coverage.use_sinr = false;
+    let rows = read(&process(&c).zones_file);
+    assert_eq!(rows[0]["PCI"], "11");
+    assert_eq!(rows[0]["Samples"], "1");
+    assert_eq!(rows[2]["Samples"], "1");
+}
+
+#[test]
+fn shared_endpoint_belongs_to_one_band_and_different_separators_can_coexist() {
+    let dir = tempdir().unwrap();
+    let mut c = area(
+        &dir,
+        &FIVE.replace("2120000000", "2130000000").replace(';', ","),
+    );
+    c.coverage.technology = Technology::Sa;
+    c.input_file_paths = vec![
+        c.file_path.clone(),
+        put(
+            &dir,
+            "tab.csv",
+            FIVE.replace("2120000000", "2130000000").replace(';', "\t"),
+        ),
+    ];
+    c.filter_paths = Some(vec![
+        put(
+            &dir,
+            "a.txt",
+            r#"("MCC" = 231 AND "MNC" = 1);("Frequency" = 2110000000-2130000000)"#,
+        ),
+        put(
+            &dir,
+            "b.txt",
+            r#"("MCC" = 231 AND "MNC" = 2);("Frequency" = 2130000000-2150000000)"#,
+        ),
+    ]);
+    let s = process(&c);
+    assert_eq!(stats(&s, 1).missing, 2);
+    assert_eq!(stats(&s, 2).outside, 2);
+    let rows = read(&s.zones_file);
+    assert_eq!(rows[1]["Samples"], "2");
+    assert_eq!(rows[1]["Frequency"], "2130000000");
+}
+
+#[test]
+fn segments_include_completely_empty_gaps_without_reintroducing_exclusions() {
+    let dir = tempdir().unwrap();
+    let mut c = config(&dir, include_str!("../../examples/meranie_5g.csv"));
+    c.mode = Some(Mode::Coverage);
+    c.coverage.technology = Technology::Sa;
+    let s = process(&c);
+    assert_eq!(
+        (s.unique_zones, s.exported_rows, s.generated_rows),
+        (5, 20, 17)
+    );
+    let rows = read(&s.zones_file);
+    let d = s.diagnostics.as_ref().unwrap();
+    assert_eq!(d.empty_segments, 2);
+    assert_eq!(d.longest_empty_range, Some([2, 3]));
+    for mnc in ["1", "2", "3", "6"] {
+        let r = row(&rows, "segment_2", mnc);
+        assert_eq!(r["Generated"], "yes");
+        assert_eq!(r["Outside"], "no");
+    }
+    assert_eq!(stats(&s, 1).outside_percent, 40.);
+    c.time_windows = vec![TimeWindow {
+        start: "10.9.2026 14:00:12".into(),
+        end: "10.9.2026 14:00:12".into(),
+    }];
+    let s = process(&c);
+    assert_eq!((s.exported_zones, s.excluded_zones), (4, 1));
+    assert!(!read(&s.zones_file).iter().any(|r| r["ID"] == "segment_1"));
+    c.coverage.start_segment = Some(2);
+    c.coverage.end_segment = Some(3);
+    let s = process(&c);
+    assert_eq!((s.exported_zones, s.generated_rows), (2, 8));
+    let rows = read(&s.zones_file);
+    assert_eq!(rows[0]["ID"], "segment_2");
+    assert_eq!(rows[7]["ID"], "segment_3");
+    c.coverage.end_segment = Some(1);
+    failure(&c, "rozsah úsekov");
+}
+
+#[test]
+fn distant_drives_never_add_a_fictitious_uncovered_route_between_them() {
+    let dir = tempdir().unwrap();
+    let drive = |hour, lon: f64, reverse| {
+        let mut lines = vec![HEAD.to_owned()];
+        for i in 0..15 {
+            let at = if reverse { 14 - i } else { i };
+            lines.push(format!(
+                "10.9.2026;{hour}:00:{i:02};48.14;{};231;1;11;800000000;-99;2;no;60",
+                lon + at as f64 * 0.00027
+            ));
+        }
+        lines.join("\n")
+    };
+    let mut c = config(&dir, &drive(13, 17.1, false));
+    c.mode = Some(Mode::Coverage);
+    let second = put(&dir, "east.csv", drive(16, 20.4, false));
+    c.input_file_paths = vec![
+        second.clone(),
+        put(&dir, "return-west.csv", drive(14, 17.1, true)),
+        c.file_path.clone(),
+        put(&dir, "return-east.csv", drive(17, 20.4, true)),
+    ];
+    let s = process(&c);
+    assert_eq!(s.unique_zones, 6);
+    assert_eq!(stats(&s, 1).outside_percent, 100.);
+    let d = s.diagnostics.unwrap();
+    assert_eq!(d.route_starts, [0, 3]);
+    assert_eq!(d.empty_segments, 0);
+    assert_eq!(d.longest_empty_range, None);
+    assert!(d.warnings.iter().any(|w| w.contains("samostatné trasy")));
+    let rows = read(&s.zones_file);
+    for i in 0..6 {
+        let r = row(&rows, &format!("segment_{i}"), "1");
+        assert_eq!(r["Route"], (1 + i / 3).to_string());
+        assert_eq!(r["Route_segment"], (i % 3).to_string());
+        let lon = r["Longitude"].parse::<f64>().unwrap();
+        let origin = if i < 3 { 17.1 } else { 20.4 };
+        assert!((lon - origin).abs() < 0.004);
+    }
+    c.coverage.start_segment = Some(3);
+    let s = process(&c);
+    assert_eq!(s.unique_zones, 3);
+    let rows = read(&s.zones_file);
+    assert_eq!(rows[0]["ID"], "segment_3");
+    assert_eq!(rows[0]["Route_segment"], "0");
+    c.coverage.start_segment = None;
+    c.coverage.contiguous_files = true;
+    c.input_file_paths = vec![c.file_path.clone(), second];
+    let s = process(&c);
+    let d = s.diagnostics.unwrap();
+    assert_eq!(d.route_starts, [0]);
+    assert!(d.empty_segments > 2_000);
+}
+
+#[test]
+fn opposite_directions_with_twenty_metre_separation_use_the_same_route() {
+    let dir = tempdir().unwrap();
+    let track = |reverse: bool| {
+        let mut lines = vec![HEAD.to_owned()];
+        for i in 0..50 {
+            let at = if reverse { 49 - i } else { i };
+            let lat = if reverse { 48.14018 } else { 48.14 };
+            let mnc = if reverse { 2 } else { 1 };
+            lines.push(format!(
+                "10.9.2026;14:00:{i:02};{lat};{};231;{mnc};11;806000000;-99;2;no;180",
+                17.1 + at as f64 * 0.00027
+            ));
+        }
+        lines.join("\n")
+    };
+    let mut c = config(&dir, &track(false));
+    c.input_file_paths = vec![c.file_path.clone(), put(&dir, "reverse.csv", track(true))];
+    c.mode = Some(Mode::Coverage);
+    let s = process(&c);
+    assert_eq!(s.exported_zones, 10);
+    assert_eq!((stats(&s, 1).outside, stats(&s, 2).outside), (10, 10));
+}
+
+fn template(dir: &TempDir, points: bool) -> String {
+    let path = dir
+        .path()
+        .join(if points { "point.xlsx" } else { "obec.xlsx" });
+    let mut book = umya_spreadsheet::new_file();
+    let w = book.sheet_mut(0).unwrap();
+    // Offset from A1, merged field labels, extra sheet and formula unrelated to the report.
+    w.cell_mut("N40").set_formula("1+1");
+    if points {
+        w.cell_mut("C4").set_value("Dátum");
+        for (i, n) in [3, 1, 2, 6].into_iter().enumerate() {
+            w.cell_mut((7 + 4 * i as u32, 3u32)).set_value_number(231);
+            w.cell_mut((8 + 4 * i as u32, 3u32)).set_value_number(n);
+        }
+    } else {
+        w.cell_mut("C3").set_value("Meraná obec:");
+        w.add_merge_cells("C3:E3");
+        w.cell_mut("C4").set_value("Dátum merania:");
+        w.cell_mut("C5").set_value("Korekcia výšky antény (dB):");
+        w.cell_mut("C6")
+            .set_value("Korekcia vnútorného prostredia (dB):");
+        for (start, name) in [(8u32, "GSM"), (16, "LTE"), (24, "5G NR")] {
+            w.cell_mut((3u32, start)).set_value(name);
+            for (i, n) in [1, 2, 3, 6].iter().enumerate() {
+                w.cell_mut((3u32, start + i as u32 + 1))
+                    .set_value(format!("231 0{n}"));
+            }
+            w.cell_mut((3u32, start + 5))
+                .set_value("Celkový počet zón 100 × 100 m/obyvateľov:");
+        }
+    }
+    book.new_sheet("Ďalší hárok")
+        .unwrap()
+        .cell_mut("A1")
+        .set_value("Ponechať");
+    umya_spreadsheet::writer::xlsx::write(&book, &path).unwrap();
+    path.to_str().unwrap().into()
+}
+fn workbook(c: &Config) -> calamine::Range<calamine::Data> {
+    use calamine::{Reader, Xlsx, open_workbook};
+    let mut book: Xlsx<_> = open_workbook(&destinations(c)[2]).unwrap();
+    assert_eq!(
+        book.worksheet_range_at(1)
+            .unwrap()
+            .unwrap()
+            .get_value((0, 0))
+            .unwrap()
+            .to_string(),
+        "Ponechať"
+    );
+    let formula = book.worksheet_formula(&book.sheet_names()[0]).unwrap();
+    assert_eq!(formula.get_value((39, 13)).unwrap(), "1+1");
+    book.worksheet_range_at(0).unwrap().unwrap()
+}
+fn protocol(dir: &TempDir) -> Config {
+    let mut c = area(dir, FIVE);
+    c.coverage.technology = Technology::Nsa;
+    c.coverage.municipality = "Skúšobná obec".into();
+    c.coverage.building_db = 10.;
+    c.coverage.template_path = template(dir, false);
+    c.coverage
+        .gsm
+        .input_file_paths
+        .push(put(dir, "gsm.csv", GSM));
+    c.coverage.gsm.power_threshold = Some(-98.);
+    let lte = format!(
+        "{HEAD}\n{}\n{}",
+        NEXT.replace("-102", "-105"),
+        SECOND
+            .replace("231;2", "231;1")
+            .replace("-107", "-90")
+            .replace("yes", "no")
+    );
+    c.coverage
+        .lte
+        .input_file_paths
+        .push(put(dir, "lte.csv", lte));
+    c
+}
+#[test]
+fn standard_and_db_workbooks_preserve_template_and_use_the_correct_denominators() {
+    use calamine::DataType;
+    let dir = tempdir().unwrap();
+    let mut c = protocol(&dir);
+    let original = fs::read(&c.coverage.template_path).unwrap();
+    for (tech, db, expected) in [
+        (
+            Technology::Nsa,
+            false,
+            vec![0.5, 1., 0., 0., 0.9, 90., 0., 0.],
+        ),
+        (
+            Technology::Sa,
+            false,
+            vec![1., 2., 1., 2., 1., 100., 1., 100.],
+        ),
+        (Technology::Nsa, true, vec![1., 0., 2., 1., 0., 100.]),
+        (Technology::Sa, true, vec![0., 2., 0., 0., 100., 0.]),
+        (
+            Technology::Lte,
+            false,
+            vec![0.5, 1., 0., 0., 0.9, 90., 0., 0.],
+        ),
+    ] {
+        c.coverage.technology = tech;
+        c.coverage.db = db;
+        if tech == Technology::Lte {
+            c.file_path = c.coverage.lte.input_file_paths.remove(0);
+        }
+        let result = process(&c);
+        assert!(Path::new(&result.workbook_file).is_file());
+        assert_eq!(result.coverage_stats.len(), 12);
+        assert_eq!(
+            result.exported_rows,
+            if tech == Technology::Lte { 16 } else { 24 }
+        );
+        let sheet = workbook(&c);
+        let cell = |x, y| sheet.get_value((y - 1u32, x - 1u32)).unwrap();
+        assert_eq!(cell(6, 3).to_string(), "Skúšobná obec");
+        assert_eq!(cell(4, 4).to_string(), "10.9.2026");
+        for y in [13, 21, 29] {
+            assert_eq!(cell(4, y).to_string(), "2/100");
+        }
+        for (i, n) in expected.into_iter().enumerate() {
+            assert_eq!(
+                cell(4 + i as u32, 25).as_f64(),
+                Some(n),
+                "{tech:?} DB={db}, position {i}"
+            );
+        }
+        assert_eq!(cell(4, 28).as_f64(), Some(if db { 1. } else { 0. }));
+        if tech == Technology::Lte {
+            assert_eq!(result.coverage_stats[8].technology, "NR z LTE");
+            assert!(
+                result
+                    .diagnostics
+                    .unwrap()
+                    .warnings
+                    .iter()
+                    .any(|m| m.contains("Priame 5G"))
+            );
+        }
+        assert_eq!(fs::read(&c.coverage.template_path).unwrap(), original);
+    }
+}
+#[test]
+fn point_template_follows_network_columns_and_has_one_row_per_visit() {
+    use calamine::DataType;
+    let dir = tempdir().unwrap();
+    let mut c = config(&dir, FIVE);
+    c.mode = Some(Mode::Points);
+    c.coverage.technology = Technology::Nsa;
+    c.coverage.radius_m = 15.;
+    c.coverage.template_path = template(&dir, true);
+    c.input_file_paths = vec![c.file_path.clone(), put(&dir, "visit2.csv", FIVE)];
+    c.coverage.lte.input_file_paths = vec![
+        put(&dir, "lte.csv", format!("{HEAD}\n{NEXT}")),
+        put(&dir, "lte2.csv", format!("{HEAD}\n{FIRST}")),
+    ];
+    process(&c);
+    let sheet = workbook(&c);
+    let at = |x, y| sheet.get_value((y - 1u32, x - 1u32)).unwrap();
+    assert_eq!(at(3, 5).to_string(), "10.9.2026");
+    assert_eq!(at(7, 5).as_f64(), Some(-175.));
+    assert_eq!(at(8, 5).as_f64(), Some(-20.));
+    assert_eq!(at(11, 5).as_f64(), Some(-92.));
+    assert_eq!(at(13, 5).as_f64(), Some(2120.));
+    assert_eq!(at(14, 5).to_string(), "yes");
+    assert_eq!(at(14, 6).to_string(), "no");
+}
+#[test]
+fn recognizable_template_layouts_cannot_silently_change_the_meaning_of_columns() {
+    let dir = tempdir().unwrap();
+    let mut c = protocol(&dir);
+    let fields = |path: &str, cell: &str, label: &str| {
+        let mut book = umya_spreadsheet::reader::xlsx::read(path).unwrap();
+        book.sheet_mut(0).unwrap().cell_mut(cell).set_value(label);
+        umya_spreadsheet::writer::xlsx::write(&book, path).unwrap();
+    };
+    let files = destinations(&c);
+    for path in &files {
+        fs::write(path, "original").unwrap();
+    }
+    fields(&c.coverage.template_path, "D8", "Nepokryté zóny (%)");
+    failure(&c, "Zapni Protokol DB");
+    fields(&c.coverage.template_path, "D8", "Zóny vonku (%)");
+    c.coverage.db = true;
+    failure(&c, "Vypni Protokol DB");
+    for path in &files {
+        assert_eq!(contents(path), "original");
+    }
+    let mut c = config(&dir, FIVE);
+    c.mode = Some(Mode::Points);
+    c.coverage.technology = Technology::Sa;
+    c.coverage.radius_m = 15.;
+    c.coverage.template_path = template(&dir, true);
+    fields(&c.coverage.template_path, "J4", "NR v LTE");
+    failure(&c, "stĺpec NR pre NSA");
+}
+
+#[test]
+fn invalid_template_or_cancel_before_commit_preserves_all_existing_files() {
+    let dir = tempdir().unwrap();
+    let mut c = protocol(&dir);
+    let files = destinations(&c);
+    for f in &files {
+        fs::write(f, "original").unwrap();
+    }
+    let stop = Cancellation::default();
+    let r = measurements::run_cancellable(
+        &c,
+        &|_, percent| {
+            if percent == 99 {
+                stop.cancel();
+            }
+        },
+        &stop,
+    );
+    assert!(r.is_err() && stop.is_cancelled());
+    for f in &files {
+        assert_eq!(contents(f), "original");
+    }
+    let mut book = umya_spreadsheet::reader::xlsx::read(&c.coverage.template_path).unwrap();
+    book.sheet_mut(0)
+        .unwrap()
+        .cell_mut("D25")
+        .set_formula("1+1");
+    umya_spreadsheet::writer::xlsx::write(&book, &c.coverage.template_path).unwrap();
+    failure(&c, "vzorec");
+    c.coverage.template_path = template(&dir, true);
+    failure(&c, "Meraná obec");
+    for f in &files {
+        assert_eq!(contents(f), "original");
+    }
+    c.coverage.workbook_path = c.coverage.template_path.clone();
+    failure(&c, "prepísať vstupný súbor");
+    c.coverage.workbook_path.clear();
+    c.output_zones_file_path = c.coverage.grid_file_path.clone();
+    failure(&c, "prepísať vstupný súbor");
+    c.output_zones_file_path = c.coverage.lte.input_file_paths[0].clone();
+    failure(&c, "prepísať vstupný súbor");
+}
+#[test]
+fn actual_cli_rejects_bad_modes_and_does_not_replace_its_own_config_with_xlsx() {
+    let dir = tempdir().unwrap();
+    let mut c = protocol(&dir);
+    let exe = env!("CARGO_BIN_EXE_measure");
+    let config_file = dir.path().join("config.json");
+    let cli = |c: &Config| {
+        fs::write(&config_file, serde_json::to_string(c).unwrap()).unwrap();
+        Command::new(exe).arg(&config_file).output().unwrap()
+    };
+    let output = cli(&c);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let s: Summary = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(s.coverage_stats[0].residents_outside_percent, Some(90.));
+    assert_eq!(existing_outputs(&c).unwrap().len(), 3);
+    let alias = dir.path().join("alias.xlsx");
+    fs::hard_link(&config_file, &alias).unwrap();
+    c.coverage.workbook_path = alias.to_str().unwrap().into();
+    let output = cli(&c);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("konfiguráciu"));
+    let _: Config = serde_json::from_str(&fs::read_to_string(&config_file).unwrap()).unwrap();
+    let bad = put(&dir, "mode.json", r#"{"mode":"abc"}"#);
+    let output = Command::new(exe).arg(bad).output().unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unknown variant"));
+}
+
+#[test]
+fn continuous_files_match_single_drive_even_when_cut_falls_between_recordings() {
+    let dir = tempdir().unwrap();
+    let data = include_str!("../../examples/meranie_5g.csv");
+    let lines: Vec<_> = data.lines().collect();
+    let mut c = config(&dir, data);
+    c.mode = Some(Mode::Coverage);
+    c.coverage.technology = Technology::Sa;
+    let mut split = c.clone();
+    split.input_file_paths = vec![
+        put(&dir, "z-start.csv", lines[..4].join("\n")),
+        put(&dir, "a-end.csv", format!("{}\n{}", lines[0], lines[4])),
+    ];
+    split.coverage.contiguous_files = true;
+    let comparable = |s: &Summary| {
+        let mut rows = read(&s.zones_file);
+        for r in &mut rows {
+            r.remove("Source");
+            r.remove("Row");
+        }
+        rows
+    };
+    for cut in [false, true] {
+        if cut {
+            c.time_windows = vec![TimeWindow {
+                start: "10.9.2026 14:00:20".into(),
+                end: "10.9.2026 14:00:20".into(),
+            }];
+            split.time_windows = c.time_windows.clone();
+        }
+        let whole = process(&c);
+        let parts = process(&split);
+        assert_eq!(whole.excluded_zones, usize::from(cut));
+        assert_eq!(parts.excluded_zones, whole.excluded_zones);
+        assert_eq!(whole.coverage_stats, parts.coverage_stats);
+        assert_eq!(comparable(&whole), comparable(&parts));
+        let out = read(&parts.zones_file);
+        let last = row(&out, "segment_4", "1");
+        assert_eq!(last["Source"], "a-end.csv");
+        assert_eq!(last["Row"], "2");
+    }
+    split.zone_mode = "center".into();
+    failure(&split, "časti jednej jazdy");
+}
+
+#[test]
+fn longer_return_trip_does_not_reverse_the_start_of_the_first_recording() {
+    let dir = tempdir().unwrap();
+    let drive = |return_trip: bool| {
+        let hour = if return_trip { 15 } else { 14 };
+        let mut text = vec![HEAD.to_string()];
+        for i in 0..if return_trip { 58 } else { 50 } {
+            let at = if return_trip { 57 - i } else { i };
+            text.push(format!(
+                "10.9.2026;{hour}:00:{i:02};48.14;{};231;1;11;800000000;-99;2;no;60",
+                17.1 + at as f64 * 0.00027
+            ));
+        }
+        text.join("\n")
+    };
+    let mut c = config(&dir, &drive(false));
+    c.input_file_paths = vec![c.file_path.clone(), put(&dir, "return.csv", drive(true))];
+    c.mode = Some(Mode::Coverage);
+    let s = process(&c);
+    assert_eq!(s.unique_zones, 12);
+    let rows = read(&s.zones_file);
+    let first = row(&rows, "segment_0", "1");
+    assert!((first["Longitude"].parse::<f64>().unwrap() - 17.1).abs() < 0.0001);
+    assert_eq!(first["Source"], "merania.csv");
+}
+
+#[test]
+fn coverage_recognizes_reference_signals_without_channel_or_ssref() {
+    let dir = tempdir().unwrap();
+    for signal in [
+        "SS_PBCH", "SSS", "SSS_PBCH", "DM_RS", "PBCH", "PSS", "SS", "NRSS",
+    ] {
+        let header = HEAD.replace("RSRP;SINR", &format!("{signal}-RSRP;{signal}-SINR"));
+        let mut c = config(&dir, &format!("{header}\n{NEXT}"));
+        let schema = measurements::preview(&c.file_path).unwrap();
+        assert_eq!(schema.technology, "5g");
+        c.mode = Some(Mode::Coverage);
+        c.coverage.technology = Technology::Sa;
+        let s = process(&c);
+        let rows = read(&s.zones_file);
+        assert_eq!(rows[0]["Power_column"], format!("{signal}-RSRP"));
+        assert_eq!(rows[0]["SINR_column"], format!("{signal}-SINR"));
+        assert_eq!(rows[0]["Outside"], "yes");
+    }
+}
+
+#[test]
+fn a_single_5g_mapping_override_selects_its_partner_or_reports_it_missing() {
+    let dir = tempdir().unwrap();
+    let mut c = area(&dir, FIVE);
+    c.coverage.technology = Technology::Sa;
+    for (field, col) in [("rsrp", "SSS-RSRP"), ("sinr", "SSS-SINR")] {
+        c.column_mapping_names = HashMap::from([(field.into(), col.into())]);
+        let rows = read(&process(&c).zones_file);
+        assert_eq!(rows[0]["Power_column"], "SSS-RSRP");
+        assert_eq!(rows[0]["SINR_column"], "SSS-SINR");
+        assert_eq!(rows[0]["SINR"], "-1.00");
+    }
+    c.column_mapping_names
+        .insert("rsrp".into(), "SS_PBCH-RSRP".into());
+    failure(&c, "rozdielnym signálom");
+    c.coverage.use_sinr = false;
+    assert_eq!(read(&process(&c).zones_file)[0]["SINR"], "");
+    c.coverage.use_sinr = true;
+    c.file_path = put(&dir, "partial.csv", FIVE.replace("SS_PBCH-SINR", "OTHER"));
+    c.column_mapping_names.remove("sinr");
+    failure(&c, "sinr");
+}
+
+#[test]
+fn incomplete_optional_headers_are_visible_in_diagnostics() {
+    let dir = tempdir().unwrap();
+    let mut c = config(&dir, FIVE);
+    c.mode = Some(Mode::Coverage);
+    c.coverage.technology = Technology::Nsa;
+    c.coverage.max_speed_kmh = Some(70.);
+    c.coverage.lte.input_file_paths = vec![put(
+        &dir,
+        "radio.csv",
+        "UTC;MCC;MNC;Flag\n1789041780;231;1;yes",
+    )];
+    let s = process(&c);
+    let d = s.diagnostics.unwrap();
+    assert!(d.warnings.iter().any(|w| w.contains("Speed")));
+    assert!(d.warnings.iter().any(|w| w.contains("príznak NR")));
+    assert_eq!(s.coverage_stats[0].outside, 0);
+    c.coverage
+        .lte
+        .column_mapping_names
+        .insert("nr".into(), "missing".into());
+    failure(&c, "stĺpec príznaku NR");
+    c.coverage
+        .lte
+        .column_mapping_names
+        .insert("nr".into(), "Flag".into());
+    assert_eq!(process(&c).diagnostics.unwrap().invalid, 0);
+}
+
+#[test]
+fn prefixed_workbooks_accept_section_titles_and_keep_unrelated_content() {
+    use std::io::{Read, Write};
+    use zip::{ZipArchive, ZipWriter};
+    let dir = tempdir().unwrap();
+    let mut c = protocol(&dir);
+    let mut book = umya_spreadsheet::reader::xlsx::read(&c.coverage.template_path).unwrap();
+    let s = book.sheet_mut(0).unwrap();
+    s.cell_mut("C16").set_value("2. LTE (meranie)");
+    s.cell_mut("C24").set_value("3. Pokrytie 5G NR");
+    s.cell_mut("B10").set_value("Filter");
+    s.cell_mut("N41").set_value("x: Popis & príklad");
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut bytes).unwrap();
+    let mut plain = ZipArchive::new(bytes).unwrap();
+    let path = dir.path().join("namespaced.xlsx");
+    let mut prefixed = ZipWriter::new(fs::File::create(&path).unwrap());
+    // Simulate other producers that use a namespace prefix throughout.
+    let tag = regex::Regex::new(r"<(/?)([a-zA-Z0-9]+)([ />])").unwrap();
+    for i in 0..plain.len() {
+        let mut part = plain.by_index(i).unwrap();
+        if matches!(
+            part.name(),
+            "xl/workbook.xml" | "xl/sharedStrings.xml" | "xl/styles.xml"
+        ) || part.name().starts_with("xl/worksheets/sheet")
+        {
+            prefixed.start_file(part.name(), part.options()).unwrap();
+            let mut xml = String::new();
+            part.read_to_string(&mut xml).unwrap();
+            let xml = xml.replace(
+                "xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"",
+                "xmlns:x=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"",
+            );
+            prefixed
+                .write_all(tag.replace_all(&xml, "<${1}x:$2$3").as_bytes())
+                .unwrap();
+        } else {
+            prefixed.raw_copy_file(part).unwrap();
+        }
+    }
+    drop(prefixed.finish().unwrap());
+    c.coverage.template_path = path.to_str().unwrap().into();
+    let original = fs::read(&path).unwrap();
+    process(&c);
+    assert_eq!(fs::read(path).unwrap(), original);
+    let sheet = workbook(&c);
+    assert_eq!(
+        sheet.get_value((40, 13)).unwrap().to_string(),
+        "x: Popis & príklad"
+    );
+    assert_eq!(sheet.get_value((24, 3)).unwrap().to_string(), "0.5");
+}
+
+#[test]
+fn utc_only_station_writes_the_same_local_timestamp_to_csv_and_excel() {
+    let dir = tempdir().unwrap();
+    let mut c = config(
+        &dir,
+        "UTC;Latitude;Longitude;MCC;MNC;PCI;Frequency;RSRP;SINR\n2026-09-10T12:05:06.123Z;48.14;17.10075;231;1;10;806000000;-99;6",
+    );
+    c.mode = Some(Mode::Points);
+    c.coverage.template_path = template(&dir, true);
+    let rows = read(&process(&c).zones_file);
+    let sheet = workbook(&c);
+    assert_eq!(rows[0]["Date"], "10.09.2026");
+    assert_eq!(rows[0]["Time"], "14:05:06.123");
+    assert_eq!(
+        sheet.get_value((4, 2)).unwrap().to_string(),
+        rows[0]["Date"]
+    );
+    assert_eq!(
+        sheet.get_value((4, 3)).unwrap().to_string(),
+        rows[0]["Time"]
+    );
+}

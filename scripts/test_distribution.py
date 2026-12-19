@@ -19,11 +19,13 @@ class SourcePackage(unittest.TestCase):
                 "src/main.rs", "src/lib.rs", "src/cli.rs", "tests/regression.rs",
                 "assets/icon.icns", "assets/icon.ico", "assets/terrain.svg",
                 "examples/meranie_lte.csv", "examples/meranie_5g.csv",
-                "examples/zony.json", "examples/frekvencie.json", "examples/AKO_ZACAT.txt",
+                "examples/pokrytie.json", "examples/zony.json", "examples/frekvencie.json",
+                "examples/AKO_ZACAT.txt",
             }
             private = {
                 "data/measurements.csv", "data/results/audit.json", "data/notes.txt",
                 "examples/meranie_lte_zones.csv", "examples/own.csv", "examples/custom.json",
+                "examples/meranie_lte_zones.xlsx", "docs/private.docx",
                 "measurements.csv", "my-config.json", "scripts/__pycache__/test.pyc",
             }
             for name in required | private:

@@ -9,6 +9,14 @@ pub enum Reading {
         sinr: Option<f64>,
         good: bool,
     },
+    Coverage {
+        power: f64,
+        sinr: Option<f64>,
+        outside: bool,
+        inside: bool,
+        /// Qualifying LTE anchor outside and inside. Only present for NSA.
+        lte: Option<(bool, bool)>,
+    },
     Generated,
     Frequencies {
         strongest: f64,

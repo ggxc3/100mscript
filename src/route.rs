@@ -188,34 +188,42 @@ impl Fit {
             .is_none_or(|b| self.count > b.count || self.count == b.count && self.mad < b.mad)
     }
 }
-fn positions(tracks: &[Track], size: f64, stop: &Cancellation) -> Result<Vec<Placement>> {
+fn fits(tracks: &[Track], t: &Track, p: Placement, known: &[Option<Placement>]) -> bool {
+    tracks
+        .iter()
+        .zip(known)
+        .all(|(k, q)| q.is_none_or(|q| k.overlaps(q, t, p)))
+}
+
+/// Fit one group of mutually consistent recordings, leaving other drives
+/// unplaced. The longest drive in the group provides the reference axis.
+fn align(
+    tracks: &[Track],
+    candidates: &[usize],
+    stop: &Cancellation,
+) -> Result<Vec<Option<Placement>>> {
     let mut placed = vec![None; tracks.len()];
-    let mut seed = 0;
-    for (i, t) in tracks.iter().enumerate() {
-        if t.length > tracks[seed].length {
+    let mut seed = candidates[0];
+    for &i in candidates {
+        if tracks[i].length > tracks[seed].length {
             seed = i
         }
     }
     placed[seed] = Some(Placement::default());
-    let fits = |t: &Track, p, known: &[Option<Placement>]| {
-        tracks
-            .iter()
-            .zip(known)
-            .all(|(k, q)| q.is_none_or(|q| k.overlaps(q, t, p)))
-    };
     loop {
         let mut changed = false;
-        for (i, t) in tracks.iter().enumerate() {
+        for &i in candidates {
             if placed[i].is_some() {
                 continue;
             }
+            let t = &tracks[i];
             let mut best = None;
-            for (k, q) in tracks.iter().zip(&placed) {
+            for &j in candidates {
                 stop.check()?;
-                if let Some(q) = q
-                    && let Some(f) = k.align(*q, t)
+                if let Some(q) = placed[j]
+                    && let Some(f) = tracks[j].align(q, t)
                     && f.better(&best)
-                    && fits(t, f.place, &placed)
+                    && fits(tracks, t, f.place, &placed)
                 {
                     best = Some(f)
                 }
@@ -229,6 +237,67 @@ fn positions(tracks: &[Track], size: f64, stop: &Cancellation) -> Result<Vec<Pla
             break;
         }
     }
+    Ok(placed)
+}
+
+/// For coverage, do not manufacture a drive from the end of one recording
+/// to the start of another. Each unconnected group starts a fresh segment,
+/// while global IDs stay unique for map selection and time exclusions.
+fn coverage_positions(
+    tracks: &[Track],
+    size: f64,
+    stop: &Cancellation,
+) -> Result<(Vec<Placement>, Vec<u64>)> {
+    let mut remaining = (0..tracks.len()).collect::<Vec<_>>();
+    let mut groups = Vec::new();
+    while !remaining.is_empty() {
+        stop.check()?;
+        let placed = align(tracks, &remaining, stop)?;
+        remaining.retain(|&i| placed[i].is_none());
+        let group = placed
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, p)| Some((i, p?)))
+            .collect::<Vec<_>>();
+        groups.push(group);
+    }
+    groups.sort_by_key(|group| group[0].0);
+    let mut starts = Vec::with_capacity(groups.len());
+    let mut places = vec![Placement::default(); tracks.len()];
+    let mut first = 0;
+    for group in groups {
+        // Orient the axis in the direction of the first recording even if
+        // a longer reference drive travelled in the opposite direction.
+        let flip = group
+            .iter()
+            .find(|(i, _)| tracks[*i].length > EPS)
+            .is_some_and(|(_, p)| p.reverse);
+        let left = group.iter().map(|(_, p)| p.offset).fold(0., f64::min);
+        let right = group
+            .iter()
+            .map(|(i, p)| p.offset + tracks[*i].length)
+            .fold(0., f64::max);
+        let origin = first as f64 * size;
+        starts.push(first);
+        for (i, mut p) in group {
+            let local = if flip {
+                p.reverse = !p.reverse;
+                right - (p.offset + tracks[i].length)
+            } else {
+                p.offset - left
+            };
+            p.offset = origin + local;
+            places[i] = p;
+        }
+        let last = id(origin + (right - left), size).0;
+        ensure!(last < i64::MAX, "Neplatná dĺžka trasy.");
+        first = last as u64 + 1;
+    }
+    Ok((places, starts))
+}
+
+fn positions(tracks: &[Track], size: f64, stop: &Cancellation) -> Result<Vec<Placement>> {
+    let mut placed = align(tracks, &(0..tracks.len()).collect::<Vec<_>>(), stop)?;
     // No continuous overlap. Try both orientations at every free endpoint.
     for (i, t) in tracks.iter().enumerate() {
         stop.check()?;
@@ -257,7 +326,7 @@ fn positions(tracks: &[Track], size: f64, stop: &Cancellation) -> Result<Vec<Pla
                             reverse,
                             offset: k.global(q, a.d) - d + if after { dist } else { -dist },
                         };
-                        if fits(t, candidate, &placed) {
+                        if fits(tracks, t, candidate, &placed) {
                             min = dist;
                             best = Some(candidate)
                         }
@@ -313,15 +382,15 @@ fn boundaries(
     }
     Ok(())
 }
-pub(super) fn assign(ds: &mut Dataset, c: &Config, stop: &Cancellation) -> Result<()> {
+pub(super) fn assign(ds: &mut Dataset, c: &Config, stop: &Cancellation) -> Result<Vec<u64>> {
     if ds.samples.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let mut tracks: Vec<Track> = vec![];
     let mut seen = HashMap::new();
     for (i, s) in ds.samples.iter().enumerate() {
         let index = *seen
-            .entry(ds.table.rows[s.index].source)
+            .entry(c.track_index(ds.table.rows[s.index].source))
             .or_insert_with(|| {
                 tracks.push(Track::default());
                 tracks.len() - 1
@@ -331,6 +400,10 @@ pub(super) fn assign(ds: &mut Dataset, c: &Config, stop: &Cancellation) -> Resul
     // Rows retain their original ordering for provenance and signal ties.
     // Only the order used to fit the separate paths is affected here.
     let start = |t: &Track| ds.table.rows[ds.samples[t.v[0].row].index].time;
+    let coverage = c.task() == Mode::Coverage;
+    if coverage {
+        tracks.sort_by_key(|t| start(t).unwrap_or(i64::MAX));
+    }
     for batch in tracks.chunk_by_mut(|a, b| start(a) == start(b)) {
         if batch.len() > 1 && start(&batch[0]).is_some() {
             batch.sort_by(Track::geometry_order);
@@ -340,15 +413,23 @@ pub(super) fn assign(ds: &mut Dataset, c: &Config, stop: &Cancellation) -> Resul
         t.sample()
     }
     let size = c.zone_size_m;
-    let places = positions(&tracks, size, stop)?;
+    let (places, starts) = if coverage {
+        coverage_positions(&tracks, size, stop)?
+    } else {
+        (positions(&tracks, size, stop)?, Vec::new())
+    };
     let mut all = vec![];
     for (t, p) in tracks.iter().zip(places) {
         // boundaries() crosses positive multiples of the segment length.
         // Distance zero is itself a boundary. On a reversed track, the first
         // sample encountered in segment 0 can be almost a full segment away.
-        if p.offset == 0. {
+        let origin_zone = id(p.offset, size);
+        if p.offset == 0.
+            || starts.binary_search(&(origin_zone.0 as u64)).is_ok()
+                && (p.offset - origin_zone.0 as f64 * size).abs() <= EPS
+        {
             let origin = if p.reverse { t.v.len() - 1 } else { 0 };
-            ds.points.entry(Zone(0, 0)).or_insert(t.v[origin].xy);
+            ds.points.entry(origin_zone).or_insert(t.v[origin].xy);
         }
         let mut prev = None;
         for v in &t.v {
@@ -362,7 +443,7 @@ pub(super) fn assign(ds: &mut Dataset, c: &Config, stop: &Cancellation) -> Resul
             if let Some(a) = prev {
                 boundaries(a, now, size, &mut ds.points, stop)?
             }
-            if tracks.len() > 1 && c.include_empty_zones {
+            if tracks.len() > 1 && c.include_empty_zones && !coverage {
                 all.push(now)
             }
             prev = Some(now);
@@ -384,7 +465,7 @@ pub(super) fn assign(ds: &mut Dataset, c: &Config, stop: &Cancellation) -> Resul
             ds.points.entry(ds.samples[v.row].zone).or_insert(v.xy);
         }
     }
-    Ok(())
+    Ok(starts)
 }
 
 #[cfg(test)]

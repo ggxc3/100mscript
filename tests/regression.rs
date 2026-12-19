@@ -71,6 +71,8 @@ fn contents(path: &str) -> String {
     fs::read_to_string(path).unwrap()
 }
 
+#[path = "common/coverage.rs"]
+mod coverage;
 #[path = "common/csv_input.rs"]
 mod csv_input;
 #[path = "common/exports.rs"]

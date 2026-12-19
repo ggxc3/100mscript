@@ -1,6 +1,6 @@
 # Rust a GPUI · vývoj a overenie
 
-[Spustenie](../README.md) · [Pravidlá výpočtu](spracovanie.md) · [Ukážka oboch režimov](../examples/AKO_ZACAT.txt)
+[Spustenie](../README.md) · [Pokrytie](pokrytie.md) · [Pôvodné režimy](spracovanie.md) · [Ukážky](../examples/AKO_ZACAT.txt)
 
 ## Štruktúra
 
@@ -12,7 +12,10 @@ Vstupné body `src/main.rs` a `src/cli.rs` používajú rovnakú knižnicu `meas
 | `src/input.rs`, `src/encoding.rs`, `src/record.rs` | Náhľad hlavičky, kódovania, čítanie po blokoch a mapovanie schém |
 | `src/filters.rs`, `src/mobile.rs` | TXT pravidlá, párovanie 5G NR a NSA LTE |
 | `src/timing.rs`, `src/projection.rs`, `src/route.rs` | Časové pásmo a výrezy, prevody súradníc, spoločná geometria trás |
-| `src/standard.rs`, `src/frequency.rs`, `src/export.rs` | Agregácie oboch režimov, súhrny a zápis dvojice výstupov |
+| `src/standard.rs`, `src/frequency.rs` | Pôvodné zóny, frekvencie a kontrola BW |
+| `src/coverage/radio.rs`, `grid.rs`, `geometry.rs` | Mapovanie signálov, kontrola vzoriek, UTM 34N, trasy a geodetická vzdialenosť na stanovišti |
+| `src/coverage/aggregate.rs`, `output.rs`, `workbook.rs` | Výber signálu, podmienky NSA, podiely pokrytia, CSV a kópia šablóny XLSX |
+| `src/export.rs` | Kontrola kolízií, dočasné súbory a obnova pri neúspešnom nahradení výstupov |
 | `src/overview.rs`, `src/desktop/map.rs` | Zber údajov pre vrstvy a interaktívna mapa v súradniciach S-JTSK |
 | `src/desktop` | Natívne rozhranie GPUI cez `gpui-kit`, dialógy `rfd`, asynchrónny náhľad a spracovanie |
 | `assets` | Zdrojová ikona, ikony pre macOS a Windows a kresba pre úvodnú obrazovku |
@@ -38,10 +41,13 @@ Po zostavení CLI sa dajú spustiť aj nezávislé kontroly v Pythone 3.9 alebo 
 
 ```sh
 cargo build --release --locked --no-default-features --bin measure
+python3 scripts/audit_coverage.py
 python3 scripts/audit_zone_outputs.py
 python3 scripts/audit_exports.py
 ```
 
+- [Kontrola pokrytia](../scripts/audit_coverage.py) nezávisle prepočíta 63 scenárov GSM, LTE, 5G SA a NSA cez `Decimal`. V exportoch CSV a súhrne JSON porovná víťazné skupiny, chýbajúce siete, korekcie, potvrdenie NSA a podiely zón a obyvateľov. Používa syntetickú mriežku s kontrolnými polohami vrátane západu Slovenska.
+- [Regresné testy Pokrytia](../tests/common/coverage.rs) zahŕňajú aj opačné prejazdy posunuté o 20 m, vzdialené samostatné trasy a rozdelené záznamy. [Testy okna GPUI](../src/desktop/tests.rs) overujú spracovanie, výber úsekov a výrezov z mapy, vzdialenosť od začiatku každej trasy a vyplnenie Excelu.
 - [Kontrola zón](../scripts/audit_zone_outputs.py) počíta očakávané priemery a poradie skupín zo zlomkov pre 96 stanovíšť. V 48 nastaveniach LTE a 5G so SINR aj bez neho kontroluje 13 872 víťazných skupín, 12 456 doplnených riadkov a 264 štatistík operátorov. Overí aj pôvodné čísla riadkov a rôzne zápisy čísla kanála, PCI, MCC a MNC.
 - [Kontrola exportov](../scripts/audit_exports.py) preverí presné hranice pásiem a susedné reprezentovateľné čísla. Pri dodaných ôsmich filtroch ide o 69 hraníc a 4 968 riadkov. Očakávanú zhodu operátora počíta z TXT samostatne pomocou `Decimal`.
 - Prepínač `--generated N` nastavuje počet dvojíc náhodne vytvorených trás s pevným počiatočným stavom generátora. Pre každú dvojicu sa skontrolujú dva režimy spracovania a tri geometrie. Predvolených 20 dvojíc dáva 120 dvojíc exportov. Kontrola odvodzuje počty v súhrne JSON z uložených CSV.
@@ -65,19 +71,19 @@ cargo test --locked --release --test regression local_desktop_map_matches_real_e
 
 **Spájanie trás** sa skúša aj na štyroch častiach jednej cesty v `data/new_bad_merge`. Križovatka sama osebe nesmie zjednotiť dve odlišné cesty. Pri úsekoch po 100 m je výsledkom 1 847 obsadených úsekov a 1 852 riadkov LTE, pri 5G je to 1 877 úsekov a 7 387 riadkov. Syntetické testy geometrie v [route.rs](../src/route.rs) preverujú aj uzavretý okruh v 24 poradiach súborov.
 
-**Rozdelenie jedného merania do viacerých súborov** môže zmeniť polohu hraníc úsekov, keďže každý vstup je samostatnou trasou. Na kontrolnej sade je v oboch štvorcových geometriách 3 754 zhodných skupín. Pri úsekoch je z dvoch pôvodných CSV 3 072 skupín a z 11 častí 3 070 skupín.
+**Rozdelenie jedného merania vo Frekvenciách** môže zmeniť polohu hraníc úsekov, keďže každý vstup je samostatnou trasou. Na kontrolnej sade je v oboch štvorcových geometriách 3 754 zhodných skupín. Pri úsekoch je z dvoch pôvodných CSV 3 072 skupín a z 11 častí 3 070 skupín. V Pokrytí sa pre nadväzujúce časti jednej jazdy dá zapnúť `coverage.contiguous_files`. Pri samostatnom spracovaní LTE a 5G tak po rozdelení ostali výsledky za všetkých 769 úsekov a štyri siete zhodné okrem údajov o zdrojových súboroch a číslach riadkov.
 
 ## Pravidlá pre ďalší vývoj
 
 - `run`, `run_cancellable` a `run_with_map` používajú rovnaké rozhodnutia pri výbere meraní. Mapové vrstvy vznikajú len pre desktop. CLI ich neukladá do JSON.
-- Jeden beh má vlastný objekt `Cancellation`. Po začiatku nahrádzania exportov sa už žiadosť o zrušenie neprijme. Obe výstupné cesty sa kontrolujú voči sebe, vstupom, NSA súborom a aktívnym filtrom vrátane odkazov na ten istý súbor.
-- Výstupy vznikajú v dočasných súboroch v cieľových priečinkoch. Pri zlyhaní druhého premenovania sa aplikácia pokúsi obnoviť pôvodný prvý súbor. Táto ochrana nepokrýva výpadok napájania medzi zápismi.
+- Jeden beh má vlastný objekt `Cancellation`. Po začiatku nahrádzania exportov sa už žiadosť o zrušenie neprijme. Výstupné cesty CSV aj XLSX sa kontrolujú voči sebe, vstupom, doplnkovým meraniam, mriežke, šablóne a aktívnym filtrom vrátane odkazov na ten istý súbor.
+- Výstupy vznikajú v dočasných súboroch v cieľových priečinkoch. Pri zlyhaní niektorého premenovania sa aplikácia pokúsi obnoviť všetky dovtedy nahradené súbory a odstrániť tie, ktoré predtým neexistovali. Ak sa obnova nepodarí, v chybe uvedie cestu k zálohe. Táto ochrana nepokrýva výpadok napájania medzi zápismi.
 - Náhľad používa vlastnú kópiu zoznamu uložených hlavičiek. Starší výsledok ani päťminútový časový limit nesmú prepísať novší výber.
 - Testy GPUI používajú identifikátory komponentov. Pri úprave rozloženia over aj kompaktné okno s rozmermi 990 × 640.
 
 ## Balíky a vydanie
 
-Zoznam `include` v `Cargo.toml` určuje obsah zdrojového archívu aj mimo pracovnej kópie Git. Overíš ho cez `cargo package --locked --allow-dirty --list`. Medzi CSV doň patria len `examples/meranie_lte.csv` a `examples/meranie_5g.csv`. Rovnakú kontrolu robí pri oboch ZIP balíkoch `scripts/smoke_package.py`.
+Zoznam `include` v `Cargo.toml` určuje obsah zdrojového archívu aj mimo pracovnej kópie Git. Overíš ho cez `cargo package --locked --allow-dirty --list`. Medzi CSV doň patria len `examples/meranie_lte.csv` a `examples/meranie_5g.csv`. Rovnakú kontrolu robí pri oboch ZIP balíkoch `scripts/smoke_package.py`. Na príslušnom systéme vyskúša z rozbalenej kópie aj `pokrytie.json`, `zony.json` a `frekvencie.json`.
 
 Primárne balíky vznikajú na príslušnom systéme. Pre Mac príkaz `bash scripts/package-macos.sh` postaví obe binárky, zabalí filtre do `Contents/Resources`, pridá pôvodnú ikonu a overí lokálny podpis aj ZIP. Spusti ho na architektúre, pre ktorú chceš balík. Vo Windows používaj MSVC x64 s Windows SDK. Po `cargo build --release --locked --bins` spusti `python scripts/distribution.py windows`. ZIP obsahuje aj CLI, priečinky s filtrami a malé ukážky. Samostatný EXE obsahuje iba aplikáciu.
 
@@ -91,7 +97,12 @@ cargo fetch --locked --target x86_64-pc-windows-gnu
 python3 scripts/cross_windows.py
 ```
 
-Skript používa dočasnú kópiu renderera `gpui-pre-windows 0.3.15` a kontroluje kontrolný súčet upravovaného zdroja. Do EXE vloží HLSL a na Windows ho pri inicializácii odovzdá `D3DCompile`. Vyhne sa tak požiadavke na `fxc.exe` na Macu. Zdroj v Cargo cache, `Cargo.toml` aj `Cargo.lock` projektu zostanú nezmenené. Natívna Windows zostava používa priamo verziu z Cargo bez tejto úpravy. Krížová kompilácia overí zostaviteľnosť. Na overenie zobrazenia, systémových dialógov a ovládača grafiky je potrebné spustenie na Windows.
+GPUI používa na Windows knižnicu `gpui_renderer_d3d11 0.3.0`. Pri natívnej zostave prekladá grafické programy cez `fxc.exe` z Windows SDK. Pri krížovej kompilácii na Macu máš dve možnosti.
+
+- Predvolene skript skontroluje odtlačky zdrojov Rust a HLSL a upraví dočasnú kópiu knižnice. Do EXE vloží pôvodný HLSL. Pri prvom použití sa na Windows preloží pomocou `D3DCompile` z `d3dcompiler_47.dll` a výsledok sa uloží v pamäti procesu.
+- Ak máš súbory `.cso` z natívnej zostavy rovnakého zdroja, nastav `GPUI_SHADERS_DIR` na ich priečinok. GPUI použije tieto súbory bez úprav knižnice.
+
+Zdroj v Cargo cache, `Cargo.toml` aj `Cargo.lock` projektu zostanú nezmenené. Samotný `cargo check` alebo ladená zostava pre Windows z Macu bez súborov `.cso` nestačí na overenie grafiky. Knižnica vtedy vytvorí prázdne súbory. Na overenie zobrazenia, systémových dialógov a ovládača grafiky je potrebné spustenie na Windows.
 
 ### CI a manuálne vydanie
 

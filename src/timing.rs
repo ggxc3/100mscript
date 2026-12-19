@@ -5,6 +5,15 @@ use jiff::{
 };
 static LOCAL: LazyLock<TimeZone> =
     LazyLock::new(|| TimeZone::get("Europe/Bratislava").expect("bundled IANA time zone"));
+
+pub fn local_fields(ms: i64) -> Result<[String; 2]> {
+    let t = jiff::Timestamp::from_millisecond(ms)?.to_zoned_datetime(LOCAL.clone());
+    Ok([
+        t.strftime("%d.%m.%Y").to_string(),
+        format!("{}.{:03}", t.strftime("%H:%M:%S"), ms.rem_euclid(1000)),
+    ])
+}
+
 fn datetime(s: &str) -> Option<i64> {
     let s = s.trim();
     if s.is_empty() {
@@ -35,7 +44,7 @@ pub fn local_date(date: &str) -> Option<Date> {
     }
     Date::new(year.parse().ok()?, month.parse().ok()?, day.parse().ok()?).ok()
 }
-fn local(date: &str, time: &str) -> Option<i64> {
+pub(super) fn local(date: &str, time: &str) -> Option<i64> {
     let date = local_date(date)?;
     let mut t = time.trim().split(':');
     let h = t.next()?;
@@ -162,7 +171,7 @@ pub(super) fn cut(ds: &mut Dataset, c: &Config, windows: &[Span], out: &mut Summ
         for s in &ds.samples {
             let r = &rows[s.index];
             if let Some(t) = r.time {
-                tracks[r.source].push((t, s.distance));
+                tracks[c.track_index(r.source)].push((t, s.distance));
             }
         }
         let mut blocked = HashSet::new();

@@ -9,6 +9,7 @@ use std::{
     sync::LazyLock,
 };
 mod config;
+mod coverage;
 mod encoding;
 pub use encoding::Encoding;
 mod export;
@@ -24,7 +25,8 @@ mod route;
 mod standard;
 mod timing;
 pub use config::*;
-pub use export::{outputs, save_log};
+pub use coverage::{suggest_coverage, validate_coverage_mapping};
+pub use export::{destinations, outputs, save_log};
 use filters::Rule;
 pub use filters::{default_filters, discover};
 use input::*;
@@ -35,7 +37,7 @@ pub use overview::{MapLayer, Marker, Reading};
 use progress::Reporter;
 pub use progress::{Cancellation, Progress};
 use projection::Point;
-pub use timing::local_date;
+pub use timing::{local_date, local_fields};
 
 fn number(s: &str) -> Option<f64> {
     let s = s.trim();
@@ -92,6 +94,8 @@ impl Zone {
 #[derive(Clone, Default)]
 struct Sample {
     index: usize,
+    /// Assigned radio observation. A shared row may have two operators.
+    datum: usize,
     xy: Point,
     zone: Zone,
     distance: f64,
@@ -108,11 +112,16 @@ struct Plan {
     paths: Vec<String>,
     nsa: Vec<String>,
     filters: Vec<String>,
-    dest: [String; 2],
+    dest: Vec<String>,
 }
 
 fn plan(cfg: &Config) -> Result<Plan> {
     let mut c = cfg.clone();
+    ensure!(
+        !c.frequency_mode_enabled || c.task() == Mode::Frequencies,
+        "Nezlučiteľné nastavenia režimu a frekvencií."
+    );
+    c.frequency_mode_enabled = c.task() == Mode::Frequencies;
     ensure!(
         matches!(c.zone_mode.as_str(), "segments" | "center" | "original")
             && c.zone_size_m.is_finite()
@@ -147,18 +156,20 @@ fn plan(cfg: &Config) -> Result<Plan> {
     };
     ensure!(!paths.is_empty(), "Pridaj vstupný CSV súbor.");
     c.file_path = paths[0].clone();
-    let nsa = if c.mobile_mode_enabled {
+    let nsa = if c.task().is_coverage() {
+        coverage::prepare(&mut c, &paths)?
+    } else if c.mobile_mode_enabled {
         unique(&c.mobile_nsa_lte_file_paths, &c.mobile_nsa_lte_file_path)
     } else {
         vec![]
     };
-    if c.mobile_mode_enabled {
+    if c.mobile_mode_enabled && !c.task().is_coverage() {
         ensure!(!nsa.is_empty(), "Pridaj aspoň jeden súbor NSA LTE.");
         ensure!(c.mobile_time_tolerance_ms >= 0, "Neplatná tolerancia v ms.");
     }
     timing::windows(&c.time_windows)?;
     let filters = filters::paths(&c)?;
-    let dest = outputs(&c);
+    let dest = destinations(&c);
     export::check(&dest, &paths, &nsa, &filters)?;
     Ok(Plan {
         config: c,
@@ -212,13 +223,17 @@ fn execute(
         "Na ďalší výpočet použi nový ovládač spracovania."
     );
     let progress = Reporter::new(progress, stop);
+    let plan = plan(cfg)?;
+    if plan.config.task().is_coverage() {
+        return coverage::execute(plan, &progress, map);
+    }
     let Plan {
         config: c,
         paths,
         nsa,
         filters,
         dest,
-    } = plan(cfg)?;
+    } = plan;
     let freq = c.frequency_mode_enabled;
     let mut summary = Summary {
         include_empty_zones: c.include_empty_zones,
@@ -293,6 +308,7 @@ fn execute(
             let (u, v) = xy.cell(c.zone_size_m);
             *slot = Sample {
                 index: i,
+                datum: i,
                 xy,
                 zone: Zone(u, v),
                 distance: 0.,
@@ -325,7 +341,7 @@ fn execute(
         }
     }
     progress.step("Vyhodnotenie zón", 80)?;
-    let mut files = export::Pair::new(&dest)?;
+    let mut files = export::Files::new(&dest)?;
     if freq {
         frequency::save(&ds, &c, &rules, &mut summary, &mut files, &progress, map)?;
         summary.frequency_5g_file = dest[0].clone();

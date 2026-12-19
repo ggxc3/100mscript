@@ -110,6 +110,7 @@ impl Columns {
         &mut self,
         items: Vec<String>,
         kind: usize,
+        tech: Technology,
         reset: bool,
         window: &mut Window,
         cx: &mut Cx,
@@ -117,11 +118,17 @@ impl Columns {
         if !reset && self.items == items {
             return;
         }
-        let defaults = engine::suggest_for_technology(&items, ["", "lte", "5g"][kind]);
+        let defaults = if kind == 3 {
+            engine::suggest_coverage(&items, tech)
+        } else {
+            engine::suggest_for_technology(&items, ["", "lte", "5g"][kind])
+        };
         let mut fields = HashMap::new();
         if !items.is_empty() {
             for k in engine::KEYS {
-                if k == "frequency" && kind != 0 {
+                if k == "frequency" && matches!(kind, 1 | 2)
+                    || kind == 3 && tech == Technology::Gsm && matches!(k, "pci" | "sinr")
+                {
                     continue;
                 }
                 let old = self.fields.get(k).filter(|_| !reset);
@@ -148,11 +155,21 @@ impl Desktop {
         }
     }
     pub(super) fn rebuild(&mut self, reset: bool, window: &mut Window, cx: &mut Cx) {
-        for (i, key) in ["", "lte", "5g"].iter().enumerate() {
+        let old = self.coverage.technology;
+        if !self.coverage.manual_tech
+            && let Some(s) = self.sources.first().and_then(|s| s.schema.as_ref())
+        {
+            self.coverage.technology = match s.technology.as_str() {
+                "gsm" => Technology::Gsm,
+                "5g" => Technology::Sa,
+                _ => Technology::Lte,
+            };
+        }
+        for (i, key) in ["", "lte", "5g", ""].iter().enumerate() {
             let mut items = vec![];
             let mut seen = HashSet::new();
             for s in &self.sources {
-                if i != 0 && s.technology != *key {
+                if matches!(i, 1 | 2) && s.technology != *key {
                     continue;
                 }
                 if let Some(schema) = &s.schema {
@@ -163,7 +180,14 @@ impl Desktop {
                     }
                 }
             }
-            self.columns[i].refresh(items, i, reset, window, cx);
+            self.columns[i].refresh(
+                items,
+                i,
+                self.coverage.technology,
+                reset || i == 3 && old != self.coverage.technology,
+                window,
+                cx,
+            );
         }
         cx.notify();
     }
@@ -268,6 +292,8 @@ impl Desktop {
             List::Main => ("Vyber merania", "csv"),
             List::Rules => ("Vyber filtre", "txt"),
             List::Nsa => ("Vyber súbory NSA LTE", "csv"),
+            List::Lte => ("Vyber doplnkové merania LTE", "csv"),
+            List::Gsm => ("Vyber doplnkové merania GSM", "csv"),
         };
         let mut dialog = AsyncFileDialog::new()
             .set_title(title)
@@ -321,12 +347,14 @@ impl Desktop {
                 continue;
             }
             let path = file.to_string_lossy().into_owned();
-            let filters = &mut self.filters[self.freq as usize];
+            let filters = &mut self.filters[self.task as usize];
             match kind {
                 List::Main if !self.sources.iter().any(|s| s.path == path) => {
                     self.sources.push(Source::new(path, window, cx))
                 }
                 List::Nsa if !self.nsa.contains(&path) => self.nsa.push(path),
+                List::Lte if !self.coverage.lte.contains(&path) => self.coverage.lte.push(path),
+                List::Gsm if !self.coverage.gsm.contains(&path) => self.coverage.gsm.push(path),
                 List::Rules if !filters.manual.contains(&path) => {
                     filters.manual.push(path);
                     filters.manual_off = false;
@@ -339,6 +367,7 @@ impl Desktop {
             self.log(format!("Pridané súborov · {count}"));
             self.change(cx);
             if kind == List::Main {
+                self.coverage.clear_span();
                 self.reload(false, window, cx);
             }
         } else if invalid == 0 {
@@ -359,16 +388,25 @@ impl Desktop {
         match kind {
             List::Main => self.sources.retain(|s| keep(&s.path)),
             List::Nsa => self.nsa.retain(keep),
-            List::Rules => self.filters[self.freq as usize].manual.retain(keep),
+            List::Lte => self.coverage.lte.retain(keep),
+            List::Gsm => self.coverage.gsm.retain(keep),
+            List::Rules => self.filters[self.task as usize].manual.retain(keep),
         }
         self.selection.retain(|(k, _)| *k != kind);
         if kind == List::Main {
+            self.coverage.clear_span();
             self.reload(false, window, cx);
             if self.sources.is_empty() {
+                self.coverage.contiguous = false;
+                self.coverage.lte.clear();
+                self.coverage.gsm.clear();
+                self.selection
+                    .retain(|(kind, _)| !matches!(kind, List::Lte | List::Gsm));
                 for f in self.form.output.iter().flatten() {
                     f.update(cx, |e, cx| e.set_value("", window, cx));
                 }
                 self.timings.clear();
+                self.coverage.manual_tech = false;
                 self.pause_intervals = false;
             }
         }
@@ -409,12 +447,14 @@ impl Desktop {
                         app.current_outputs()[i].update(cx, |v, cx| v.set_value(path, w, cx));
                         app.change(cx);
                     } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt")) {
+                        let additional = app.coverage.protected(cx);
                         let sources = app
                             .filters
                             .iter()
                             .flat_map(|f| f.manual.iter())
                             .chain(&app.auto_filters)
                             .chain(&app.nsa)
+                            .chain(&additional)
                             .chain(app.sources.iter().map(|s| &s.path))
                             .map(String::as_str);
                         if let Err(e) = engine::save_log(&p, &app.logs.join("\n"), sources) {
