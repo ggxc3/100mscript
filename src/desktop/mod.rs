@@ -277,7 +277,7 @@ impl Desktop {
             indoor: false,
             result_details: false,
             collisions: vec![],
-            zone_search: field("", "Číslo zóny", window, cx),
+            zone_search: field("", "Zadajte číslo", window, cx),
             grid_error: None,
             grid_version: 0,
             grid_loading: false,
@@ -310,11 +310,15 @@ impl Desktop {
             logs: vec![],
             message: None,
         };
-        cx.subscribe(&this.zone_search, |a, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) && a.page == Page::Map {
-                a.search_map(cx);
-            }
-        })
+        cx.subscribe_in(
+            &this.zone_search,
+            window,
+            |a, _, event: &InputEvent, w, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) && a.page == Page::Map {
+                    a.search_map(w, cx);
+                }
+            },
+        )
         .detach();
         this.log(format!(
             "100mscript {}  ·  {}",

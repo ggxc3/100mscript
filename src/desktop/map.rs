@@ -504,7 +504,7 @@ impl Desktop {
 }
 
 impl Desktop {
-    pub(super) fn search_map(&mut self, cx: &mut Cx) {
+    pub(super) fn search_map(&mut self, w: &mut Window, cx: &mut Cx) {
         let term = value(&self.zone_search, cx);
         let Some(plot) = self.plot_mut() else {
             return;
@@ -526,6 +526,11 @@ impl Desktop {
         self.map.inspect_raw = false;
         self.map.camera.center = (m.east, m.north);
         self.map.camera.moved = true;
+        // The inspector owns the selection as users step between locations.
+        // Keep only unsuccessful queries in the input for correction.
+        self.zone_search
+            .update(cx, |input, cx| input.set_value("", w, cx));
+        self.message = None;
         cx.notify();
     }
 }

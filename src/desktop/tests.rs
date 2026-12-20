@@ -1464,8 +1464,12 @@ fn first_run_repairs_file_roles_and_one_network_then_explains_and_saves(cx: &mut
                 .contains("nevyhoveli 1 · bez meraní 1")
         );
         w.click(("coverage-row", 0usize), cx);
+        replace(w, cx, "map-id", "999");
+        w.click("map-search", cx);
+        assert_eq!(value(&v.desktop.read(cx).zone_search, cx), "999");
         replace(w, cx, "map-id", "42");
         w.click("map-search", cx);
+        assert!(value(&v.desktop.read(cx).zone_search, cx).is_empty());
         assert!(
             w.find("map-reading")
                 .label()
@@ -1483,6 +1487,15 @@ fn first_run_repairs_file_roles_and_one_network_then_explains_and_saves(cx: &mut
             caption.label(),
             value(&v.desktop.read(cx).zone_search, cx)
         );
+        assert!(value(&v.desktop.read(cx).zone_search, cx).is_empty());
+        w.click("map-next", cx);
+        assert!(
+            w.find("map-reading")
+                .label()
+                .unwrap()
+                .contains("Zóna ID 42")
+        );
+        assert!(value(&v.desktop.read(cx).zone_search, cx).is_empty());
         w.click("map-export", cx);
         assert_eq!(v.desktop.read(cx).page, Page::Output);
     });

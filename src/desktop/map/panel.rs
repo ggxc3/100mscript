@@ -683,7 +683,7 @@ impl Desktop {
                             .outline()
                             .small()
                             .label("Nájsť")
-                            .on_click(cx.listener(|a, _, _, cx| a.search_map(cx))),
+                            .on_click(cx.listener(|a, _, w, cx| a.search_map(w, cx))),
                     ),
             );
         }
