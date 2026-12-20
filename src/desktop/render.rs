@@ -1,6 +1,7 @@
 use super::*;
+use gpui_kit::TestSupportExt;
 
-use gpui_kit::{KeyBinding, KeyDownEvent, component::scroll::ScrollableElement};
+use gpui_kit::{Focusable, KeyBinding, KeyDownEvent, component::scroll::ScrollableElement};
 
 gpui_kit::actions!(measure, [OpenCsv, Run, Quit, ShowLog, About]);
 pub fn setup(cx: &mut App) {
@@ -27,7 +28,7 @@ pub fn setup(cx: &mut App) {
             ]),
             Menu::new("Súbor").items([
                 MenuItem::action("Pridať merania…", OpenCsv),
-                MenuItem::action("Spustiť spracovanie", Run),
+                MenuItem::action("Pokračovať na ďalší krok", Run),
                 MenuItem::action("Technický denník", ShowLog),
             ]),
             Menu::new("Upraviť").items([
@@ -44,7 +45,7 @@ pub fn setup(cx: &mut App) {
 }
 
 fn brand(p: Palette) -> Div {
-    let mut mark = row().items_end().gap(px(3.)).h(px(26.));
+    let mut mark = row().gap(px(3.)).h(px(26.));
     for (i, h) in [10., 16., 24., 19., 12.].into_iter().enumerate() {
         mark = mark.child(
             div()
@@ -63,64 +64,224 @@ fn brand(p: Palette) -> Div {
     )
 }
 
+use gpui_kit::{Image, ImageFormat, img};
+use std::sync::LazyLock;
+
+static SCENES: LazyLock<[Arc<Image>; 4]> = LazyLock::new(|| {
+    [
+        include_bytes!("../../assets/area.svg").as_slice(),
+        include_bytes!("../../assets/route.svg"),
+        include_bytes!("../../assets/points.svg"),
+        include_bytes!("../../assets/hills.svg"),
+    ]
+    .map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Svg, bytes.to_vec())))
+});
+
 impl Desktop {
-    fn header(&self, cx: &Cx) -> Div {
+    fn rail(&self, cx: &Cx) -> Div {
         let p = Palette::new(cx);
-        let mut mode = row().gap_1().rounded(px(10.)).p(px(4.)).bg(p.faint);
-        for (task, title, glyph) in [
-            (self.coverage.last, "Pokrytie", Glyph::Map),
-            (Mode::Frequencies, "Frekvencie", Glyph::Radio),
-            (Mode::Zones, "Pôvodné zóny", Glyph::Grid2x2),
-        ] {
-            let active = self.task == task;
-            let el = action(("mode", (task as usize).min(2)), glyph, title)
-                .ghost()
-                .when(self.compact, |b| b.small())
-                .disabled(self.locked())
-                .on_click(cx.listener(move |a, _, _, cx| {
-                    if a.task != task {
-                        a.task = task;
-                        a.selection.clear();
-                        a.error = None;
-                        a.navigate(Page::Files, cx);
-                    }
-                }));
-            mode = mode.child(
-                div()
-                    .rounded(px(7.))
-                    .when(active, |v| v.bg(p.bg).shadow_sm())
-                    .child(el),
+        let width = if self.compact { 220. } else { 258. };
+        let pad = if self.compact { 20. } else { 30. };
+        let step = self.current_step();
+        let checked = self.checked_now(cx);
+        let visited = self
+            .checked
+            .as_ref()
+            .filter(|v| v.config.task() == self.task);
+        let current = self.current_result(cx);
+        let allowed = [
+            true,
+            step > 1 || !self.sources.is_empty(),
+            visited.is_some() || step >= 3,
+            visited.is_some_and(|v| v.accepted) || step >= 4,
+            self.result.is_some(),
+        ];
+        let complete = [
+            step > 1 || !self.sources.is_empty(),
+            visited.is_some() && self.file_hint(cx).is_none(),
+            checked.is_some_and(|v| v.accepted),
+            current,
+            current,
+        ];
+        let warnings = checked.is_some_and(|v| v.report.needs_confirmation());
+        let mut steps = col().px(px(pad - 6.)).gap_0();
+        for (i, (title, sub)) in [
+            (
+                "Typ merania",
+                if step == 1 && self.sources.is_empty() {
+                    "Čo ste merali?"
+                } else {
+                    self.task_name()
+                },
+            ),
+            ("Súbory", "Merania a podklady"),
+            (
+                "Kontrola dát",
+                if warnings {
+                    "S upozorneniami"
+                } else if checked.is_some() {
+                    "Skontrolované"
+                } else if visited.is_some() {
+                    "Treba skontrolovať"
+                } else {
+                    "Priradenie sietí"
+                },
+            ),
+            (
+                "Nastavenia",
+                if self.frequency() {
+                    "Frekvencie a pásma"
+                } else {
+                    "Podmienky pokrytia"
+                },
+            ),
+            (
+                "Výsledky",
+                if !current && self.result.is_some() {
+                    "Predošlý výpočet"
+                } else if self.unsaved() {
+                    "Čakajú na uloženie"
+                } else {
+                    "Mapa a výstupy"
+                },
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let active = step == i + 1;
+            let done = complete[i] && !active;
+            let enabled = allowed[i] && !self.locked();
+            let color = if active || done { p.accent } else { p.subtle };
+            let circle = row()
+                .size(px(32.))
+                .rounded_full()
+                .flex_shrink_0()
+                .justify_center()
+                .text_color(if active { p.bg } else { color })
+                .border_1()
+                .border_color(if active { p.accent } else { p.muted_line })
+                .when(active, |v| v.bg(p.accent))
+                .when(done, |v| {
+                    v.bg(p.tinted).child(icon(Glyph::Check, 16., color))
+                })
+                .when(!done, |v| v.child(label((i + 1).to_string())));
+            let contents = row()
+                .w_full()
+                .h_full()
+                .gap(px(12.))
+                .px(px(6.))
+                .rounded(px(9.))
+                .child(circle)
+                .child(
+                    col()
+                        .flex_1()
+                        .gap(px(2.))
+                        .child(
+                            label(title)
+                                .text_size(px(15.))
+                                .text_color(color)
+                                .when(active, |v| v.font_weight(FontWeight::BOLD)),
+                        )
+                        .child(note(sub, p).text_size(px(12.5)).truncate()),
+                );
+            steps = steps.child(
+                Button::new(("step", i))
+                    .ghost()
+                    .compact()
+                    .p_0()
+                    .w_full()
+                    .h(px(48.))
+                    .disabled(!enabled)
+                    .accessibility_label(format!("Krok {} · {title} · {sub}", i + 1))
+                    .child(contents)
+                    .on_click(cx.listener(move |a, _, _, cx| {
+                        a.navigate(Page::STEPS[i], cx);
+                    })),
             );
+            if i < 4 {
+                steps = steps.child(
+                    div()
+                        .ml(px(22.))
+                        .w(px(1.))
+                        .h(px(if self.compact { 10. } else { 22. }))
+                        .bg(if done {
+                            p.accent.opacity(0.45)
+                        } else {
+                            p.muted_line.opacity(0.68)
+                        }),
+                );
+            }
         }
-        row()
-            .w_full()
-            .h(px(if self.compact { 59. } else { 73. }))
+        col()
+            .h_full()
+            .w(px(width))
             .flex_shrink_0()
-            .px(px(30.))
-            .gap_2()
-            .bg(p.bg)
-            .border_b_1()
+            .bg(p.rail)
+            .border_r_1()
             .border_color(p.line)
-            .child(brand(p))
-            .child(spring())
-            .child(mode)
+            .child(
+                col()
+                    .px(px(pad))
+                    .pt(px(if self.compact { 22. } else { 34. }))
+                    .child(brand(p))
+                    .child(
+                        label(if self.unsaved() {
+                            "ROZPRACOVANÉ"
+                        } else if self.result.is_some() {
+                            "VYHODNOTENIE"
+                        } else {
+                            "NOVÉ MERANIE"
+                        })
+                        .mt(px(if self.compact { 27. } else { 44. }))
+                        .mb_3()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.subtle),
+                    ),
+            )
+            .child(steps)
             .child(spring())
             .child(
-                action("show-log", Glyph::Logs, "Denník")
-                    .ghost()
-                    .tooltip("Technický denník")
-                    .on_click(cx.listener(|a, _, _, cx| {
-                        a.navigate(
-                            if a.page == Page::Log {
-                                a.previous
-                            } else {
-                                Page::Log
-                            },
-                            cx,
-                        )
-                    })),
+                img(SCENES[3].clone())
+                    .w_full()
+                    .h(px(width * 0.7))
+                    .flex_shrink_0()
+                    .when(p.dark, |v| v.opacity(0.72)),
             )
-            .child(div().h(px(20.)).w(px(1.)).bg(p.line).mx_1())
+    }
+
+    fn header(&self, cx: &Cx) -> Div {
+        let p = Palette::new(cx);
+        row()
+            .flex_shrink_0()
+            .px(px(if self.compact { 20. } else { 34. }))
+            .gap_2()
+            .h(px(if self.compact { 53. } else { 66. }))
+            .text_color(p.subtle)
+            .child(label(format!("Krok {} z 5", self.current_step())))
+            .when(self.page != Page::Welcome, |v| {
+                v.child(tag(self.task_name(), true, p))
+            })
+            .child(spring())
+            .when(
+                self.page != Page::Welcome || !self.sources.is_empty(),
+                |v| {
+                    v.child(
+                        action("reset", Glyph::Plus, "Nové meranie")
+                            .ghost()
+                            .disabled(self.locked())
+                            .on_click(cx.listener(|a, _, _, cx| a.ask_reset(false, cx))),
+                    )
+                },
+            )
+            .child(self.jump(
+                "help",
+                Glyph::CircleQuestionMark,
+                "Potrebujem poradiť",
+                Page::Help,
+                cx,
+            ))
             .child(
                 tool(
                     "color-mode",
@@ -137,490 +298,616 @@ impl Desktop {
                 })),
             )
             .child(
-                tool("about", Glyph::Info, "O aplikácii").on_click(cx.listener(|a, _, _, cx| {
-                    a.navigate(
-                        if a.page == Page::About {
-                            a.previous
+                tool("log", Glyph::Logs, "Technický denník")
+                    .disabled(self.locked())
+                    .on_click(cx.listener(|a, _, _, cx| {
+                        if a.page == Page::Log {
+                            a.back(cx)
                         } else {
-                            Page::About
-                        },
-                        cx,
-                    )
-                })),
+                            a.navigate(Page::Log, cx)
+                        }
+                    })),
             )
     }
-    fn tabs(&self, cx: &Cx) -> Div {
+
+    fn welcome(&self, cx: &Cx) -> Div {
         let p = Palette::new(cx);
-        let mut tabs = row()
-            .flex_shrink_0()
-            .gap(px(if self.compact { 2. } else { 9. }))
-            .border_b_1()
-            .border_color(p.line)
-            .h(px(if self.compact { 46. } else { 58. }));
-        for (page, text, glyph) in [
-            (Page::Files, "Súbory", Glyph::Files),
-            (Page::Mapping, "Mapovanie", Glyph::TableProperties),
-            (Page::Filters, "Filtre", Glyph::Funnel),
-            (Page::Time, "Časové výrezy", Glyph::Clock),
-            (Page::Map, "Mapa", Glyph::MapPin),
-        ] {
-            let active = self.page == page;
-            let count = match page {
-                Page::Files => self.sources.len(),
-                Page::Time if !self.pause_intervals => self.timings.len(),
-                _ => 0,
-            };
-            tabs = tabs.child(
-                row()
-                    .h_full()
-                    .gap_1()
-                    .border_b_2()
-                    .border_color(if active { p.accent } else { p.bg })
-                    .child(
-                        action(("page", page as usize), glyph, text)
-                            .when(self.compact, |b| b.small())
-                            .ghost()
-                            .compact()
-                            .text_color(if active { p.accent } else { p.subtle })
-                            .on_click(cx.listener(move |a, _, _, cx| a.navigate(page, cx))),
-                    )
-                    .when(count > 0, |v| v.child(tag(count.to_string(), active, p))),
-            );
-        }
-        if self.result.is_some() || self.job.is_some() {
-            let name = if self.job.is_some() {
-                "Priebeh"
-            } else {
-                "Výsledky"
-            };
-            tabs = tabs.child(spring()).child(
-                action("show-result", Glyph::ChartColumn, name)
-                    .small()
-                    .ghost()
-                    .tooltip("Posledné spracovanie")
-                    .on_click(cx.listener(|a, _, _, cx| a.navigate(Page::Results, cx))),
-            );
-        }
-        tabs
-    }
-    fn content(&self, cx: &Cx) -> Div {
-        let p = Palette::new(cx);
-        if self.page == Page::Map {
-            return col()
-                .flex_1()
-                .min_h_0()
-                .bg(p.bg)
-                .child(
-                    div()
-                        .px(px(if self.compact { 20. } else { 29. }))
-                        .child(self.tabs(cx)),
-                )
-                .child(self.map_page(cx))
-                .when_some(self.message.as_ref(), |v, (msg, _)| {
-                    v.child(
-                        row()
-                            .bg(p.tinted)
-                            .px_5()
-                            .py_2()
-                            .gap_2()
-                            .child(icon(Glyph::Check, 15., p.accent))
-                            .child(label(msg.clone())),
-                    )
-                });
-        }
-        let page = match self.page {
-            Page::Files => self.files_page(cx),
-            Page::Mapping => self.mapping_page(cx),
-            Page::Filters => self.filter_page(cx),
-            Page::Time => self.time_page(cx),
-            Page::Log => self.log_page(cx),
-            Page::About => self.about_page(cx),
-            Page::Output => self.output_page(cx),
-            Page::Results => self.result_page(cx),
-            Page::Map => unreachable!(),
-        };
-        let transient = matches!(
-            self.page,
-            Page::About | Page::Log | Page::Output | Page::Results
+        let small = self.compact;
+        let h = if small { 94. } else { 116. };
+        let mut page = col().gap(px(if small { 10. } else { 14. })).child(
+            intro(
+                "Čo chcete vyhodnotiť?",
+                if self.sources.is_empty() {
+                    "Vyberte, kde ste merali signál. Potom vám ukážeme, ktoré súbory potrebujete."
+                } else {
+                    "Pridané merania zostanú v zozname. Po výbere úlohy skontrolujte potrebné podklady."
+                },
+                p,
+            )
+            .mb_2(),
         );
-        col()
-            .flex_1()
-            .min_h_0()
-            .bg(p.bg)
-            .child(
-                div()
-                    .px(px(if self.compact { 20. } else { 29. }))
-                    .child(self.tabs(cx)),
-            )
-            .child(
-                col()
-                    .id(("page-scroll", self.page as usize))
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        col()
-                            .p(px(if self.compact { 20. } else { 30. }))
-                            .gap_4()
-                            .flex_shrink_0()
-                            .w_full()
-                            .when(transient, |v| {
-                                v.child(
-                                    row().child(
-                                        action("back", Glyph::ArrowLeft, "Späť")
-                                            .small()
-                                            .ghost()
-                                            .on_click(cx.listener(|a, _, _, cx| {
-                                                a.navigate(a.previous, cx)
-                                            })),
-                                    ),
-                                )
-                            })
-                            .child(page),
-                    )
-                    .overflow_y_scrollbar(),
-            )
-            .when_some(self.message.as_ref(), |v, (message, _)| {
-                v.child(
-                    row()
-                        .bg(p.tinted)
-                        .px_5()
-                        .py_2()
-                        .gap_2()
-                        .child(icon(Glyph::Check, 15., p.accent))
-                        .child(label(message.clone())),
-                )
-            })
-    }
-    fn geometry(&self, cx: &Cx) -> Div {
-        let p = Palette::new(cx);
-        if matches!(self.task, Mode::Area | Mode::Points) {
-            return self.coverage_sidebar(cx);
-        }
-        let height = px(if self.compact { 35. } else { 51. });
-        let mut modes = col().gap(px(if self.compact { 5. } else { 7. }));
-        for (i, (glyph, title, explanation)) in [
-            (Glyph::Route, "Úseky po trase", "Začiatok každého úseku"),
-            (Glyph::Grid2x2, "Štvorce · stred", "Stred štvorcovej zóny"),
+        page = self.offer_preset(page, cx);
+        for (i, (mode, title, subtitle, bg, ink)) in [
             (
-                Glyph::MapPin,
-                "Štvorce · prvý bod",
-                "Pôvodná poloha merania",
+                Mode::Area,
+                "Obec alebo územie",
+                "Koľko zón a obyvateľov je pokrytých?",
+                0xe9f7ef,
+                0x00775a,
+            ),
+            (
+                Mode::Coverage,
+                "Trasa alebo štvorce",
+                "Ktoré úseky cesty alebo vlastné štvorce sú pokryté?",
+                0xebf4fb,
+                0x2165b4,
+            ),
+            (
+                Mode::Points,
+                "Stanovištia",
+                "Aký signál je na konkrétnych miestach?",
+                0xfff5e5,
+                0xc3531d,
             ),
         ]
         .into_iter()
         .enumerate()
         {
-            let active = self.zone == i;
-            let color = if active { p.accent } else { p.subtle };
-            let locked = self.locked();
+            let shade = Hsla::from(rgb(bg));
+            let ink = Hsla::from(rgb(ink));
             let tile = row()
                 .w_full()
-                .h(height)
-                .px_3()
-                .gap_3()
+                .h(px(h))
+                .gap(px(if small { 20. } else { 28. }))
+                .rounded(px(16.))
+                .p_2()
+                .pr_5()
                 .border_1()
-                .rounded(px(9.))
-                .border_color(if active { p.accent } else { p.line })
-                .bg(if active { p.tinted } else { p.bg })
-                .child(icon(glyph, 19., color))
+                .border_color(p.line)
+                .hover(move |v| v.border_color(ink).bg(p.panel))
+                .child(
+                    row()
+                        .rounded(px(11.))
+                        .justify_center()
+                        .bg(shade)
+                        .w(px((h - 18.) * 1.65))
+                        .h(px(h - 18.))
+                        .flex_shrink_0()
+                        .child(img(SCENES[i].clone()).size_full()),
+                )
                 .child(
                     col()
                         .flex_1()
-                        .child(label(title).text_color(if active { color } else { p.ink }))
-                        .when(!self.compact, |v| {
-                            v.child(note(explanation, p).text_size(px(11.5)))
-                        }),
+                        .gap_1()
+                        .child(heading(title).text_color(p.ink).text_size(px(if small {
+                            17.
+                        } else {
+                            19.
+                        })))
+                        .child(note(subtitle, p).text_size(px(14.5))),
                 )
                 .child(
                     row()
-                        .size(px(15.))
+                        .size(px(35.))
                         .justify_center()
                         .rounded_full()
-                        .border_1()
-                        .border_color(if active { p.accent } else { p.muted_line })
-                        .when(active, |v| {
-                            v.child(div().size(px(9.)).rounded_full().bg(p.accent))
-                        }),
-                )
-                .when(!locked, |v| v.hover(move |v| v.border_color(p.accent)));
-            modes = modes.child(
-                Button::new(("geometry", i))
+                        .bg(shade)
+                        .child(icon(Glyph::ArrowRight, 19., ink)),
+                );
+            page = page.child(
+                Button::new(("coverage-mode", mode as usize - 2))
                     .ghost()
                     .compact()
                     .p_0()
-                    .h(height)
                     .w_full()
-                    .disabled(locked)
-                    .accessibility_label(if active {
-                        format!("{title}, zvolené")
-                    } else {
-                        title.into()
-                    })
-                    .when(self.compact, |v| v.tooltip(explanation))
+                    .h(px(h))
+                    .rounded(px(16.))
+                    .accessibility_label(format!("{title} · {subtitle}"))
                     .child(tile)
-                    .on_click(cx.listener(move |a, _, _, cx| {
-                        if a.zone != i {
-                            a.coverage.clear_span();
-                        }
-                        a.zone = i;
-                        a.change(cx)
-                    })),
+                    .on_click(cx.listener(move |a, _, _, cx| a.choose(mode, cx))),
             );
         }
-        col()
-            .gap(px(if self.compact { 8. } else { 13. }))
+        page.child(rule(p).mt(px(if small { 5. } else { 12. })))
             .child(
-                row()
-                    .gap_2()
-                    .child(icon(Glyph::SlidersHorizontal, 18., p.accent))
+                col()
+                    .gap_1()
+                    .child(label("Ďalšie nástroje").text_color(p.subtle))
                     .child(
-                        label("Nastavenia výpočtu")
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::SEMIBOLD),
-                    ),
-            )
-            .child(modes)
-            .child(self.editor(
-                &self.form.size,
-                if self.zone == 0 {
-                    "Dĺžka úseku"
-                } else {
-                    "Strana štvorca"
-                },
-                "m",
-                p,
-            ))
-            .child(if self.frequency() {
-                pair(
-                    self.editor(&self.form.bandwidth[0], "BW pre LTE", "± MHz", p),
-                    self.editor(&self.form.bandwidth[1], "BW pre 5G", "± MHz", p),
-                )
-            } else if self.task.is_coverage() {
-                self.coverage_thresholds(cx)
-            } else {
-                pair(
-                    self.editor(&self.form.rsrp, "Hranica RSRP", "dBm", p),
-                    self.editor(&self.form.sinr, "Hranica SINR", "dB", p),
-                )
-            })
-    }
-    fn destinations(&self, cx: &Cx) -> Div {
-        let p = Palette::new(cx);
-        let mut v = col().gap(px(if self.compact { 4. } else { 8. })).child(
-            row()
-                .gap_2()
-                .child(icon(Glyph::FileOutput, 18., p.accent))
-                .child(
-                    label("Výstupné súbory")
-                        .text_size(px(16.))
-                        .font_weight(FontWeight::SEMIBOLD),
-                )
-                .child(spring())
-                .child(
-                    tool("edit-files", Glyph::SquarePen, "Upraviť výstupné cesty")
-                        .disabled(self.locked())
-                        .on_click(cx.listener(|a, _, _, cx| a.navigate(Page::Output, cx))),
-                ),
-        );
-        let paths = self.paths(cx);
-        for (i, title) in self.output_labels().into_iter().enumerate() {
-            let custom = !value(&self.current_outputs()[i], cx).is_empty();
-            let text = if self.sources.is_empty() && !custom {
-                filename(&paths[i]).replacen("merania", "…", 1)
-            } else {
-                filename(&paths[i])
-            };
-            v = v.child(
-                row()
-                    .gap_2()
-                    .child(
-                        col()
-                            .gap(px(2.))
-                            .flex_1()
-                            .child(label(title))
-                            .child(note(text, p).truncate().text_ellipsis_middle()),
-                    )
-                    .child(
-                        tool(("destination", i), Glyph::FolderOpen, paths[i].clone())
-                            .disabled(self.locked())
-                            .on_click(
-                                cx.listener(move |a, _, w, cx| a.save_dialog(Some(i), w, cx)),
+                        row()
+                            .gap_3()
+                            .child(
+                                action(("mode", 1usize), Glyph::Radio, "Kontrola frekvencií")
+                                    .ghost()
+                                    .text_color(p.accent)
+                                    .tooltip(
+                                        "Skontrolovať nosné frekvencie LTE a 5G zo stĺpca v Hz",
+                                    )
+                                    .on_click(
+                                        cx.listener(|a, _, _, cx| a.choose(Mode::Frequencies, cx)),
+                                    ),
+                            )
+                            .child(
+                                action(("mode", 0usize), Glyph::Grid2x2, "Pôvodné zóny")
+                                    .ghost()
+                                    .text_color(p.accent)
+                                    .tooltip("Zachovať pôvodný spôsob výpočtu aj výstupné CSV")
+                                    .on_click(cx.listener(|a, _, _, cx| a.choose(Mode::Zones, cx))),
                             ),
                     ),
-            );
-        }
-        if let Some(path) = self.workbook_path(cx) {
-            v = v.child(
+            )
+    }
+
+    fn progress_page(&self, j: &Job, cx: &Cx) -> Div {
+        let p = Palette::new(cx);
+        let (heading, sub) = match j.operation {
+            Operation::Check => (
+                "Kontrolujem údaje",
+                "Overujem súbory a priradenia bez zápisu výsledkov.",
+            ),
+            Operation::Calculate => (
+                "Počítam výsledky",
+                "Pred uložením si budete môcť pozrieť výsledky aj mapu.",
+            ),
+            Operation::Save => (
+                "Ukladám výsledky",
+                "Pripravujem výstupy vo vybraných priečinkoch.",
+            ),
+        };
+        let stopping = j.stop.is_cancelled();
+        col()
+            .gap_5()
+            .child(intro(heading, sub, p))
+            .when_some(j.file.as_ref(), |v, path| {
+                v.child(
+                    row()
+                        .gap_2()
+                        .child(icon(Glyph::FileSpreadsheet, 17., p.accent))
+                        .child(label(filename(path)).truncate().text_ellipsis_middle()),
+                )
+            })
+            .child(
                 row()
-                    .gap_2()
+                    .child(section(j.phase))
+                    .child(spring())
+                    .child(label(format!("{} %", j.percent))),
+            )
+            .child(
+                div().rounded_full().w_full().h(px(7.)).bg(p.line).child(
+                    div()
+                        .rounded_full()
+                        .h_full()
+                        .bg(p.accent)
+                        .w(relative(j.percent as f32 / 100.)),
+                ),
+            )
+            .child(
+                row()
+                    .child(note(format!("{:.1} s", j.start.elapsed().as_secs_f32()), p))
+                    .child(spring())
                     .child(
-                        col()
-                            .flex_1()
-                            .min_w_0()
-                            .child(label("Excel"))
-                            .child(note(filename(&path), p).truncate().text_ellipsis_middle()),
-                    )
-                    .child(
-                        tool("workbook-dest", Glyph::FolderOpen, path)
-                            .disabled(self.locked())
-                            .on_click(cx.listener(|a, _, w, cx| {
-                                a.coverage_dialog(coverage::File::Workbook, w, cx)
+                        Button::new("cancel-job")
+                            .outline()
+                            .label(if stopping { "Ruším…" } else { "Zrušiť" })
+                            .disabled(stopping || j.stop.is_committing())
+                            .on_click(cx.listener(|a, _, _, cx| {
+                                if let Some(j) = &a.job {
+                                    j.stop.cancel();
+                                    cx.notify();
+                                }
                             })),
                     ),
-            );
-        }
-        if self
-            .current_outputs()
-            .iter()
-            .all(|f| value(f, cx).is_empty())
-        {
-            v = v.child(
-                note("Uložia sa vedľa prvého vstupného CSV.", p)
-                    .text_size(px(12.))
-                    .mt_1(),
-            );
+            )
+            .child(self.phases(&j.steps, j.start.elapsed().as_secs_f64(), false, p))
+    }
+    fn reset_page(&self, cx: &Cx) -> Div {
+        let p = Palette::new(cx);
+        let title = if self.closing {
+            "Ukončiť aplikáciu?"
+        } else {
+            "Začať nové meranie?"
+        };
+        let sub = if self.closing {
+            "Po zatvorení sa neuložené výsledky stratia."
+        } else {
+            "Zoznam súborov a výber na mape sa vyprázdnia. Súbory na disku zostanú nezmenené."
+        };
+        col()
+            .gap_4()
+            .child(intro(title, sub, p))
+            .when(self.unsaved(), |v| {
+                v.child(notice("Výsledky ste ešte neuložili. Ak si ich chcete ponechať, vráťte sa k nim a vyberte Uložiť výsledky.", true, p)).child(
+                    row().child(
+                        self.jump(
+                            "reset-review",
+                            Glyph::ChartColumn,
+                            "Vrátiť sa k výsledkom",
+                            Page::Results,
+                            cx,
+                        )
+                        .outline(),
+                    ),
+                )
+            })
+            .when(!self.closing, |v| v.child(note("Pri opakovaní zachováme typ merania, technológiu, prahy, korekcie a veľkosť zón alebo polomer. Filtre, stĺpce, čas a cesty nastavíme nanovo.", p)))
+            .child(
+                row()
+                    .gap_3()
+                    .child(
+                        Button::new("reset-discard")
+                            .outline()
+                            .label(if self.closing {
+                                "Zavrieť bez uloženia"
+                            } else {
+                                "Začať odznova"
+                            })
+                            .on_click(cx.listener(|a, _, w, cx| a.reset(false, w, cx))),
+                    )
+                    .when(!self.closing, |v| {
+                        v.child(
+                            Button::new("reset-reuse")
+                                .primary()
+                                .label("Použiť nastavenia")
+                                .on_click(cx.listener(|a, _, w, cx| a.reset(true, w, cx))),
+                        )
+                    }),
+            )
+    }
+
+    fn problem(&self, message: &str, cx: &Cx) -> Div {
+        let p = Palette::new(cx);
+        let detail = message.to_string();
+        let advice = match self.page {
+            Page::Output => {
+                "Zatvorte otvorený výstup v Exceli alebo zvoľte iný názov a skúste znova. Výpočet zostal v aplikácii."
+            }
+            Page::Review => {
+                "Opravte označený vstup a zopakujte kontrolu. Pôvodné merania zostali nezmenené."
+            }
+            Page::Settings => "Skontrolujte označené pole alebo sa vráťte ku kontrole dát.",
+            _ => "Opravte údaj a zopakujte posledný krok.",
+        };
+        row()
+            .items_start()
+            .gap_3()
+            .p_3()
+            .bg(p.error.opacity(0.08))
+            .rounded(px(11.))
+            .child(icon(Glyph::CircleAlert, 20., p.error))
+            .child(
+                col()
+                    .flex_1()
+                    .gap_1()
+                    .child(label(detail.clone()).text_color(p.error))
+                    .child(note(advice, p)),
+            )
+            .child(
+                tool("copy-error", Glyph::Copy, "Skopírovať podrobnosti chyby").on_click(
+                    cx.listener(move |a, _, _, cx| {
+                        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(detail.clone()));
+                        a.flash("Podrobnosti chyby sú skopírované.", cx);
+                    }),
+                ),
+            )
+            .child(
+                tool("dismiss-error", Glyph::X, "Zavrieť hlásenie").on_click(cx.listener(
+                    |a, _, _, cx| {
+                        a.error = None;
+                        cx.notify();
+                    },
+                )),
+            )
+    }
+    fn footer(&self, cx: &Cx) -> Div {
+        let p = Palette::new(cx);
+        let mut v = row()
+            .gap_3()
+            .flex_shrink_0()
+            .border_t_1()
+            .border_color(p.line)
+            .py(px(if self.compact { 10. } else { 16. }))
+            .child(
+                action(
+                    "back",
+                    Glyph::ArrowLeft,
+                    if self.page == Page::Reset {
+                        "Zrušiť"
+                    } else {
+                        "Späť"
+                    },
+                )
+                .large()
+                .ghost()
+                .disabled(self.locked())
+                .on_click(cx.listener(|a, _, _, cx| a.back(cx))),
+            )
+            .child(spring());
+        match self.page {
+            Page::Files => {
+                if let Some(hint) = self.file_hint(cx) {
+                    v = v
+                        .child(icon(Glyph::CircleDashed, 17., p.subtle))
+                        .child(note(hint, p));
+                } else {
+                    v = v.child(
+                        action("inspect", Glyph::ArrowRight, "Skontrolovať dáta")
+                            .large()
+                            .primary()
+                            .disabled(self.locked())
+                            .on_click(cx.listener(|a, _, w, cx| a.check(w, cx))),
+                    );
+                }
+            }
+            Page::Review => match self.checked_now(cx) {
+                None => {
+                    v = v.child(
+                        action("recheck", Glyph::RefreshCw, "Zopakovať kontrolu")
+                            .large()
+                            .primary()
+                            .disabled(self.locked() || self.loading)
+                            .on_click(cx.listener(|a, _, w, cx| a.check(w, cx))),
+                    )
+                }
+                Some(checked) if checked.report.blocked.is_some() => {
+                    v = v.child(
+                        self.jump(
+                            "fix-inputs",
+                            Glyph::Files,
+                            "Opraviť vstupy",
+                            Page::Files,
+                            cx,
+                        )
+                        .large()
+                        .primary(),
+                    );
+                }
+                Some(checked) => {
+                    let warn = checked.report.needs_confirmation();
+                    if warn {
+                        v = v.child(
+                            note(
+                                if self.compact {
+                                    "S upozorneniami"
+                                } else {
+                                    "Skontrolujte dosah na výsledok."
+                                },
+                                p,
+                            )
+                            .text_color(p.warn),
+                        );
+                    }
+                    v = v.child(
+                        action(
+                            "continue",
+                            Glyph::ArrowRight,
+                            if warn {
+                                "Pokračovať s upozorneniami"
+                            } else {
+                                "Prejsť na nastavenia"
+                            },
+                        )
+                        .when(warn, |b| b.large().outline())
+                        .when(!warn, |b| b.large().primary())
+                        .disabled(self.locked())
+                        .on_click(cx.listener(|a, _, _, cx| a.accept_check(cx))),
+                    );
+                }
+            },
+            Page::Settings => {
+                if self.unsaved() {
+                    v = v.child(
+                        note("Nový výpočet nahradí neuložený výsledok.", p).text_color(p.warn),
+                    );
+                }
+                v = v.child(
+                    action(
+                        "process",
+                        Glyph::Play,
+                        if self.checked_now(cx).is_some_and(|c| c.accepted) {
+                            "Vypočítať výsledky"
+                        } else {
+                            "Skontrolovať a vypočítať"
+                        },
+                    )
+                    .large()
+                    .primary()
+                    .disabled(self.locked() || self.loading)
+                    .on_click(cx.listener(|a, _, w, cx| a.start(w, cx))),
+                );
+            }
+            Page::Results => {
+                if let Some(done) = &self.result {
+                    let same = self.current_result(cx);
+                    if !same {
+                        v = v.child(
+                            self.jump(
+                                "results-fix",
+                                Glyph::SlidersHorizontal,
+                                "Nastavenia",
+                                Page::Settings,
+                                cx,
+                            )
+                            .outline(),
+                        );
+                    }
+                    v = v.child(
+                        self.jump(
+                            "paths",
+                            Glyph::Download,
+                            if !same {
+                                "Uložiť pôvodný výpočet"
+                            } else if done.saved.is_empty() {
+                                "Uložiť výsledky"
+                            } else {
+                                "Uložiť znova"
+                            },
+                            Page::Output,
+                            cx,
+                        )
+                        .large()
+                        .when(done.map.is_some(), |b| b.outline())
+                        .when(done.map.is_none(), |b| b.primary()),
+                    );
+                    if done.map.is_some() {
+                        v = v.child(
+                            self.jump("results-map", Glyph::Map, "Pozrieť na mape", Page::Map, cx)
+                                .large()
+                                .primary(),
+                        );
+                    }
+                }
+            }
+            Page::Output => {
+                if !self.collisions.is_empty() {
+                    v = v
+                        .child(
+                            Button::new("keep-existing")
+                                .outline()
+                                .label("Zmeniť cestu")
+                                .on_click(cx.listener(|a, _, _, cx| {
+                                    a.collisions.clear();
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            action(
+                                "confirm-replace",
+                                Glyph::FileOutput,
+                                "Prepísať uvedené súbory",
+                            )
+                            .large()
+                            .primary()
+                            .on_click(cx.listener(|a, _, _, cx| a.save(true, cx))),
+                        );
+                } else {
+                    v = v.child(
+                        action(
+                            "export",
+                            Glyph::Download,
+                            if self.error.is_some() {
+                                "Skúsiť znova"
+                            } else {
+                                "Uložiť súbory"
+                            },
+                        )
+                        .large()
+                        .primary()
+                        .disabled(self.locked())
+                        .on_click(cx.listener(|a, _, _, cx| a.save(false, cx))),
+                    );
+                }
+            }
+            Page::Filters | Page::Mapping | Page::Time => {
+                v = v.child(
+                    action("recheck", Glyph::RefreshCw, "Skontrolovať dáta")
+                        .large()
+                        .primary()
+                        .disabled(self.locked() || self.loading)
+                        .on_click(cx.listener(|a, _, w, cx| a.check(w, cx))),
+                );
+            }
+            _ => {}
         }
         v
     }
-    pub(super) fn run_bar(&self, cx: &Cx) -> Div {
+
+    fn content(&self, cx: &Cx) -> Div {
         let p = Palette::new(cx);
-        let mut body = col()
-            .flex_shrink_0()
-            .gap(px(11.))
-            .p(px(if self.compact { 14. } else { 22. }))
-            .border_t_1()
-            .border_color(p.line)
-            .bg(p.panel);
-        if let Some(job) = &self.job {
-            let stopping = job.stop.is_cancelled();
-            let committing = job.stop.is_committing();
-            let status = if stopping {
-                "Ruším spracovanie…".to_string()
-            } else if committing {
-                "Ukladám výstupy…".to_string()
-            } else {
-                format!("Spracúvam · {} %", job.percent)
-            };
-            body = body
-                .child(row().child(label(job.phase)).child(spring()).child(note(
-                    format!("{:.1} s", job.start.elapsed().as_secs_f32()),
-                    p,
-                )))
+        let body = if let Some(j) = &self.job {
+            self.progress_page(j, cx)
+        } else {
+            match self.page {
+                Page::Welcome => self.welcome(cx),
+                Page::Files => self.files_page(cx),
+                Page::Review => self.review_page(cx),
+                Page::Settings => self.settings_page(cx),
+                Page::Mapping => self.mapping_page(cx),
+                Page::Filters => self.filter_page(cx),
+                Page::Time => self.time_page(cx),
+                Page::Log => self.log_page(cx),
+                Page::About => self.about_page(cx),
+                Page::Output => self.output_page(cx),
+                Page::Results => self.result_page(cx),
+                Page::Help => self.help_page(cx),
+                Page::Reset => self.reset_page(cx),
+                Page::Map => unreachable!(),
+            }
+        };
+        let pad = px(if self.compact { 20. } else { 38. });
+        let column = || {
+            col()
+                .w_full()
+                .max_w(px(if self.page == Page::Welcome {
+                    856.
+                } else {
+                    918.
+                }))
+                .px(pad)
+        };
+        row().size_full().items_start().child(self.rail(cx)).child(
+            col()
+                .flex_1()
+                .h_full()
+                .min_h_0()
+                .child(self.header(cx))
                 .child(
-                    div().rounded_full().w_full().h(px(5.)).bg(p.line).child(
-                        div()
-                            .rounded_full()
-                            .h_full()
-                            .bg(p.accent)
-                            .w(relative(job.percent as f32 / 100.)),
-                    ),
+                    col()
+                        .id(("page-scroll", self.page as usize))
+                        .flex_1()
+                        .min_h_0()
+                        .test_support()
+                        .child(
+                            col()
+                                .id("scroll-inner")
+                                .flex_1()
+                                .min_h_0()
+                                .items_center()
+                                .when(self.page == Page::Welcome, |v| v.child(spring()))
+                                .child(
+                                    column()
+                                        .pt(px(if self.compact { 7. } else { 19. }))
+                                        .pb(px(24.))
+                                        .flex_shrink_0()
+                                        .child(body),
+                                )
+                                .when(self.page == Page::Welcome, |v| {
+                                    v.child(spring()).child(spring())
+                                })
+                                .overflow_y_scrollbar(),
+                        ),
                 )
                 .child(
-                    row()
-                        .h(px(42.))
-                        .gap_2()
-                        .child(label(status).text_color(p.accent))
-                        .child(spring())
-                        .child(
-                            Button::new("cancel-job")
-                                .outline()
-                                .label("Zrušiť")
-                                .accessibility_label("Zrušiť spracovanie")
-                                .disabled(stopping || committing)
-                                .on_click(cx.listener(|app, _, _, cx| {
-                                    if let Some(job) = &app.job {
-                                        job.stop.cancel();
-                                        cx.notify();
-                                    }
-                                })),
-                        ),
-                );
-        } else {
-            let condition = self.config(cx);
-            let ready = condition.is_ok();
-            if let Some(e) = &self.error {
-                body = body.child(
-                    row()
-                        .items_start()
-                        .gap_2()
-                        .child(icon(Glyph::CircleAlert, 17., p.error))
-                        .child(
-                            note(e.clone(), p)
-                                .text_color(p.error)
-                                .flex_1()
-                                .line_clamp(4),
-                        )
-                        .child(
-                            tool("dismiss-error", Glyph::X, "Zavrieť")
-                                .small()
-                                .on_click(cx.listener(|a, _, _, cx| a.change(cx))),
-                        ),
-                );
-            } else {
-                let desc = condition.err().map_or_else(
-                    || "Pripravené na spracovanie".to_string(),
-                    |e| e.to_string(),
-                );
-                body = body.child(
-                    row()
-                        .gap_2()
-                        .child(icon(
-                            if ready {
-                                Glyph::CircleCheck
-                            } else {
-                                Glyph::CircleDashed
-                            },
-                            16.,
-                            if ready { p.accent } else { p.subtle },
-                        ))
-                        .child(
-                            note(desc, p)
-                                .min_w_0()
-                                .flex_1()
-                                .line_clamp(3)
-                                .text_color(if ready { p.accent } else { p.subtle }),
-                        ),
-                );
-            }
-            body = body.child(
-                action("process", Glyph::Play, "Spustiť spracovanie")
-                    .primary()
-                    .w_full()
-                    .h(px(43.))
-                    .disabled(!ready || self.locked())
-                    .on_click(cx.listener(|a, _, w, cx| a.start(w, cx))),
-            );
-        }
-        body
-    }
-    fn sidebar(&self, cx: &Cx) -> Div {
-        let p = Palette::new(cx);
-        col()
-            .w(px(if self.compact { 324. } else { 355. }))
-            .flex_shrink_0()
-            .min_h_0()
-            .bg(p.panel)
-            .border_l_1()
-            .border_color(p.line)
-            .child(
-                col()
-                    .id("options-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        col()
-                            .flex_shrink_0()
-                            .p(px(if self.compact { 14. } else { 22. }))
-                            .gap(px(if self.compact { 10. } else { 21. }))
-                            .child(self.geometry(cx))
-                            .child(rule(p))
-                            .child(self.destinations(cx)),
-                    )
-                    .overflow_y_scrollbar(),
-            )
-            .child(self.run_bar(cx))
+                    col().items_center().flex_shrink_0().child(
+                        column()
+                            .when_some(self.message.as_ref(), |v, (msg, _)| {
+                                v.child(notice(msg.clone(), false, p).mb_2())
+                            })
+                            .when_some(
+                                self.error.as_ref().filter(|_| {
+                                    !matches!(
+                                        self.page,
+                                        Page::Log | Page::About | Page::Help | Page::Reset
+                                    )
+                                }),
+                                |v, err| {
+                                    v.child(
+                                        col()
+                                            .id("problem")
+                                            .max_h(px(128.))
+                                            .mb_2()
+                                            .child(self.problem(err, cx))
+                                            .overflow_y_scrollbar(),
+                                    )
+                                },
+                            )
+                            .when(self.page != Page::Welcome && self.job.is_none(), |v| {
+                                v.child(self.footer(cx))
+                            }),
+                    ),
+                ),
+        )
     }
 }
+
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Cx) -> impl IntoElement {
         if std::mem::take(&mut self.focus_page) {
@@ -639,21 +926,40 @@ impl Render for Desktop {
             .text_size(px(14.))
             .line_height(px(20.))
             .on_action(cx.listener(|a, _: &OpenCsv, w, cx| {
+                if a.locked() {
+                    return;
+                }
                 a.navigate(Page::Files, cx);
                 a.pick(List::Main, w, cx)
             }))
             .on_action(cx.listener(|a, _: &Run, w, cx| a.start(w, cx)))
-            .on_action(cx.listener(|a, _: &ShowLog, _, cx| a.navigate(Page::Log, cx)))
-            .on_action(cx.listener(|a, _: &About, _, cx| a.navigate(Page::About, cx)))
-            .on_action(cx.listener(|a, _: &Quit, _, cx| {
+            .on_action(cx.listener(|a, _: &ShowLog, _, cx| {
                 if !a.locked() {
-                    cx.quit()
-                } else {
-                    a.flash("Počkaj na dokončenie spracovania.", cx)
+                    a.navigate(Page::Log, cx)
                 }
             }))
-            .on_key_down(cx.listener(|a, e: &KeyDownEvent, _, cx| {
+            .on_action(cx.listener(|a, _: &About, _, cx| {
+                if !a.locked() {
+                    a.navigate(Page::About, cx)
+                }
+            }))
+            .on_action(cx.listener(|a, _: &Quit, _, cx| {
+                if a.unsaved() && !a.locked() {
+                    a.ask_reset(true, cx);
+                } else if !a.locked() {
+                    cx.quit()
+                } else {
+                    a.flash("Počkajte na dokončenie spracovania.", cx)
+                }
+            }))
+            .on_key_down(cx.listener(|a, e: &KeyDownEvent, w, cx| {
                 if a.page == Page::Map {
+                    if a.zone_search.read(cx).focus_handle(cx).is_focused(w) {
+                        if e.keystroke.key == "escape" {
+                            a.focus.focus(w, cx);
+                        }
+                        return;
+                    }
                     match e.keystroke.key.as_str() {
                         "escape" => a.close_map(cx),
                         "left" => a.move_map_selection(-1, cx),
@@ -668,23 +974,19 @@ impl Render for Desktop {
                     }
                     return;
                 }
-                if e.keystroke.key == "escape"
-                    && matches!(
-                        a.page,
-                        Page::Log | Page::About | Page::Results | Page::Output
-                    )
-                {
-                    a.navigate(a.previous, cx)
+                if e.keystroke.key == "escape" {
+                    a.back(cx);
                 }
             }))
-            .child(self.header(cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.content(cx))
-                    .when(self.page != Page::Map, |v| v.child(self.sidebar(cx))),
-            )
+            .child(if self.page == Page::Map {
+                col()
+                    .size_full()
+                    .child(self.map_page(cx))
+                    .when_some(self.message.as_ref(), |v, (message, _)| {
+                        v.child(notice(message.clone(), false, p))
+                    })
+            } else {
+                self.content(cx)
+            })
     }
 }

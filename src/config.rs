@@ -12,7 +12,7 @@ where
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[derive(PartialEq, Debug, Clone, Deserialize, Serialize, Default)]
 #[serde(default)]
 pub struct CustomOperator {
     pub mcc: String,
@@ -25,7 +25,7 @@ pub struct TimeWindow {
     pub start: String,
     pub end: String,
 }
-#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[derive(PartialEq, Debug, Clone, Deserialize, Serialize, Default)]
 #[serde(default)]
 pub struct FrequencyInput {
     pub file_path: String,
@@ -72,7 +72,7 @@ impl Technology {
 }
 
 /// Additional raw measurements for an NSA anchor or a combined report.
-#[derive(Debug, Default, Clone, Deserialize, Serialize)]
+#[derive(PartialEq, Debug, Default, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Companion {
     pub input_file_paths: Vec<String>,
@@ -82,7 +82,7 @@ pub struct Companion {
     pub use_sinr: Option<bool>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(PartialEq, Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CoverageOptions {
     pub technology: Technology,
@@ -131,7 +131,7 @@ impl Default for CoverageOptions {
         }
     }
 }
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(PartialEq, Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Config {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -353,5 +353,30 @@ pub struct Summary {
 impl TimeWindow {
     pub fn validate(&self) -> Result<()> {
         crate::timing::windows(std::slice::from_ref(self)).map(|_| ())
+    }
+}
+
+impl Config {
+    /// Compare only the calculation, independently of the chosen export paths.
+    pub fn same_calculation(&self, other: &Self) -> bool {
+        let mut candidate = self.clone();
+        candidate
+            .output_zones_file_path
+            .clone_from(&other.output_zones_file_path);
+        candidate
+            .output_stats_file_path
+            .clone_from(&other.output_stats_file_path);
+        candidate
+            .frequency_5g_output_path
+            .clone_from(&other.frequency_5g_output_path);
+        candidate
+            .frequency_lte_output_path
+            .clone_from(&other.frequency_lte_output_path);
+        candidate
+            .coverage
+            .workbook_path
+            .clone_from(&other.coverage.workbook_path);
+        candidate.output_suffix.clone_from(&other.output_suffix);
+        &candidate == other
     }
 }

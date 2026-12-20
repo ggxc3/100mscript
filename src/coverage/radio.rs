@@ -321,52 +321,89 @@ struct Valid {
     quality: Option<f64>,
 }
 impl Columns {
-    fn parse(&self, r: &Row, p: Profile) -> std::result::Result<Valid, &'static str> {
+    fn parse(&self, r: &Row, p: Profile) -> std::result::Result<Valid, Rejection> {
+        let invalid = Rejection::new;
         let m = &self.map;
         let read = |i| number(r.get(i));
-        let lat = read(m.lat)
-            .filter(|v| v.abs() <= 90.)
-            .ok_or("neplatná šírka GPS")?;
-        let lon = read(m.lon)
-            .filter(|v| v.abs() <= 180.)
-            .ok_or("neplatná dĺžka GPS")?;
+        let lat = read(m.lat).filter(|v| v.abs() <= 90.).ok_or(invalid(
+            m.lat,
+            "neplatná šírka GPS",
+            "Zemepisná šírka musí byť od −90 do 90 stupňov.",
+        ))?;
+        let lon = read(m.lon).filter(|v| v.abs() <= 180.).ok_or(invalid(
+            m.lon,
+            "neplatná dĺžka GPS",
+            "Zemepisná dĺžka musí byť od −180 do 180 stupňov.",
+        ))?;
         if lat == 0. && lon == 0. {
-            return Err("nulová poloha GPS");
+            return Err(invalid(
+                m.lat,
+                "nulová poloha GPS",
+                "Obe súradnice majú hodnotu 0. Overte polohu v zdroji.",
+            ));
         }
-        let power = read(m.rsrp).ok_or("chýba alebo je chybný výkon")?;
+        let power = read(m.rsrp).ok_or(invalid(
+            m.rsrp,
+            "chýba alebo je chybný výkon",
+            "Očakávame číselný výkon v dBm.",
+        ))?;
         if matches!(p.tech, Technology::Gsm | Technology::Lte) && power >= 40. {
-            return Err("výkon aspoň 40 dBm");
+            return Err(invalid(
+                m.rsrp,
+                "výkon aspoň 40 dBm",
+                "Výkon pri GSM a LTE musí byť nižší ako 40 dBm.",
+            ));
         }
         if p.tech == Technology::Gsm
             && p.both_gsm
-            && self
+            && let Some(&i) = self
                 .powers
                 .iter()
-                .any(|&i| read(i).is_none_or(|v| v >= 40.))
+                .find(|&&i| read(i).is_none_or(|v| v >= 40.))
         {
-            return Err("chybný TotalPower alebo SCHPower");
+            return Err(invalid(
+                i,
+                "chybný TotalPower alebo SCHPower",
+                "Oba výkony GSM musia byť čísla nižšie ako 40 dBm.",
+            ));
         }
         if let Some(max) = p.speed
             && !r.get(self.speed).trim().is_empty()
             && read(self.speed).is_none_or(|v| v < 0. || v > max)
         {
-            return Err("neplatná alebo privysoká rýchlosť");
+            return Err(Rejection::speed(self.speed, max));
         }
         let quality = read(m.sinr);
         if p.quality.is_some() && quality.is_none() {
-            return Err("chýba alebo je chybný SINR");
+            return Err(invalid(
+                m.sinr,
+                "chýba alebo je chybný SINR",
+                "Očakávame číselnú kvalitu signálu v dB.",
+            ));
         }
         let pci = if p.tech == Technology::Gsm {
             None
         } else {
-            Some(read(m.pci).and_then(integer).ok_or("neplatné PCI")?)
+            Some(read(m.pci).and_then(integer).ok_or(invalid(
+                m.pci,
+                "neplatné PCI",
+                "Očakávame celé číslo od 0 do 65 535.",
+            ))?)
         };
         let frequency = read(m.freq)
             .filter(|n| n.fract() == 0. && (0. ..=9_007_199_254_740_991.).contains(n))
-            .ok_or("neplatná frekvencia alebo kanál")? as u64;
+            .ok_or(invalid(
+                m.freq,
+                "neplatná frekvencia alebo kanál",
+                "Očakávame nezáporné celé číslo.",
+            ))? as u64;
         let hz = read(self.hz).filter(|v| *v > 0.);
         if m.freq == self.hz && hz.is_none() {
-            return Err("neplatná frekvencia v Hz");
+            return Err(invalid(
+                self.hz,
+                "neplatná frekvencia v Hz",
+                "Frekvencia v Hz musí byť väčšia ako nula.",
+            ));
         }
         Ok(Valid {
             gps: Point(lon, lat),
@@ -391,6 +428,7 @@ impl Loader<'_> {
         p: Profile,
         stage: (usize, usize),
         diagnostics: &mut Diagnostics,
+        review: Option<(&mut Review, &[String])>,
     ) -> Result<Batch> {
         let Self { c, rules, progress } = *self;
         let mut table = read_files(paths, c, progress, ("Načítanie meraní", stage.0, stage.1))?;
@@ -454,6 +492,12 @@ impl Loader<'_> {
         let compiled = (0..paths.len())
             .map(|i| filters::Rules::new(&table, rules, Some(i)))
             .collect::<Result<Vec<_>>>()?;
+        let mut review = review;
+        if let Some((report, _)) = &mut review {
+            report.read = table.rows.len();
+            report.source_rows = vec![0; paths.len()];
+        }
+        let mut probes = None;
         let skipped: HashSet<_> = c.excluded_original_rows.iter().copied().collect();
         let primary = p.tech == c.coverage.technology;
         let mut samples = Vec::new();
@@ -464,14 +508,20 @@ impl Loader<'_> {
             if index.is_multiple_of(4096) {
                 progress.stop.check()?;
             }
+            if let Some((report, _)) = &mut review {
+                report.source_rows[r.source] += 1;
+            }
             if primary && skipped.contains(&r.original) {
                 continue;
             }
             let col = &columns[r.source];
             let parsed = match col.parse(r, p) {
                 Ok(v) => v,
-                Err(reason) => {
-                    diagnostics.reject(p.tech, &paths[r.source], r.original, reason);
+                Err(invalid) => {
+                    if let Some((report, _)) = &mut review {
+                        invalid.record(report, &table.schemas[r.source].columns, paths, r);
+                    }
+                    diagnostics.reject(p.tech, &paths[r.source], r.original, invalid.reason);
                     continue;
                 }
             };
@@ -484,6 +534,10 @@ impl Loader<'_> {
                 &mut targets,
             )?;
             if targets.is_empty() {
+                if let Some((report, inactive)) = &mut review {
+                    let probes = probes.get_or_insert_with(|| Probes::new(&table, c, inactive));
+                    probes.missing(report, r, &col.map, parsed.hz, &paths[r.source]);
+                }
                 diagnostics.reject(
                     p.tech,
                     &paths[r.source],
@@ -517,5 +571,89 @@ impl Loader<'_> {
             points: Default::default(),
         };
         Ok(Batch { ds, columns, data })
+    }
+}
+
+/// Try one inactive file at a time in the real priority order. Never use an
+/// operator guessed from a file name or from a hard-coded frequency band.
+struct Probes {
+    alternatives: Vec<(String, Vec<filters::Rules>)>,
+    targets: Vec<Network>,
+}
+
+impl Probes {
+    fn new(t: &Table, c: &Config, inactive: &[String]) -> Self {
+        let active = c.filter_paths.as_deref().unwrap_or_default();
+        let mut alternatives = vec![];
+        for path in unique(inactive, "") {
+            if active.contains(&path) {
+                continue;
+            }
+            let mut paths = active.to_vec();
+            paths.push(path.clone());
+            // A disabled, unreadable or incompatible rule must not make
+            // an otherwise valid measurement impossible to process.
+            let Ok(rules) = filters::load(&paths) else {
+                continue;
+            };
+            let compiled = (0..t.schemas.len())
+                .map(|i| filters::Rules::new(t, &rules, Some(i)))
+                .collect::<Result<Vec<_>>>();
+            if let Ok(compiled) = compiled {
+                alternatives.push((path, compiled));
+            }
+        }
+        Self {
+            alternatives,
+            targets: vec![],
+        }
+    }
+
+    fn missing(&mut self, report: &mut Review, r: &Row, m: &Mapping, hz: Option<f64>, file: &str) {
+        report.unassigned += 1;
+        let example = || Unassigned {
+            file: file.into(),
+            row: r.original,
+            hz,
+            mcc: r.get(m.mcc).trim().chars().take(24).collect(),
+            mnc: r.get(m.mnc).trim().chars().take(24).collect(),
+        };
+        let mut matched = None;
+        for (path, compiled) in &self.alternatives {
+            if networks(r, m, &compiled[r.source], hz, false, &mut self.targets).is_err()
+                || self.targets.is_empty()
+            {
+                continue;
+            }
+            // Ambiguous repairs require the user to select rules manually.
+            if self.targets.len() != 1 || matched.is_some() {
+                matched = None;
+                break;
+            }
+            matched = Some((path, self.targets[0]));
+        }
+        let Some((path, network)) = matched else {
+            if report.examples.len() < 3 {
+                report.examples.push(example());
+            }
+            return;
+        };
+        let idx = report
+            .suggestions
+            .iter()
+            .position(|v| v.path == *path && v.network == network)
+            .unwrap_or_else(|| {
+                report.suggestions.push(RuleSuggestion {
+                    path: path.clone(),
+                    network,
+                    ..Default::default()
+                });
+                report.suggestions.len() - 1
+            });
+        let suggestion = &mut report.suggestions[idx];
+        suggestion.recovered += 1;
+        if suggestion.examples.len() < 3 {
+            suggestion.examples.push(example());
+        }
     }
 }

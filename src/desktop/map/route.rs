@@ -6,7 +6,11 @@ impl Desktop {
         if self.task != Mode::Coverage
             || self.zone != 0
             || !self.same_import(done, cx)
-            || !self.sources.iter().map(|s| &s.path).eq(&done.sources)
+            || !self
+                .sources
+                .iter()
+                .map(|s| &s.path)
+                .eq(&done.config().input_file_paths)
             || done.route != self.route_inputs(cx)
         {
             return note("Pre výber rozsahu znovu spracuj aktuálnu trasu.", p);
@@ -63,7 +67,10 @@ impl Desktop {
                 let Ok([date, time]) = local_fields(from) else {
                     continue;
                 };
-                let title = format!("{} · {date} {time}", filename(&done.sources[source]));
+                let title = format!(
+                    "{} · {date} {time}",
+                    filename(&done.config().input_file_paths[source])
+                );
                 box_ = box_.child(
                     row()
                         .gap_2()
@@ -97,7 +104,10 @@ impl Desktop {
                                                     });
                                                 }
                                                 a.navigate(Page::Time, cx);
-                                                a.flash("Skontroluj časy a potvrď interval.", cx);
+                                                a.flash(
+                                                    "Skontrolujte časy a potvrďte interval.",
+                                                    cx,
+                                                );
                                             }
                                             _ => a.fail("Čas sa nedá previesť na miestny dátum."),
                                         }

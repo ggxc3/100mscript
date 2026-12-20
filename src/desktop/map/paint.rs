@@ -222,6 +222,8 @@ impl Scene {
             {
                 let opacity = if matches!(m.reading, Reading::Generated) {
                     0.06
+                } else if plot.task == Mode::Area && self.raw.is_none() && span < 135. {
+                    if active { 0.94 } else { 0.74 }
                 } else if active {
                     0.22
                 } else {
@@ -274,11 +276,33 @@ impl Scene {
                     continue;
                 }
                 let color = Outcome::of(m.reading, plot.filters, plot.indoor).color(p);
-                dot(w, at, radius + 1., p.bg, round);
-                dot(w, at, radius, color, round);
                 let gap = matches!(m.reading, Reading::Generated);
+                let full_cell = self.shapes
+                    && self.raw.is_none()
+                    && plot.task == Mode::Area
+                    && (9.0..135.0).contains(&(view.scale * plot.size_m));
+                if !full_cell {
+                    dot(w, at, radius + 1., p.bg, round);
+                    dot(w, at, radius, color, round);
+                }
                 if gap {
+                    if full_cell {
+                        dot(w, at, 4., color, false);
+                    }
                     dot(w, at, radius * 0.56, p.panel, round);
+                } else if radius >= 3.3 || full_cell {
+                    let mark = Hsla::from(rgb(if p.dark { 0x172b28 } else { 0xffffff }));
+                    match Outcome::of(m.reading, plot.filters, plot.indoor) {
+                        Outcome::Good => dot(w, at, 1.8, mark, true),
+                        Outcome::Poor => w.paint_quad(fill(
+                            Bounds::new(
+                                point(at.x - px(3.), at.y - px(0.9)),
+                                size(px(6.), px(1.8)),
+                            ),
+                            mark,
+                        )),
+                        _ => {}
+                    }
                 }
                 if !self.inspect_raw
                     && plot.selected == i

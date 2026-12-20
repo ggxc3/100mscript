@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="178" height="108" viewBox="0 0 178 108" fill="none">
+<ellipse cx="89" cy="77" rx="61" ry="13" fill="#26473f" opacity=".08"/>
+<path d="M9 54L89 87L169 54V62Q169 65 164 67L96 95Q89 98 82 95L14 67Q9 65 9 62Z" fill="#d5ac71"/>
+<path d="M89 87L169 54V62Q169 65 164 67L96 95L89 97Z" fill="#173637" opacity=".13"/>
+<path d="M13 51L82 23Q89 20 96 23L165 51Q173 54 165 58L96 87Q89 90 82 87L13 58Q5 54 13 51" fill="#f1dcad"/>
+<path d="M32 46L86 24L151 50L99 72Z" fill="#f3e7c2"/>
+<ellipse cx="92" cy="55" rx="48" ry="20" fill="#fdf1d9" stroke="#c8954c" stroke-dasharray="4 3"/>
+<ellipse cx="92" cy="55" rx="29" ry="12" fill="#f7cf92" stroke="#e1a656"/>
+<ellipse cx="92" cy="55" rx="16" ry="6" fill="#e59d61"/>
+<g transform="translate(38 54) scale(0.92)">
+<ellipse cy="1" cx="3" rx="8" ry="3" fill="#325345" opacity=".14"/>
+<path d="M0 -9V0" stroke="#99603d" stroke-width="2.5"/>
+<path d="M0 -29L-8 -8Q-4 -1 8 -8Z" fill="#137c66"/>
+<path d="M0 -29L-8 -8Q-7 -6 0 -5Z" fill="white" opacity=".25"/>
+<path d="M0 -23L-6 -13L2 -15L6 -13Z" fill="#137c66"/>
+</g>
+<g transform="translate(51 58) scale(0.68)">
+<ellipse cy="1" cx="3" rx="8" ry="3" fill="#325345" opacity=".14"/>
+<path d="M0 -9V0" stroke="#99603d" stroke-width="2.5"/>
+<path d="M0 -29L-8 -8Q-4 -1 8 -8Z" fill="#329478"/>
+<path d="M0 -29L-8 -8Q-7 -6 0 -5Z" fill="white" opacity=".25"/>
+<path d="M0 -23L-6 -13L2 -15L6 -13Z" fill="#329478"/>
+</g>
+<g transform="translate(133 48) scale(0.85)">
+<ellipse cy="1" cx="3" rx="8" ry="3" fill="#325345" opacity=".14"/>
+<path d="M0 -9V0" stroke="#99603d" stroke-width="2.5"/>
+<path d="M0 -29L-8 -8Q-4 -1 8 -8Z" fill="#137c66"/>
+<path d="M0 -29L-8 -8Q-7 -6 0 -5Z" fill="white" opacity=".25"/>
+<path d="M0 -23L-6 -13L2 -15L6 -13Z" fill="#137c66"/>
+</g>
+<g transform="translate(92 54) scale(1.31)">
+<ellipse cy="1" rx="11" ry="4" fill="#163a49" opacity=".21"/>
+<path d="M0 -1C-5 -7 -12.5 -16 -12.5 -24A12.5 12.5 0 1 1 12.5 -24C12.5 -16 5 -7 0 -1Z" fill="#df6734" stroke="white" stroke-width="2.5"/>
+<circle cy="-24" r="4.6" fill="white"/>
+</g>
+</svg>

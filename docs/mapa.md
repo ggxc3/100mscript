@@ -2,7 +2,7 @@
 
 [Začiatok](../README.md) · [Pokrytie](pokrytie.md) · [Pôvodné zóny a frekvencie](spracovanie.md)
 
-**Pridaj CSV a otvor kartu Mapa vedľa Časových výrezov.** Merania môžeš pretiahnuť aj priamo na mapu. Na základnú kontrolu stačia dva stĺpce GPS. Otvorenie mapy nič neexportuje.
+V kroku **Súbory** použite **Ukázať na mape** (pri menšom okne **Mapa**). CSV môžete pretiahnuť aj priamo na mapu. Na základnú kontrolu stačia dva stĺpce GPS. Otvorenie mapy nič neexportuje.
 
 | Pohľad | Čo skontroluješ |
 |---|---|
@@ -10,16 +10,20 @@
 | **Výsledky** | Ako dopadol posledný úspešný výpočet. Vyber sieť, prípadne aj technológiu a prostredie **Vonku** alebo **Vnútri**. |
 | **Spolu** | Kde sa voči výsledkom nachádzajú pôvodné merania. Modré body vyberáš v časti **Vstupné CSV**. Zvolená sieť výsledku sa tým nemení. |
 
-Z karty **Výsledky** sa otvorí priamo výsledková mapa. Odtiaľ môžeš prepnúť na **Spolu**. Ak je tlačidlo nedostupné, skontroluj, či výpočet vytvoril aspoň jeden bod a či sa nezmenili vstupné súbory alebo mapovanie stĺpcov. Po úprave CSV na disku použi kruhovú šípku pri nadpise a výpočet zopakuj. Aplikácia pri čítaní porovnáva cesty, nastavenia importu, veľkosť a čas poslednej úpravy súborov. Zmeny obsahu so zachovanou veľkosťou a časom úpravy takto nemusí rozpoznať.
+V kroku **Výsledky** vyberte riadok siete alebo **Pozrieť na mape**. Odtiaľ môžete prepnúť na **Spolu**. Ak je tlačidlo nedostupné, skontroluj, či výpočet vytvoril aspoň jeden bod a či sa nezmenili vstupné súbory alebo mapovanie stĺpcov. Po úprave CSV na disku použi kruhovú šípku pri nadpise a výpočet zopakuj. Aplikácia pri čítaní porovnáva cesty, nastavenia importu, veľkosť a čas poslednej úpravy súborov. Zmeny obsahu so zachovanou veľkosťou a časom úpravy takto nemusí rozpoznať.
 
 ## Prvá skúška
 
-1. V **Pokrytí** vyber **Trasa a štvorce**. Pridaj [meranie_5g.csv](../examples/meranie_5g.csv) a otvor **Mapa → Merania**. Uvidíš štyri polohy. Prvý bod má výkon −92 dBm a je na druhom riadku CSV.
-2. Vráť sa cez **Esc**. Pri 5G SA nechaj prahy −110 dBm a −5 dB, dĺžku úseku 100 m a vypni automatické filtre. Spusti výpočet. Vznikne päť úsekov. Dve susedné merania môžu patriť do jedného úseku a dlhšia medzera v jazde môže obsahovať úseky bez merania.
-3. Otvor **Výsledky → Mapa → Spolu**. Pre sieť 231/1 vyber prvý úsek. Uvidíš výsledok −91 dBm z dvoch vzoriek. Kliknutím na modrý bod sa vrátiš k jednotlivému meraniu. Duté značky na úsekoch 2 a 3 znamenajú doplnené riadky.
+1. Vyber **Trasa alebo štvorce**. Pridaj [meranie_5g.csv](../examples/meranie_5g.csv) a otvor **Ukázať na mape → Merania**. Uvidíš štyri polohy. Prvý bod má výkon −92 dBm a je na druhom riadku CSV.
+2. Vráť sa cez **Esc**. Pri 5G SA nechaj prahy −110 dBm a −5 dB, dĺžku úseku 100 m a vypni automatické filtre. Stlač **Skontrolovať dáta**, prejdi do nastavení a vyber **Vypočítať výsledky**. Vznikne päť úsekov. Dve susedné merania môžu patriť do jedného úseku a dlhšia medzera v jazde môže obsahovať úseky bez merania.
+3. Otvor **Výsledky → Pozrieť na mape → Spolu**. Pre sieť 231/1 vyber prvý úsek. Uvidíš výsledok −91 dBm z dvoch vzoriek. Kliknutím na modrý bod sa vrátiš k jednotlivému meraniu. Duté značky na úsekoch 2 a 3 znamenajú doplnené riadky.
 4. Ak chceš skontrolovať štvorce, zmeň geometriu na **Štvorce · stred** a ešte pred ďalším spracovaním otvor **Mapa → Merania → Zóny**. Na mape sa objavia hranice štvorcov s pôvodnými bodmi.
 
 ## Ako čítať mapu
+
+- **Detail zóny.** Pri vyhodnotení územia zadajte číslo zóny hore a stlačte Enter alebo **Nájsť**. Prepínanie sietí a hodnotenia **Vonku** či **Vnútri** zachová polohu mapy. Pri úprave čísla zóny slúžia šípky a nula na písanie. Esc najprv ukončí úpravu poľa.
+- **Pokrytie.** Plná značka s bodkou znamená vyhovujúce meranie. Pomlčka označuje nesplnenú podmienku, dutá značka chýbajúce meranie. Vpravo porovnajte výkon s minimom, kvalitu a pri NSA aj potvrdenie cez LTE. Pri agregovanom výsledku sa uvádza počet vzoriek a pôvod prvej vzorky výhernej skupiny.
+- **Návrat k meraniu.** V kontrole dát môžete pri príklade riadka bez siete vybrať ikonu polohy. Mapa otvorí pôvodné meranie na danom riadku, ak má použiteľnú polohu. Tlačidlom **Späť na kontrolu** sa vrátite k problému.
 
 - **Bod z CSV** má uvedený zdrojový súbor, fyzický riadok a súradnice. Podľa dostupných stĺpcov pribudne čas, MCC/MNC, výkon, SINR, PCI a frekvencia alebo číslo kanála. Pri jednej polohe môže byť viac vzoriek. Opakovaným kliknutím sa medzi nimi prepneš.
 - **Farba vstupného bodu** je pomôcka na orientáciu v sile signálu. Rozhrania sú −120, −105 a −90 dBm. Sivá značí chýbajúci výkon. Voľba **Jedna farba** stupnicu vypne. O vyhovení rozhodujú nastavenia výpočtu.

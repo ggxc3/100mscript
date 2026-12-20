@@ -17,14 +17,13 @@ pub(super) struct RouteInputs {
     size: Option<f64>,
     speed: String,
     use_sinr: bool,
-    both_gsm: bool,
+    pub(super) both_gsm: bool,
     contiguous: bool,
     filters: Vec<String>,
     encodings: Vec<Encoding>,
 }
 
 pub(super) struct CoverageForm {
-    pub last: Mode,
     pub technology: Technology,
     pub manual_tech: bool,
     pub lte: Vec<String>,
@@ -36,28 +35,27 @@ pub(super) struct CoverageForm {
     pub cut_start: Option<(usize, i64, i64)>,
     pub grid: Field,
     pub(super) code: Field,
-    place: Field,
-    radius: Field,
-    speed: Field,
-    power: [Field; 4],
-    quality: [Field; 4],
-    antenna: Field,
-    building: Field,
-    point_prefer: bool,
+    pub(super) place: Field,
+    pub(super) radius: Field,
+    pub(super) speed: Field,
+    pub(super) power: [Field; 4],
+    pub(super) quality: [Field; 4],
+    pub(super) antenna: Field,
+    pub(super) building: Field,
+    pub(super) point_prefer: bool,
     both_gsm: bool,
     pub(super) gsm_sch: bool,
-    nr_column: Field,
-    lte_quality: bool,
+    pub(super) nr_column: Field,
+    pub(super) lte_quality: bool,
     report: [bool; 2],
     template: [Field; 2],
     workbook: [Field; 2],
-    db: bool,
+    pub(super) db: bool,
 }
 
 impl CoverageForm {
     pub fn new(w: &mut Window, cx: &mut Cx) -> Self {
         Self {
-            last: Mode::Coverage,
             technology: Technology::Lte,
             manual_tech: false,
             lte: vec![],
@@ -82,10 +80,24 @@ impl CoverageForm {
             nr_column: field("", "5G NR alebo NR", w, cx),
             lte_quality: true,
             report: [false; 2],
-            template: std::array::from_fn(|_| field("", "Vyber vzor XLSX", w, cx)),
+            template: std::array::from_fn(|_| field("", "Vyberte vzor XLSX", w, cx)),
             workbook: std::array::from_fn(|_| field("", "Vedľa výsledku CSV", w, cx)),
             db: false,
         }
+    }
+    pub fn reuse(&mut self, old: &Self) {
+        self.technology = old.technology;
+        self.manual_tech = true;
+        self.use_sinr = old.use_sinr;
+        self.radius = old.radius.clone();
+        self.speed = old.speed.clone();
+        self.power = old.power.clone();
+        self.quality = old.quality.clone();
+        self.antenna = old.antenna.clone();
+        self.building = old.building.clone();
+        self.lte_quality = old.lte_quality;
+        self.both_gsm = old.both_gsm;
+        self.point_prefer = old.point_prefer;
     }
     pub fn clear_span(&mut self) {
         self.span = [None; 2];
@@ -99,7 +111,6 @@ impl CoverageForm {
             .chain(
                 self.template
                     .iter()
-                    .chain(&self.workbook)
                     .chain([&self.grid])
                     .map(|f| value(f, cx))
                     .filter(|s| !s.is_empty()),
@@ -110,7 +121,7 @@ impl CoverageForm {
 impl Desktop {
     // Text input notifications can arrive after a keyboard shortcut to run.
     // Check geometry once more when building the actual job configuration.
-    fn selected_range(&self, cx: &App) -> [Option<u64>; 2] {
+    pub(super) fn selected_range(&self, cx: &App) -> [Option<u64>; 2] {
         if self.coverage.span != [None; 2]
             && self
                 .result
@@ -149,21 +160,10 @@ impl Desktop {
         match which {
             File::Grid => &self.coverage.grid,
             File::Template => &self.coverage.template[self.point_index()],
-            File::Workbook => &self.coverage.workbook[self.point_index()],
-        }
-    }
-    pub(super) fn workbook_path(&self, cx: &App) -> Option<String> {
-        self.reporting().then(|| {
-            let path = value(self.coverage_field(File::Workbook), cx);
-            if path.is_empty() {
-                Path::new(&self.paths(cx)[0])
-                    .with_extension("xlsx")
-                    .to_string_lossy()
-                    .into_owned()
-            } else {
-                path
+            File::Workbook => {
+                &self.coverage.workbook[usize::from(self.output_task() == Mode::Points)]
             }
-        })
+        }
     }
     pub(super) fn coverage_dialog(&mut self, which: File, w: &mut Window, cx: &mut Cx) {
         if self.locked() {
@@ -178,12 +178,14 @@ impl Desktop {
             .set_title(title)
             .set_parent(w)
             .add_filter(ext.to_uppercase(), &[ext]);
-        let dest = self.workbook_path(cx).unwrap_or_default();
         let base = if which == File::Workbook {
+            let dest = self.export_paths(cx).get(2).cloned().unwrap_or_default();
             dialog = dialog.set_file_name(filename(&dest));
             dest
         } else {
-            self.paths(cx)[0].clone()
+            self.sources
+                .first()
+                .map_or_else(String::new, |s| s.path.clone())
         };
         if let Some(dir) = Path::new(&base).parent().filter(|d| d.is_dir()) {
             dialog = dialog.set_directory(dir);
@@ -202,6 +204,10 @@ impl Desktop {
                     let mut path = file.path().to_path_buf();
                     if which == File::Workbook && path.extension().is_none() {
                         path.set_extension(ext);
+                    }
+                    if which == File::Grid {
+                        app.set_grid(path.to_string_lossy().into_owned(), w, cx);
+                        return;
                     }
                     app.coverage_field(which).update(cx, |v, cx| {
                         v.set_value(path.to_string_lossy().into_owned(), w, cx)
@@ -248,12 +254,12 @@ impl Desktop {
         let tech = opt.technology;
         c.include_empty_zones = true;
         c.keep_original_rows = f.share;
-        c.rsrp_threshold = parse_number(&f.power[tech as usize], "Prah výkonu", cx)?;
+        c.rsrp_threshold = parse_number(&f.power[tech as usize], "Minimálna sila signálu", cx)?;
         if opt.use_sinr {
-            c.sinr_threshold = parse_number(&f.quality[tech as usize], "SINR", cx)?;
+            c.sinr_threshold = parse_number(&f.quality[tech as usize], "Minimálna kvalita", cx)?;
         }
-        opt.antenna_db = parse_number(&f.antenna, "Anténa", cx)?;
-        opt.building_db = parse_number(&f.building, "Budova", cx)?;
+        opt.antenna_db = parse_number(&f.antenna, "Korekcia antény", cx)?;
+        opt.building_db = parse_number(&f.building, "Útlm budovy", cx)?;
         if !value(&f.speed, cx).is_empty() {
             let speed = parse_number(&f.speed, "Rýchlosť", cx)?;
             ensure!(speed >= 0., "Rýchlosť musí byť nezáporná.");
@@ -263,7 +269,7 @@ impl Desktop {
             opt.grid_file_path = value(&f.grid, cx);
             ensure!(
                 !opt.grid_file_path.is_empty(),
-                "Vyber definičný súbor mriežky UTM."
+                "Vyberte definičný súbor mriežky UTM."
             );
             opt.municipality_code = value(&f.code, cx);
         }
@@ -280,9 +286,8 @@ impl Desktop {
             opt.template_path = value(self.coverage_field(File::Template), cx);
             ensure!(
                 !opt.template_path.is_empty(),
-                "Vyber šablónu protokolu XLSX."
+                "Vyberte šablónu protokolu XLSX."
             );
-            opt.workbook_path = self.workbook_path(cx).unwrap_or_default();
             if self.task == Mode::Area {
                 opt.municipality = value(&f.place, cx);
                 opt.db = f.db && tech != Technology::Lte;
@@ -292,7 +297,7 @@ impl Desktop {
                         .column_mapping_names
                         .insert("rsrp".into(), "SCHPower".into());
                 }
-                ensure!(!f.gsm.is_empty(), "Pre protokol obce pridaj GSM CSV.");
+                ensure!(!f.gsm.is_empty(), "Pre protokol obce pridajte GSM CSV.");
                 opt.gsm.power_threshold = Some(parse_number(
                     &f.power[Technology::Gsm as usize],
                     "Prah GSM",
@@ -311,13 +316,13 @@ impl Desktop {
             if self.task == Mode::Points {
                 ensure!(
                     f.lte.len() == self.sources.len() || f.lte.is_empty(),
-                    "Ku každému 5G súboru pridaj jeden LTE súbor."
+                    "Ku každému 5G súboru pridajte jeden LTE súbor."
                 );
             }
             if self.task == Mode::Area {
                 ensure!(
                     !self.reporting() || !f.lte.is_empty(),
-                    "Pre protokol 5G pridaj LTE CSV."
+                    "Pre protokol 5G pridajte LTE CSV."
                 );
                 opt.lte.power_threshold = Some(parse_number(
                     &f.power[Technology::Lte as usize],
@@ -348,7 +353,7 @@ impl Desktop {
         let title = match which {
             File::Template => "Šablóna XLSX",
             File::Workbook => "Výsledný zošit XLSX",
-            File::Grid => "Mriežka UTM 34N · 100 m",
+            File::Grid => return self.grid_row(cx),
         };
         let field = self.coverage_field(which);
         col().gap_1().child(label(title)).child(
@@ -377,30 +382,7 @@ impl Desktop {
 
     pub(super) fn coverage_header(&self, cx: &Cx) -> Div {
         let p = Palette::new(cx);
-        let mut modes = row().gap_2().flex_wrap();
-        for (i, (mode, name, glyph)) in [
-            (Mode::Coverage, "Trasa a štvorce", Glyph::Route),
-            (Mode::Area, "Územie", Glyph::Grid2x2),
-            (Mode::Points, "Stanovištia", Glyph::MapPin),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let b = action(("coverage-mode", i), glyph, name)
-                .disabled(self.locked())
-                .on_click(cx.listener(move |a, _, _, cx| {
-                    a.task = mode;
-                    a.coverage.last = mode;
-                    a.selection.clear();
-                    a.change(cx);
-                }));
-            modes = modes.child(if self.task == mode {
-                b.primary()
-            } else {
-                b.outline()
-            });
-        }
-        let mut tech = row().gap_2().flex_wrap().child(note("Technológia", p));
+        let mut tech = row().gap_2().flex_wrap().child(label("Technológia"));
         for kind in [
             Technology::Gsm,
             Technology::Lte,
@@ -409,7 +391,7 @@ impl Desktop {
         ] {
             let b = Button::new(("technology", kind as usize))
                 .label(kind.label())
-                .small()
+                .when(self.compact, |b| b.small())
                 .disabled(self.locked())
                 .on_click(cx.listener(move |a, _, w, cx| {
                     a.coverage.manual_tech = true;
@@ -427,74 +409,11 @@ impl Desktop {
                 b.outline()
             });
         }
-        col().gap_3().child(modes).child(tech)
+        tech.when(!self.coverage.manual_tech, |v| {
+            v.child(note("Podľa hlavičky CSV", p))
+        })
     }
-
-    pub(super) fn coverage_thresholds(&self, cx: &Cx) -> Div {
-        let p = Palette::new(cx);
-        let f = &self.coverage;
-        let tech = f.technology;
-        let power = self.editor(
-            &f.power[tech as usize],
-            if tech == Technology::Gsm {
-                "Prah GSM"
-            } else {
-                "Hranica RSRP"
-            },
-            "dBm",
-            p,
-        );
-        if tech == Technology::Gsm || !f.use_sinr {
-            power
-        } else {
-            pair(
-                power,
-                self.editor(&f.quality[tech as usize], "Hranica SINR", "dB", p),
-            )
-        }
-    }
-
-    fn corrections(&self, p: Palette) -> Div {
-        pair(
-            self.editor(&self.coverage.antenna, "Anténa", "dB", p),
-            self.editor(&self.coverage.building, "Budova", "dB", p),
-        )
-    }
-
-    pub(super) fn coverage_sidebar(&self, cx: &Cx) -> Div {
-        let p = Palette::new(cx);
-        let f = &self.coverage;
-        let mut v = col().gap_3().child(
-            row()
-                .gap_2()
-                .child(icon(Glyph::SlidersHorizontal, 18., p.accent))
-                .child(label(format!("Nastavenia · {}", f.technology.label())).text_size(px(16.))),
-        );
-        if self.task == Mode::Points {
-            v = v
-                .child(self.editor(&f.radius, "Polomer stanovišťa", "m", p))
-                .child(note(
-                    "Stred je priemer GPS v každom súbore. Hranica polomeru sa započítava.",
-                    p,
-                ));
-        } else {
-            v = v
-                .child(self.editor(&f.code, "Kód obce · voliteľné", "", p))
-                .child(note(
-                    "Prázdne pole zahrnie všetky navštívené zóny. Výstup pre QGIS je v S-JTSK.",
-                    p,
-                ));
-        }
-        v.child(self.coverage_thresholds(cx))
-            .child(self.corrections(p))
-            .child(note(
-                "Vonku sa k prahu výkonu pripočíta anténa. Vnútri navyše budova.",
-                p,
-            ))
-    }
-}
-impl Desktop {
-    fn gsm_validation(&self, cx: &Cx) -> Div {
+    pub(super) fn gsm_validation(&self, cx: &Cx) -> Div {
         self.toggle(
             "Skontrolovať oba výkony GSM",
             "Pri zapnutí musí riadok obsahovať platný TotalPower aj SCHPower.",
@@ -504,66 +423,40 @@ impl Desktop {
         )
     }
 
-    pub(super) fn coverage_options(&self, cx: &Cx) -> Div {
+    pub(super) fn needs_lte(&self) -> bool {
+        self.coverage.technology == Technology::Nsa
+            || self.task == Mode::Area
+                && self.reporting()
+                && self.coverage.technology == Technology::Sa
+    }
+    pub(super) fn coverage_inputs(&self, cx: &Cx) -> Div {
         let p = Palette::new(cx);
         let f = &self.coverage;
         let tech = f.technology;
-        let mut v = col().gap_2();
+        let mut v = col().gap_3();
         if self.task == Mode::Area {
             v = v.child(self.coverage_file(File::Grid, cx));
         }
+        if self.sources.is_empty() {
+            return v;
+        }
+        v = v.child(self.coverage_header(cx));
         if tech == Technology::Gsm {
             v = v.child(self.gsm_validation(cx));
-        } else {
-            v = v.child(self.toggle(
-                "Zohľadniť SINR",
-                "Pri vypnutí rozhoduje len RSRP. Pri zapnutí sa riadky bez SINR vyradia.",
-                f.use_sinr,
-                cx,
-                |a, b| a.coverage.use_sinr = b,
+        } else if !f.use_sinr || !self.columns[3].names(cx).contains_key("sinr") {
+            if f.use_sinr {
+                v = v.child(notice("Stĺpec kvality SINR sa nenašiel. Vyberte ho v ponuke Stĺpce a kódovanie alebo vypnite kontrolu kvality, ak to metodika povoľuje.", true, p));
+            }
+            v = v.child(self.quality_toggle(cx));
+        }
+        if tech == Technology::Sa {
+            v = v.child(note(
+                "5G SA hodnotí samotné 5G. Ak sa má pokrytie potvrdiť cez LTE, vyberte 5G NSA.",
+                p,
             ));
         }
         if self.task == Mode::Points {
-            v = v.child(self.toggle(
-                "Uprednostniť vyhovujúcu bunku",
-                "Štandardne sa na stanovišti vyberie najsilnejší priemer. Prahy rozhodnú, či vyhovel.",
-                f.point_prefer,
-                cx,
-                |a, b| a.coverage.point_prefer = b,
-            ));
-        }
-        if self.task == Mode::Coverage {
-            v = v.child(self.corrections(p));
-            if self.zone == 0 && self.sources.len() > 1 {
-                v = v.child(self.toggle(
-                    "Časti jednej jazdy",
-                    "Zapni pre rozdelený záznam. Časti sa spoja v poradí zoznamu. Pri viacerých prístrojoch alebo opačných prejazdoch nechaj vypnuté pre zarovnanie podľa GPS.",
-                    f.contiguous,
-                    cx,
-                    |a, b| a.coverage.contiguous = b,
-                ));
-            }
-            if self.zone == 0 && self.selected_range(cx) != [None; 2] {
-                let [a, b] = f
-                    .span
-                    .map(|v| v.map(|n| n.to_string()).unwrap_or("…".into()));
-                v = v.child(
-                    row()
-                        .gap_2()
-                        .child(tag(format!("Vybrané úseky {a} – {b}"), true, p))
-                        .child(
-                            Button::new("clear-span")
-                                .small()
-                                .outline()
-                                .label("Celá trasa")
-                                .disabled(self.locked())
-                                .on_click(cx.listener(|a, _, _, cx| {
-                                    a.coverage.clear_span();
-                                    a.change(cx);
-                                })),
-                        ),
-                );
-            }
+            v = v.child(self.point_radius(cx));
         }
         if tech == Technology::Nsa {
             let rule = match self.task {
@@ -571,7 +464,7 @@ impl Desktop {
                     "V tej istej zóne musí rovnakej sieti vyhovieť aj LTE s príznakom NR. Čas nerozhoduje."
                 }
                 Mode::Points => {
-                    "Ku každému hlavnému 5G súboru pridaj jeden LTE súbor v tom istom poradí. Stačí jedno NR áno v polomere."
+                    "Ku každému hlavnému 5G súboru pridajte jeden LTE súbor v tom istom poradí. Stačí jedno NR áno v polomere."
                 }
                 _ => {
                     "Hľadá sa rovnaký operátor s príznakom NR v časovej tolerancii pred meraním alebo po ňom."
@@ -579,92 +472,104 @@ impl Desktop {
             };
             v = v.child(label("Overenie NSA cez LTE")).child(note(rule, p));
         }
-        if tech == Technology::Nsa
-            || self.task == Mode::Area && self.reporting() && tech == Technology::Sa
-        {
-            v = v.child(self.file_list(List::Lte, cx));
+        if self.needs_lte() {
+            v = v
+                .child(section("Podporné merania LTE"))
+                .child(self.file_list(List::Lte, cx));
             if f.lte.is_empty() && tech == Technology::Nsa {
-                v = v.child(
-                    note("Bez LTE bude všetko NSA nepokryté. Nameraný signál 5G zostane vo výsledkoch.", p)
-                        .text_color(p.error),
-                );
+                v = v.child(note("Bez LTE bude všetko NSA nepokryté. Nameraný signál 5G zostane vo výsledkoch.", p).text_color(p.error));
             }
-            if self.task == Mode::Coverage {
-                v = v.child(self.editor(&self.form.tolerance, "Tolerancia času", "ms", p));
-            } else {
-                if self.task == Mode::Area {
-                    let i = Technology::Lte as usize;
-                    v = v.child(pair(
-                        self.editor(&f.power[i], "Prah LTE", "dBm", p),
-                        if f.lte_quality {
-                            self.editor(&f.quality[i], "SINR LTE", "dB", p)
-                        } else {
-                            div()
-                        },
-                    ));
-                } else if !f.lte.is_empty() {
-                    let mut pairs = panel(p).gap_2().p_3().child(label("Dvojice 5G a LTE"));
-                    for (i, s) in self.sources.iter().enumerate() {
-                        let lte = f
-                            .lte
-                            .get(i)
-                            .map(|p| filename(p))
-                            .unwrap_or_else(|| "Chýba LTE".into());
-                        pairs = pairs.child(
-                            row()
-                                .gap_2()
-                                .child(tag((i + 1).to_string(), false, p))
-                                .child(
-                                    note(filename(&s.path), p)
-                                        .flex_1()
-                                        .truncate()
-                                        .text_ellipsis_middle(),
+
+            if self.task == Mode::Points && !f.lte.is_empty() {
+                let mut pairs = panel(p).gap_2().p_3().child(label("Dvojice 5G a LTE"));
+                for (i, s) in self.sources.iter().enumerate() {
+                    let lte = f
+                        .lte
+                        .get(i)
+                        .map(|p| filename(p))
+                        .unwrap_or_else(|| "Chýba LTE".into());
+                    pairs = pairs.child(
+                        row()
+                            .gap_2()
+                            .child(tag((i + 1).to_string(), false, p))
+                            .child(
+                                note(filename(&s.path), p)
+                                    .flex_1()
+                                    .truncate()
+                                    .text_ellipsis_middle(),
+                            )
+                            .child(note(lte, p).flex_1().truncate().text_ellipsis_middle())
+                            .child(
+                                tool(
+                                    ("lte-up", i),
+                                    Glyph::ChevronLeft,
+                                    "Presunúť LTE o riadok vyššie",
                                 )
-                                .child(note(lte, p).flex_1().truncate().text_ellipsis_middle())
-                                .child(
-                                    tool(
-                                        ("lte-up", i),
-                                        Glyph::ChevronLeft,
-                                        "Presunúť LTE o riadok vyššie",
-                                    )
-                                    .small()
-                                    .disabled(self.locked() || i == 0 || i >= f.lte.len())
-                                    .on_click(cx.listener(
-                                        move |a, _, _, cx| {
-                                            if i > 0 && i < a.coverage.lte.len() {
-                                                a.coverage.lte.swap(i, i - 1);
-                                                a.change(cx);
-                                            }
-                                        },
-                                    )),
-                                ),
-                        );
-                    }
-                    v = v.child(pairs);
+                                .small()
+                                .disabled(self.locked() || i == 0 || i >= f.lte.len())
+                                .on_click(cx.listener(
+                                    move |a, _, _, cx| {
+                                        if i > 0 && i < a.coverage.lte.len() {
+                                            a.coverage.lte.swap(i, i - 1);
+                                            a.change(cx);
+                                        }
+                                    },
+                                )),
+                            ),
+                    );
                 }
-                v = v.child(self.toggle(
-                    "Vyžadovať SINR v LTE",
-                    "Neúplné riadky LTE sa pri zapnutí vyradia.",
-                    f.lte_quality,
-                    cx,
-                    |a, b| a.coverage.lte_quality = b,
-                ));
+                v = v.child(pairs);
             }
         }
-        if self.task != Mode::Coverage && tech != Technology::Gsm {
+
+        if matches!(self.task, Mode::Area | Mode::Points) && tech != Technology::Gsm {
             let idx = self.point_index();
             v = v.child(rule(p)).child(self.toggle(
                 "Vyplniť šablónu Excelu",
-                "Vytvorí sa samostatná kópia XLSX. Oba výstupy CSV zostanú k dispozícii.",
+                "Voliteľné. Výsledky CSV sa dajú vypočítať aj bez protokolu.",
                 f.report[idx],
                 cx,
                 move |a, b| a.coverage.report[idx] = b,
             ));
             if self.reporting() {
+                let template = div()
+                    .id("drop-template")
+                    .rounded(px(9.))
+                    .drag_over::<ExternalPaths>(move |v, _, _, _| v.bg(p.tinted))
+                    .on_drop(cx.listener(|a, paths: &ExternalPaths, w, cx| {
+                        if a.locked() {
+                            return;
+                        }
+                        match paths.paths() {
+                            [path]
+                                if path
+                                    .extension()
+                                    .is_some_and(|e| e.eq_ignore_ascii_case("xlsx")) =>
+                            {
+                                a.coverage_field(File::Template).update(cx, |v, cx| {
+                                    v.set_value(path.to_string_lossy().into_owned(), w, cx)
+                                });
+                                a.change(cx);
+                            }
+                            _ => {
+                                a.fail("Do poľa Šablóna presuňte jeden súbor XLSX.");
+                                cx.notify();
+                            }
+                        }
+                    }))
+                    .child(self.coverage_file(File::Template, cx));
+                let mut protocol = panel(p).p_4().gap_3().child(template);
                 if self.task == Mode::Area {
-                    v = v.child(self.editor(&f.place, "Meraná obec", "", p));
+                    protocol = protocol
+                        .child(self.editor(&f.place, "Meraná obec", "", p))
+                        .child(note(
+                            "Názov vyplníme do protokolu. Zóny obmedzuje iba kód obce pri mriežke.",
+                            p,
+                        ))
+                        .child(section("Doplnkové merania GSM"))
+                        .child(self.file_list(List::Gsm, cx));
                     if tech != Technology::Lte {
-                        v = v.child(self.toggle(
+                        protocol = protocol.child(self.toggle(
                             "Protokol DB",
                             "Podiel nepokrytých zón a obyvateľov po oboch korekciách.",
                             f.db,
@@ -672,58 +577,25 @@ impl Desktop {
                             |a, b| a.coverage.db = b,
                         ));
                     } else {
-                        v = v.child(note(
-                            "Časť 5G NR v tomto protokole vychádza z príznaku NR pri vyhovujúcom LTE.",
+                        protocol = protocol.child(note(
+                            "Časť 5G NR vychádza z príznaku NR pri vyhovujúcom LTE.",
                             p,
                         ));
                     }
-                    v = v.child(self.file_list(List::Gsm, cx)).child(self.editor(
-                        &f.power[Technology::Gsm as usize],
-                        "Prah GSM",
-                        "dBm",
-                        p,
-                    ));
-                    v = v.child(self.toggle(
-                        "Použiť SCHPower pre GSM",
-                        "Štandardne sa uprednostní TotalPower. Zapni pre hodnotenie podľa SCHPower.",
-                        f.gsm_sch,
-                        cx,
-                        |a, b| a.coverage.gsm_sch = b,
-                    )).child(self.gsm_validation(cx));
                 }
-                v = v
-                    .child(self.coverage_file(File::Template, cx))
-                    .child(self.coverage_file(File::Workbook, cx));
+                v = v.child(protocol);
             }
         }
-        if matches!(tech, Technology::Lte | Technology::Nsa)
-            || self.task == Mode::Area && self.reporting()
-        {
-            v = v.child(self.editor(&f.nr_column, "Stĺpec príznaku NR v LTE · voliteľné", "", p));
-        }
-        let speed_note = if self.task == Mode::Coverage {
-            "Ak pole necháš prázdne, rýchlosť sa pri tomto meraní neobmedzí."
-        } else {
-            "Pri prázdnom poli platí pre LTE a GSM limit 150 km/h. Merania 5G sú bez obmedzenia."
-        };
-        v.child(rule(p))
-            .child(
-                row()
-                    .w_full()
-                    .gap_3()
-                    .child(
-                        col().w(px(190.)).flex_shrink_0().child(self.editor(
-                            &f.speed,
-                            "Najvyššia rýchlosť",
-                            "km/h",
-                            p,
-                        )),
-                    )
-                    .child(col().flex_1().child(note(speed_note, p))),
-            )
-            .child(note(
-                "Pre každé miesto sa vyhodnotia aspoň siete 231/1, 231/2, 231/3 a 231/6. Chýbajúce meranie sa ráta ako nepokryté.",
-                p,
-            ))
+        v
+    }
+
+    pub(super) fn drive_mode(&self, cx: &Cx) -> Div {
+        self.toggle(
+            "Časti jednej jazdy",
+            "Zapnite, ak ste jednu jazdu rozdelili do viacerých súborov. Spojíme ich v poradí zoznamu. Pri samostatných prejazdoch ponechajte vypnuté pre zarovnanie podľa polohy.",
+            self.coverage.contiguous,
+            cx,
+            |a, b| a.coverage.contiguous = b,
+        )
     }
 }

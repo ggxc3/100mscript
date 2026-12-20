@@ -91,15 +91,27 @@ pub(super) fn paths(c: &Config) -> Result<Vec<String>> {
     }
     default_filters()
 }
-struct Test {
-    field: String,
-    lo: f64,
-    hi: f64,
+/// Parsed TXT condition. Equal endpoints denote equality. Otherwise the
+/// lower endpoint is included and the upper endpoint is excluded.
+#[derive(Debug)]
+pub struct FilterCondition {
+    pub field: String,
+    pub lo: f64,
+    pub hi: f64,
 }
-pub(super) struct Rule {
-    name: String,
-    groups: Vec<Vec<Test>>,
-    set: BTreeMap<String, Vec<f64>>,
+impl FilterCondition {
+    pub fn physical_frequency(&self) -> bool {
+        matches!(
+            token(&self.field).as_str(),
+            "frequency" | "freq" | "ssref" | "frekvenciahz"
+        )
+    }
+}
+#[derive(Debug)]
+pub struct Rule {
+    pub name: String,
+    pub groups: Vec<Vec<FilterCondition>>,
+    pub set: BTreeMap<String, Vec<f64>>,
 }
 static QUERY: LazyLock<Regex> = LazyLock::new(|| Regex::new("(?is)<Query>(.*?)</Query>").unwrap());
 static GROUP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\(([^()]*)\)").unwrap());
@@ -129,7 +141,7 @@ fn validate_syntax(s: &str) -> Result<()> {
     ensure!(depth == 0, "Neuzavretá zátvorka filtra");
     Ok(())
 }
-fn group(s: &str) -> Result<Vec<Test>> {
+fn group(s: &str) -> Result<Vec<FilterCondition>> {
     FIELD
         .captures_iter(s)
         .map(|m| {
@@ -143,7 +155,7 @@ fn group(s: &str) -> Result<Vec<Test>> {
                 let x = number(v).with_context(|| format!("Neplatná podmienka poľa {}", &m[1]))?;
                 (x, x)
             };
-            Ok(Test {
+            Ok(FilterCondition {
                 field: m[1].into(),
                 lo: a.min(b),
                 hi: a.max(b),
@@ -151,7 +163,7 @@ fn group(s: &str) -> Result<Vec<Test>> {
         })
         .collect()
 }
-fn parse(path: &str) -> Result<Rule> {
+pub fn inspect_filter(path: &str) -> Result<Rule> {
     let text = fs::read(path)?;
     let text = Encoding::Auto.decode(&text)?;
     let s = QUERY
@@ -198,7 +210,7 @@ fn parse(path: &str) -> Result<Rule> {
 pub(super) fn load(paths: &[String]) -> Result<Vec<Rule>> {
     let mut rules = paths
         .iter()
-        .map(|p| parse(p).with_context(|| p.clone()))
+        .map(|p| inspect_filter(p).with_context(|| p.clone()))
         .collect::<Result<Vec<_>>>()?;
     rules.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(rules)
@@ -311,11 +323,7 @@ impl Rules {
                 let mut conditions = vec![];
                 for test in g {
                     let index = resolve(&test.field, columns, map, freq);
-                    let physical = freq
-                        && matches!(
-                            token(&test.field).as_str(),
-                            "frequency" | "freq" | "ssref" | "frekvenciahz"
-                        );
+                    let physical = freq && test.physical_frequency();
                     ensure!(
                         !freq
                             || index != usize::MAX

@@ -13,6 +13,11 @@ mod coverage;
 mod encoding;
 pub use encoding::Encoding;
 mod export;
+mod review;
+use review::Rejection;
+pub use review::{
+    InputVersion, InvalidValue, Review, RowIssue, RuleSuggestion, Unassigned, inspect,
+};
 mod filters;
 mod frequency;
 mod input;
@@ -26,11 +31,11 @@ mod route;
 mod standard;
 mod timing;
 pub use config::*;
-pub use coverage::grid::{Cell as ReferenceCell, ReferenceGrid};
-pub use coverage::{suggest_coverage, validate_coverage_mapping};
-pub use export::{destinations, outputs, save_log};
+pub use coverage::grid::{Cell as ReferenceCell, ReferenceGrid, check_grid_header};
+pub use coverage::{PAIRS, SignalLimits, suggest_coverage, validate_coverage_mapping};
+pub use export::{Draft, destinations, outputs, save_log};
 use filters::Rule;
-pub use filters::{default_filters, discover};
+pub use filters::{FilterCondition, Rule as FilterRule, default_filters, discover, inspect_filter};
 use input::*;
 pub use input::{
     KEYS, Schema, preview, preview_as, suggest, suggest_for_technology, token, validate_mapping,
@@ -38,7 +43,7 @@ pub use input::{
 pub use observations::{MapInput, Observation, Observations, read_observations};
 pub use overview::{Channel, MapLayer, Marker, MarkerDetail, Reading};
 use progress::Reporter;
-pub use progress::{Cancellation, Progress};
+pub use progress::{Activity, ActivityListener, Cancellation, Progress};
 use projection::Point;
 pub use timing::{local_date, local_fields};
 
@@ -116,9 +121,19 @@ struct Plan {
     nsa: Vec<String>,
     filters: Vec<String>,
     dest: Vec<String>,
+    staged: bool,
+}
+impl Plan {
+    fn files(&self) -> Result<export::Files> {
+        if self.staged {
+            export::Files::temporary(self.dest.len())
+        } else {
+            export::Files::new(&self.dest)
+        }
+    }
 }
 
-fn plan(cfg: &Config) -> Result<Plan> {
+fn plan(cfg: &Config, staged: bool) -> Result<Plan> {
     let mut c = cfg.clone();
     ensure!(
         !c.frequency_mode_enabled || c.task() == Mode::Frequencies,
@@ -172,21 +187,23 @@ fn plan(cfg: &Config) -> Result<Plan> {
     }
     timing::windows(&c.time_windows)?;
     let filters = filters::paths(&c)?;
+    c.filter_paths = Some(filters.clone());
     let dest = destinations(&c);
-    export::check(&dest, &paths, &nsa, &filters)?;
+    export::check(if staged { &[] } else { &dest }, &paths, &nsa, &filters)?;
     Ok(Plan {
         config: c,
         paths,
         nsa,
         filters,
         dest,
+        staged,
     })
 }
 
 /// Check for collisions before a desktop user is asked to replace old exports.
 /// Run the same validation again when processing starts, even for CLI callers.
 pub fn existing_outputs(cfg: &Config) -> Result<Vec<String>> {
-    let output = plan(cfg)?.dest;
+    let output = plan(cfg, false)?.dest;
     Ok(output
         .into_iter()
         .filter(|p| Path::new(p).exists())
@@ -214,6 +231,23 @@ pub fn run_with_map(
     Ok((summary, map.finish()))
 }
 
+/// Calculate the exact CSV/XLSX contents privately. The desktop can inspect
+/// the result, change the destination, retry a failed save or discard it.
+pub fn calculate_with_map(
+    cfg: &Config,
+    progress: &ActivityListener,
+    stop: &Cancellation,
+) -> Result<(Summary, Vec<MapLayer>, Draft)> {
+    stop.check()?;
+    ensure!(!stop.is_committing(), "Výpočet už skončil.");
+    let reporter = Reporter::new(progress, stop);
+    let plan = plan(cfg, true)?;
+    let mut map = overview::Collector::default();
+    let (summary, files) = calculate(&plan, &reporter, Some(&mut map))?;
+    reporter.step("Dokončené", 100)?;
+    Ok((summary, map.finish(), Draft::new(cfg, &plan, files)))
+}
+
 fn execute(
     cfg: &Config,
     progress: &Progress,
@@ -225,25 +259,95 @@ fn execute(
         !stop.is_committing(),
         "Na ďalší výpočet použi nový ovládač spracovania."
     );
-    let progress = Reporter::new(progress, stop);
-    let plan = plan(cfg)?;
+    let callback = |event| {
+        if let Activity::Phase(phase, percent) = event {
+            progress(phase, percent);
+        }
+    };
+    let progress = Reporter::new(&callback, stop);
+    let plan = plan(cfg, false)?;
+    let (summary, files) = calculate(&plan, &progress, map)?;
+    progress.step("Uloženie výstupov", 99)?;
+    stop.start_commit()?;
+    files.commit(&plan.dest)?;
+    progress.step("Dokončené", 100)?;
+    Ok(summary)
+}
+
+fn calculate(
+    plan: &Plan,
+    progress: &Reporter,
+    map: Option<&mut overview::Collector>,
+) -> Result<(Summary, export::Files)> {
     if plan.config.task().is_coverage() {
-        return coverage::execute(plan, &progress, map);
+        return coverage::execute(plan, progress, map);
     }
+    let Plan {
+        config: c, dest, ..
+    } = plan;
+    let Legacy {
+        ds,
+        rules,
+        synchronized_nr,
+        mut summary,
+    } = prepare_legacy(plan, progress, None)?;
+    let mut files = plan.files()?;
+    if c.frequency_mode_enabled {
+        frequency::save(&ds, c, &rules, &mut summary, &mut files, progress, map)?;
+        summary.frequency_5g_file = dest[0].clone();
+        summary.frequency_lte_file = dest[1].clone();
+    } else {
+        standard::save(
+            &ds,
+            c,
+            synchronized_nr,
+            &mut summary,
+            &mut files,
+            progress,
+            map,
+        )?;
+        summary.zones_file = dest[0].clone();
+        summary.stats_file = dest[1].clone();
+    }
+    Ok((summary, files))
+}
+
+struct Legacy {
+    ds: Dataset,
+    rules: Vec<Rule>,
+    synchronized_nr: Option<usize>,
+    summary: Summary,
+}
+fn prepare_legacy(
+    plan: &Plan,
+    progress: &Reporter,
+    mut review: Option<&mut Review>,
+) -> Result<Legacy> {
     let Plan {
         config: c,
         paths,
         nsa,
         filters,
-        dest,
+        ..
     } = plan;
+    let stop = progress.stop;
     let freq = c.frequency_mode_enabled;
     let mut summary = Summary {
         include_empty_zones: c.include_empty_zones,
         ..Default::default()
     };
     progress.step("Načítanie CSV", 0)?;
-    let mut table = load(&paths, &c, &mut summary, &progress)?;
+    let mut table = load(paths, c, &mut summary, progress)?;
+    if let Some(report) = &mut review {
+        report.read = table.rows.len();
+        report.source_rows = vec![0; paths.len()];
+        for (i, row) in table.rows.iter().enumerate() {
+            if i.is_multiple_of(4096) {
+                stop.check()?;
+            }
+            report.source_rows[row.source] += 1;
+        }
+    }
     progress.step("Príprava meraní", 30)?;
     let intervals = timing::windows(&c.time_windows)?;
     if paths.len() > 1 || !intervals.is_empty() || c.mobile_mode_enabled {
@@ -259,18 +363,16 @@ fn execute(
         }
     }
     if !freq {
-        table.number_rows(&c, paths.len() > 1)?;
+        table.number_rows(c, paths.len() > 1)?;
     }
     progress.step("Filtre", 38)?;
-    let rules = filters::load(&filters)?;
+    let rules = filters::load(filters)?;
     if !freq {
         filters::apply(&mut table, &rules, c.keep_original_rows, stop)?;
     }
     let synchronized_nr = if c.mobile_mode_enabled {
         progress.step("Synchronizácia NSA LTE", 45)?;
-        Some(mobile::sync(
-            &mut table, &c, &paths, &nsa, &rules, &progress,
-        )?)
+        Some(mobile::sync(&mut table, c, paths, nsa, &rules, progress)?)
     } else {
         None
     };
@@ -296,11 +398,16 @@ fn execute(
                 return Ok(());
             }
             let (Some(x), Some(y)) = (number(a), number(b)) else {
-                bail!("Neplatná súradnica v riadku {}", r.original)
+                bail!(
+                    "{} · Neplatná súradnica v riadku {}. Skontrolujte stĺpce GPS.",
+                    paths[r.source],
+                    r.original
+                )
             };
             ensure!(
                 x.abs() <= 180. && y.abs() <= 90.,
-                "Súradnica mimo rozsahu na riadku {}",
+                "{} · Súradnica mimo rozsahu na riadku {}",
+                paths[r.source],
                 r.original
             );
             let xy = projection::forward(Point(x, y));
@@ -320,6 +427,42 @@ fn execute(
             };
             Ok(())
         })?;
+    if let Some(report) = review {
+        for (i, (sample, r)) in samples.iter().zip(&table.rows).enumerate() {
+            if i.is_multiple_of(4096) {
+                stop.check()?;
+            }
+            if sample.index != usize::MAX {
+                continue;
+            }
+            let m = table.map(r);
+            let failure = if number(r.get(m.rsrp)).is_none() {
+                Rejection::new(
+                    m.rsrp,
+                    "chýba alebo je chybný výkon",
+                    "Očakávame číselný výkon v dBm.",
+                )
+            } else {
+                let col = if r.get(m.lat).trim().is_empty() {
+                    m.lat
+                } else {
+                    m.lon
+                };
+                Rejection::new(
+                    col,
+                    "chýba poloha GPS",
+                    "Na umiestnenie bodu treba obe súradnice.",
+                )
+            };
+            let cols = if freq {
+                &table.schemas[r.source].columns
+            } else {
+                &table.columns
+            };
+            failure.record(report, cols, paths, r);
+            report.diagnostics.invalid += 1;
+        }
+    }
     samples.retain(|s| s.index != usize::MAX);
     let mut ds = Dataset {
         table,
@@ -328,43 +471,26 @@ fn execute(
     };
     progress.step("Rozdelenie trasy", 68)?;
     if c.zone_mode == "segments" {
-        route::assign(&mut ds, &c, stop)?;
+        route::assign(&mut ds, c, stop)?;
     }
-    timing::cut(&mut ds, &c, &intervals, &mut summary);
+    timing::cut(&mut ds, c, &intervals, &mut summary);
     if c.zone_mode != "segments" {
         for s in &ds.samples {
             ds.points.entry(s.zone).or_insert_with(|| {
                 if c.zone_mode == "original" {
                     s.xy
                 } else {
-                    let Point(x, y) = s.zone.corner(&c);
+                    let Point(x, y) = s.zone.corner(c);
                     Point(x + c.zone_size_m / 2., y + c.zone_size_m / 2.)
                 }
             });
         }
     }
     progress.step("Vyhodnotenie zón", 80)?;
-    let mut files = export::Files::new(&dest)?;
-    if freq {
-        frequency::save(&ds, &c, &rules, &mut summary, &mut files, &progress, map)?;
-        summary.frequency_5g_file = dest[0].clone();
-        summary.frequency_lte_file = dest[1].clone();
-    } else {
-        standard::save(
-            &ds,
-            &c,
-            synchronized_nr,
-            &mut summary,
-            &mut files,
-            &progress,
-            map,
-        )?;
-        summary.zones_file = dest[0].clone();
-        summary.stats_file = dest[1].clone();
-    }
-    progress.step("Uloženie výstupov", 99)?;
-    stop.start_commit()?;
-    files.commit(&dest)?;
-    progress.step("Dokončené", 100)?;
-    Ok(summary)
+    Ok(Legacy {
+        ds,
+        rules,
+        synchronized_nr,
+        summary,
+    })
 }

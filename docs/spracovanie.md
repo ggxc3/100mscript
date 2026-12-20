@@ -2,7 +2,7 @@
 
 [Prvé spustenie](../README.md) · [Príklady](../examples/AKO_ZACAT.txt) · [Vývoj a testy](rust-gpui.md)
 
-Tento dokument opisuje **Pôvodné zóny** a **Frekvencie**. Prvý režim používa priemery za kanál a PCI, druhý najsilnejšie jednotlivé RSRP na fyzickej frekvencii. Pre **Pokrytie** platí [samostatný návod pre trasu, územie a stanovištia](pokrytie.md). Zahŕňa rozdiely pri dopĺňaní sietí, filtrovaní a overení NSA.
+Tento dokument opisuje **Pôvodné zóny** a **Kontrola frekvencií**. Prvý režim používa priemery za kanál a PCI, druhý najsilnejšie jednotlivé RSRP na fyzickej frekvencii. Pre **Pokrytie** platí [samostatný návod pre trasu, územie a stanovištia](pokrytie.md). Zahŕňa rozdiely pri dopĺňaní sietí, filtrovaní a overení NSA.
 
 ## Vstupy a mapovanie
 
@@ -10,7 +10,7 @@ Jeden fyzický riadok predstavuje jeden záznam. Oddeľovač sa určí raz pre k
 
 Pri pridávaní CSV aplikácia prečíta úvodnú vzorku veľkosti najviac 1 MiB. Hlavička by mala byť v nej. Pri ďalšom pridávaní dokáže použiť uložený náhľad, ak sa nezmenila veľkosť, čas úpravy ani výber kódovania. Pri spracovaní prečíta súbor celý, vrátane neskorších nepomenovaných stĺpcov `extra_col_1`, `extra_col_2` a ďalších. Samotné riadky merania môžu byť dlhšie než jeden blok.
 
-Automatická voľba uprednostní platné UTF-8. Pri starších exportoch odhaduje kódovanie podľa výskytu typických znakov. Ak sú niektoré písmená chybné, nastav príslušnému súboru v **Mapovaní** CP1250, ISO-8859-2 alebo ISO-8859-1. V JSON môžeš použiť `"encoding_overrides": {"cesta.csv": "cp1250"}`. Kľúč musí zodpovedať použitej vstupnej ceste.
+Automatická voľba uprednostní platné UTF-8. Pri starších exportoch odhaduje kódovanie podľa výskytu typických znakov. Ak sú niektoré písmená chybné, nastav príslušnému súboru v **Súbory → Stĺpce** CP1250, ISO-8859-2 alebo ISO-8859-1. V JSON môžeš použiť `"encoding_overrides": {"cesta.csv": "cp1250"}`. Kľúč musí zodpovedať použitej vstupnej ceste.
 
 | Logický názov | Bežné hlavičky |
 |---|---|

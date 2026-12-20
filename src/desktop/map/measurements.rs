@@ -284,6 +284,7 @@ impl Desktop {
         map.preview = Default::default();
         map.inputs = None;
         map.failure = None;
+        map.target = None;
         if self.page == Page::Map {
             map.stage = Stage::Raw;
             map.inspect_raw = true;
@@ -326,6 +327,7 @@ impl Desktop {
                 if let Ok(Some(raw)) = raw {
                     a.map.raw = Some(raw);
                     a.map.check_version(a.result.as_ref());
+                    a.show_target(cx);
                 } else {
                     a.map.failure = Some("Body sa nepodarilo načítať. Obnov vstupy.".into());
                 }
@@ -336,6 +338,45 @@ impl Desktop {
             });
         })
         .detach();
+    }
+}
+
+impl Desktop {
+    pub(in crate::desktop) fn open_raw_row(&mut self, path: String, row: usize, cx: &mut Cx) {
+        self.navigate(Page::Map, cx);
+        self.map.target = Some((path, row));
+        self.show_target(cx);
+    }
+    fn show_target(&mut self, cx: &mut Cx) {
+        if self.map.reader.is_some() {
+            return;
+        }
+        let Some((path, line)) = self.map.target.take() else {
+            return;
+        };
+        let index = self
+            .map
+            .inputs
+            .as_ref()
+            .and_then(|input| input.files.iter().position(|f| f.path == path));
+        if let Some(i) = index
+            && let Some(raw) = self.map.raw.as_mut()
+            && let Some(source) = raw.files.get(i)
+            && let Some(j) = source.data.points.iter().position(|p| p.row == line)
+        {
+            let p = &source.data.points[j];
+            self.map.camera.center = (p.east, p.north);
+            self.map.camera.moved = true;
+            raw.filter(Some(i), None);
+            raw.selected = j;
+            self.map.inspect_raw = true;
+            cx.notify();
+        } else {
+            self.flash(
+                "Riadok sa nepodarilo zobraziť. Skontrolujte polohu a zdrojový súbor.",
+                cx,
+            );
+        }
     }
 }
 

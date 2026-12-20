@@ -1145,3 +1145,159 @@ fn utc_only_station_writes_the_same_local_timestamp_to_csv_and_excel() {
         rows[0]["Time"]
     );
 }
+
+#[test]
+fn inspection_uses_the_real_rules_and_does_not_guess_ambiguous_networks() {
+    use measurements::inspect;
+    let dir = tempdir().unwrap();
+    let raw = NEXT.replace("231;01", ";");
+    let mut c = area(
+        &dir,
+        &format!("{HEAD}\n{raw}\n{}\n{SECOND}", raw.replace("48.14", "")),
+    );
+    let rule = put(
+        &dir,
+        "off.txt",
+        r#"("MCC" = 231 AND "MNC" = 1);("Frequency" = 801000000-811000000)"#,
+    );
+    let alt = put(
+        &dir,
+        "conflict.txt",
+        r#"("MCC" = 231 AND "MNC" = 6);("Frequency" = 806000000)"#,
+    );
+    let check = |cfg: &Config, inactive: &[String]| {
+        inspect(cfg, inactive, &|_| {}, &Cancellation::default()).unwrap()
+    };
+    let (review, version) = check(&c, std::slice::from_ref(&rule));
+    assert_eq!(
+        (review.read, review.assignments, review.unassigned),
+        (3, 1, 1)
+    );
+    assert!(review.needs_confirmation());
+    let issue = review.issues.values().next().unwrap();
+    assert_eq!(issue.examples[0].row, 3);
+    assert!(issue.examples[0].value.is_empty());
+    assert_eq!(issue.column, "Latitude");
+    assert_eq!(review.source_rows, vec![3]);
+    assert_eq!(review.suggestions.len(), 1);
+    let repair = &review.suggestions[0];
+    assert_eq!((repair.network, repair.recovered), ((231, 1), 1));
+    let row = &repair.examples[0];
+    assert_eq!((row.row, row.hz), (2, Some(806_000_000.)));
+    assert!(check(&c, &[rule.clone(), alt]).0.suggestions.is_empty());
+    assert_eq!(version, measurements::InputVersion::read(&c).unwrap());
+    assert!(existing_outputs(&c).unwrap().is_empty());
+    c.filter_paths = Some(vec![rule]);
+    let (fixed, updated) = check(&c, &[]);
+    assert_ne!(version, updated);
+    assert_eq!(
+        (
+            fixed.assignments,
+            fixed.unassigned,
+            fixed.networks[&(231, 1)]
+        ),
+        (2, 0, 2)
+    );
+    assert_eq!(fixed.sites, process(&c).unique_zones);
+}
+
+#[test]
+fn staged_output_is_retryable_and_never_implicitly_overwrites() {
+    let dir = tempdir().unwrap();
+    let mut c = area(&dir, &format!("{HEAD}\n{FIRST}\n{SECOND}"));
+    let (summary, layers, draft) =
+        measurements::calculate_with_map(&c, &|_| {}, &Cancellation::default()).unwrap();
+    assert_eq!(summary.unique_zones, 2);
+    assert_eq!(layers.len(), 4);
+    assert!(existing_outputs(&c).unwrap().is_empty());
+    let original = process(&c);
+    let expected = fs::read(&original.zones_file).unwrap();
+    c.output_zones_file_path = dir.path().join("new.csv").to_str().unwrap().into();
+    c.output_stats_file_path = put(&dir, "report.csv", "before");
+    let stop = Cancellation::default();
+    stop.cancel();
+    assert!(draft.save(&c, &[], &[], &stop).is_err());
+    assert!(draft.save(&c, &[], &[], &Cancellation::default()).is_err());
+    assert!(!Path::new(&c.output_zones_file_path).exists());
+    assert_eq!(
+        fs::read_to_string(&c.output_stats_file_path).unwrap(),
+        "before"
+    );
+    let replace = existing_outputs(&c).unwrap();
+    let mut changed = c.clone();
+    changed.coverage.building_db = 8.;
+    assert!(draft.config().same_review(&changed));
+    assert!(
+        draft
+            .save(&changed, &replace, &[], &Cancellation::default())
+            .is_err()
+    );
+    draft
+        .save(&c, &replace, &[], &Cancellation::default())
+        .unwrap();
+    assert_eq!(fs::read(&c.output_zones_file_path).unwrap(), expected);
+    assert_eq!(
+        fs::read(&c.output_stats_file_path).unwrap(),
+        fs::read(&original.stats_file).unwrap()
+    );
+    c.output_zones_file_path = c.file_path.clone();
+    assert!(
+        draft
+            .save(&c, &[c.file_path.clone()], &[], &Cancellation::default())
+            .is_err()
+    );
+}
+
+#[test]
+fn inspection_separates_unresolved_rows_and_cancels_while_opening_the_input() {
+    use measurements::{Activity, inspect, inspect_filter};
+    let d = tempdir().unwrap();
+    let raw = NEXT.replace("231;01", ";");
+    let other = raw.replace("806000000", "811000000");
+    let c = area(&d, &format!("{HEAD}\n{raw}\n{other}"));
+    let rule = put(
+        &d,
+        "test.txt",
+        r#"("MCC" = 231 AND "MNC" = 1);("Frequency" = 801000000-811000000)"#,
+    );
+    let broken = put(&d, "broken.txt", "Invalid");
+    let decoded = inspect_filter(&rule).unwrap();
+    let test = &decoded.groups[0][0];
+    assert!(test.physical_frequency());
+    assert_eq!((test.lo, test.hi), (801_000_000., 811_000_000.));
+    let events = Mutex::new(vec![]);
+    let (review, _) = inspect(
+        &c,
+        &[rule, broken],
+        &|event| {
+            if let Activity::File(Some(file)) = event {
+                events.lock().unwrap().push(file);
+            }
+        },
+        &Cancellation::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        events.into_inner().unwrap(),
+        [c.coverage.grid_file_path.clone(), c.file_path.clone()]
+    );
+    assert!(review.blocked.is_some());
+    assert_eq!(review.unassigned, 2);
+    assert_eq!(review.suggestions.len(), 1);
+    assert_eq!(review.suggestions[0].examples[0].row, 2);
+    assert_eq!(review.examples.len(), 1);
+    assert_eq!(review.examples[0].row, 3);
+    let stop = Cancellation::default();
+    let result = inspect(
+        &c,
+        &[],
+        &|event| {
+            if matches!(event, Activity::File(Some(path)) if path==c.file_path) {
+                stop.cancel();
+            }
+        },
+        &stop,
+    );
+    assert!(result.is_err() && stop.is_cancelled());
+    assert!(existing_outputs(&c).unwrap().is_empty());
+}

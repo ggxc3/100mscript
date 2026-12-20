@@ -2,25 +2,26 @@
 
 [Spustenie](../README.md) · [Pôvodné zóny a frekvencie](spracovanie.md) · [Príklady](../examples/AKO_ZACAT.txt)
 
-Z meracieho systému vyexportuj CSV so súradnicami GPS. V aplikácii otvor **Pokrytie** a vyber, čo si meral. Pôvodný záznam ROMES bez exportu sa priamo nenačítava. Vstupom pre nový protokol sú vždy jednotlivé merania.
+Z meracieho systému vyexportujte CSV so súradnicami GPS. Na úvodnej obrazovke vyberte, kde ste merali. Pôvodný záznam ROMES bez exportu sa priamo nenačítava. Vstupom pre nový protokol sú vždy jednotlivé merania.
 
-| Čo si meral | Čo vybrať | Čo predstavuje jedno miesto |
+| Čo ste merali | Čo vybrať | Čo predstavuje jedno miesto |
 |---|---|---|
-| Cestu alebo železnicu | **Trasa a štvorce → Úseky po trase** | Jeden dĺžkový úsek. Prvý nesie číslo 0. |
-| Meranie v pravidelnom rastri bez zoznamu obyvateľov | **Trasa a štvorce → Štvorce** | Jeden štvorec v S-JTSK s vybranou veľkosťou. |
-| Obec, územie alebo obyvateľstvo | **Územie** | Jedno ID z dodanej mriežky UTM 34N so stredmi po 100 m. |
+| Cestu alebo železnicu | **Trasa alebo štvorce → Úseky po trase** | Jeden dĺžkový úsek. Prvý nesie číslo 0. |
+| Meranie v pravidelnom rastri bez zoznamu obyvateľov | **Trasa alebo štvorce → Štvorce** | Jeden štvorec v S-JTSK s vybranou veľkosťou. |
+| Obec, územie alebo obyvateľstvo | **Obec alebo územie** | Jedno ID z dodanej mriežky UTM 34N so stredmi po 100 m. |
 | Konkrétne miesta | **Stanovištia** | Jeden hlavný CSV súbor. Pri NSA je k nemu možné priradiť jeden súbor LTE. |
 
-Na kontrolu frekvencií a okrajov pásma slúži samostatný režim **Frekvencie**. Na zopakovanie staršieho výpočtu vrátane starých stĺpcov a dopĺňania meraní vyber **Pôvodné zóny**.
+Na kontrolu frekvencií a okrajov pásma slúži samostatný režim **Kontrola frekvencií**. Na zopakovanie staršieho výpočtu vrátane starých stĺpcov a dopĺňania meraní vyberte **Pôvodné zóny**.
 
 ## Ako začať
 
-1. Na karte **Súbory** pridaj do hlavných meraní len jednu technológiu. Skontroluj voľbu **GSM**, **LTE**, **5G SA** alebo **5G NSA**. Pri rozpoznanom 5G aplikácia ponúkne SA. Ak má byť pokrytie podmienené LTE, zvoľ NSA a pridaj aj LTE.
-2. V **Mapovaní** skontroluj polohu, sieť, frekvenciu, PCI a signál. Pri GSM vyber druh výkonu. Pri 5G majú RSRP a SINR pochádzať z tej istej dvojice. 100mscript na začiatku ponúkne výkon −110 dBm a pri LTE a 5G aj SINR −5 dB. Ide o zmeniteľné východiskové hodnoty. **Pred hodnotením zadaj prahy pre konkrétne meranie** vrátane GSM a doplnkového LTE, ak sú súčasťou protokolu.
-3. Na karte **Filtre** skontroluj sady TXT. Pri vypnutí filtrov sa ponechá sieť z merania. **Započítať zdieľanie siete** ponechá pri zmene siete aj výsledok pôvodnému operátorovi.
-4. Vyplň údaje potrebné pre vybraný typ merania. Pri obci pridaj mriežku. Ak potrebuješ protokol, zapni **Vyplniť šablónu Excelu** a pridaj podklady podľa [typu šablóny](#protokoly-v-exceli).
-5. Otvor **[Mapa](mapa.md) → Merania** a skontroluj polohu bodov. V režime územia zapni **Zóny** a klikni na plochu štvorca. Over jeho ID, kód obce a počet obyvateľov. Výber na mape nemení zoznam navštívených zón.
-6. Skontroluj vstupy, prahy, korekcie a výstupné cesty. Klikni na **Spustiť spracovanie**. Vo **Výsledkoch** skontroluj počty neplatných a nepriradených riadkov aj podiely jednotlivých sietí. Na mape prepínaj siete a hodnotenie vonku a vnútri. **Spolu** zobrazí aj pôvodné merania pred vyradením neplatných vzoriek a aplikovaním pravidiel.
+1. V **Súboroch** pridajte hlavné merania jednej technológie. Skontrolujte voľbu **GSM**, **LTE**, **5G SA** alebo **5G NSA**. Pri rozpoznanom 5G sa ponúkne SA. Ak má byť pokrytie podmienené LTE, zvoľte NSA a pridajte aj príslušné LTE.
+2. Pri obci pridajte mriežku. Kód obce obmedzí výber na zhodu so stĺpcom `KOD_OBEC` vrátane úvodných núl. Prázdny kód zahrnie všetky navštívené zóny. Ak potrebujete protokol, zapnite **Vyplniť šablónu Excelu** a pridajte podklady podľa [typu šablóny](#protokoly-v-exceli). Názov obce v protokole výber zón neovplyvňuje. Samotné CSV môžete vyhodnotiť aj s vypnutým protokolom.
+3. Na [mape meraní](mapa.md) overte polohu. Pri území zapnite **Zóny** a kliknite na štvorec. Skontrolujte ID, kód obce a počet obyvateľov. Výber na mape nemení zoznam navštívených zón.
+4. Stlačte **Skontrolovať dáta**. Pri pokrytí sa najprv skontrolujú poloha, výkon a ďalšie požadované polia. Pri určovaní siete sa uplatnia pravidlá. Aj prázdne MCC a MNC môže filter doplniť. Ak po priradení chýba platná sieť, riadok sa vyradí. Čas a priestor môžu následne obmedziť použité merania.
+5. Pri nepriradených riadkoch porovnajte frekvenciu s **Filtre → Podmienky**. Pri rozsahu sa spodná hranica započítava, horná sa vylučuje. Program skúša dostupné vypnuté pravidlá po jednom. Návrh ukáže iba pri jednoznačnom priradení. Zapnutie pravidla môže zmeniť aj iné siete. Po opakovanej kontrole je možné zmenu vrátiť. Voľba **Započítať zdieľanie siete** zachová aj pôvodného operátora, ak bol platný.
+6. V **Nastaveniach** skontrolujte prahy pre každú použitú technológiu. Východiskové hodnoty sú −110 dBm a pri LTE a 5G aj SINR −5 dB. Pri 5G vyberte dvojicu výkonu a kvality z rovnakého druhu signálu. Ak sú v CSV napríklad úplné dvojice SS_PBCH aj SSS, automatický výber uprednostní SS_PBCH.
+7. Po výpočte vo **Výsledkoch** prepínajte **Vonku** a **Vnútri**. Kliknutím na sieť otvoríte výsledkovú mapu. Režim **Spolu** pridá pôvodné polohy pred vyradením riadkov a aplikovaním pravidiel. Na uloženie CSV a prípadnej kópie XLSX vyberte **Uložiť výsledky → Uložiť súbory**.
 
 ### Príklad obce
 

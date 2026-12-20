@@ -129,7 +129,7 @@ impl Desktop {
                     }
                     _ => {
                         self.map.preview.error =
-                            Some("Skontroluj veľkosť štvorca v nastaveniach.".into())
+                            Some("Skontrolujte veľkosť štvorca v nastaveniach.".into())
                     }
                 }
             }
@@ -159,7 +159,7 @@ impl Desktop {
         } else if preview.grid.is_some() {
             "Kliknutím na plochu zistíš údaje o zóne. Obrys neznamená pokrytie."
         } else {
-            "Kliknutím do štvorca vyberieš najbližšie meranie v ňom."
+            "Kliknutím do štvorca vyberiete najbližšie meranie v ňom."
         };
         let mut content = col()
             .gap_1()

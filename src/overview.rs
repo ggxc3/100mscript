@@ -39,6 +39,11 @@ pub struct Marker {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MarkerDetail {
+    /// Index in the technology's source list and original CSV row for the
+    /// first sample of the winning group. Missing cells have no source.
+    pub source: Option<(usize, usize)>,
+    /// Distinct accepted observations inside and outside this site's radius.
+    pub radius_counts: Option<(usize, usize)>,
     pub samples: usize,
     pub pci: Option<u16>,
     pub frequency_hz: Option<f64>,

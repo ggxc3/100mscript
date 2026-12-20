@@ -3,18 +3,19 @@ use super::*;
 pub(super) fn parse_number(field: &Field, title: &str, cx: &App) -> Result<f64> {
     let v = value(field, cx)
         .replace(',', ".")
+        .replace('−', "-")
         .parse::<f64>()
         .ok()
         .filter(|v| v.is_finite());
-    v.with_context(|| format!("Skontroluj hodnotu „{title}“."))
+    v.with_context(|| format!("V poli „{title}“ zadajte číslo. Môžete použiť čiarku alebo bodku."))
 }
-fn operators(text: &str) -> Result<Vec<CustomOperator>> {
+pub(super) fn operators(text: &str) -> Result<Vec<CustomOperator>> {
     let mut list = vec![];
     for s in text.split_whitespace() {
         let parts: Vec<_> = s.split(':').collect();
         ensure!(
             (2..=3).contains(&parts.len()) && !parts[0].is_empty() && !parts[1].is_empty(),
-            "Pre operátora {s} použi formát MCC:MNC alebo MCC:MNC:PCI."
+            "Pre operátora {s} použite formát MCC:MNC alebo MCC:MNC:PCI."
         );
         list.push(CustomOperator {
             mcc: parts[0].into(),
@@ -22,7 +23,10 @@ fn operators(text: &str) -> Result<Vec<CustomOperator>> {
             pci: parts.get(2).copied().unwrap_or("").into(),
         });
     }
-    ensure!(!list.is_empty(), "Doplň vlastných operátorov.");
+    ensure!(
+        !list.is_empty(),
+        "Zadajte aspoň jedného operátora, napríklad 231:1."
+    );
     Ok(list)
 }
 impl Interval {
@@ -37,7 +41,7 @@ impl Interval {
         let [a, b, c, d] = self.fields.each_ref().map(|f| value(f, cx));
         ensure!(
             [&a, &b, &c, &d].iter().all(|v| !v.is_empty()),
-            "Doplň začiatok aj koniec intervalu."
+            "Doplňte začiatok aj koniec intervalu."
         );
         let window = TimeWindow {
             start: format!("{a} {b}"),
@@ -74,7 +78,7 @@ impl Desktop {
         self.change(cx);
     }
     pub(super) fn config(&self, cx: &App) -> Result<Config> {
-        ensure!(!self.sources.is_empty(), "Pridaj aspoň jeden CSV súbor.");
+        ensure!(!self.sources.is_empty(), "Pridajte aspoň jeden CSV súbor.");
         ensure!(!self.loading, "Načítavam hlavičky CSV…");
         let mut c = Config {
             mode: Some(self.task),
@@ -90,24 +94,12 @@ impl Desktop {
             ..Default::default()
         };
         ensure!(c.zone_size_m > 0., "Veľkosť musí byť kladné číslo.");
-        let [a, b] = self.paths(cx);
-        ensure!(a != b, "Vyber dve rôzne výstupné cesty.");
-        for dest in [&a, &b] {
-            ensure!(
-                Path::new(dest)
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("csv")),
-                "Pre oba výstupy vyber súbory .csv."
-            );
-        }
         let columns = self.columns.each_ref().map(|m| m.names(cx));
         if self.frequency() {
             c.frequency_column_mappings = HashMap::from([
                 ("lte".to_string(), columns[1].clone()),
                 ("5g".to_string(), columns[2].clone()),
             ]);
-            c.frequency_5g_output_path = a;
-            c.frequency_lte_output_path = b;
             let bandwidth = |i: usize, title| {
                 let f = &self.form.bandwidth[i];
                 if value(f, cx).is_empty() {
@@ -124,14 +116,10 @@ impl Desktop {
             );
         } else if self.task.is_coverage() {
             self.configure_coverage(&mut c, cx)?;
-            c.output_zones_file_path = a;
-            c.output_stats_file_path = b;
         } else {
             c.column_mapping_names = columns[0].clone();
             c.rsrp_threshold = parse_number(&self.form.rsrp, "RSRP", cx)?;
             c.sinr_threshold = parse_number(&self.form.sinr, "SINR", cx)?;
-            c.output_zones_file_path = a;
-            c.output_stats_file_path = b;
             c.include_empty_zones = self.empty;
             c.add_custom_operators = self.empty && self.custom;
             if c.add_custom_operators {
@@ -139,7 +127,7 @@ impl Desktop {
             }
             c.keep_original_rows = self.originals;
             if self.mobile {
-                ensure!(!self.nsa.is_empty(), "Pridaj aspoň jeden súbor NSA LTE.");
+                ensure!(!self.nsa.is_empty(), "Pridajte aspoň jeden súbor NSA LTE.");
                 c.mobile_mode_enabled = true;
                 c.mobile_nsa_lte_file_paths = self.nsa.clone();
                 c.mobile_time_tolerance_ms = value(&self.form.tolerance, cx)
@@ -157,18 +145,18 @@ impl Desktop {
             let schema = s
                 .schema
                 .as_ref()
-                .with_context(|| format!("Skontroluj vstupný súbor č. {}.", i + 1))?;
+                .with_context(|| format!("Skontrolujte vstupný súbor č. {}.", i + 1))?;
             let mut input = None;
             let col = if self.frequency() {
                 let f = s.input(cx);
                 ensure!(
                     !f.technology.is_empty(),
-                    "Vyber LTE alebo 5G pri súbore č. {}.",
+                    "Vyberte LTE alebo 5G pri súbore č. {}.",
                     i + 1
                 );
                 ensure!(
                     !f.frequency_column.is_empty(),
-                    "Vyber frekvenciu v Hz pri súbore č. {}.",
+                    "Vyberte frekvenciu v Hz pri súbore č. {}.",
                     i + 1
                 );
                 let kind = if f.technology == "lte" { 1 } else { 2 };
@@ -184,7 +172,7 @@ impl Desktop {
                 engine::validate_mapping(schema, &columns[col], input)
             };
             if let Err(e) = result {
-                bail!("Súbor č. {} · {e}", i + 1);
+                bail!("{} · {e}", filename(&s.path));
             }
         }
         if !self.pause_intervals {
@@ -192,105 +180,371 @@ impl Desktop {
                 c.time_windows.push(
                     t.applied(cx)
                         .cloned()
-                        .with_context(|| format!("Potvrď časový interval č. {}.", i + 1))?,
+                        .with_context(|| format!("Potvrďte časový interval č. {}.", i + 1))?,
                 );
             }
         }
         c.filter_paths = Some(self.filter_paths());
         Ok(c)
     }
-    pub(super) fn filter_paths(&self) -> Vec<String> {
-        let filter = self.current_filters();
-        let mut paths = if filter.disable_auto {
-            vec![]
-        } else {
-            self.auto_filters.clone()
-        };
-        if !filter.manual_off {
-            paths.extend(filter.manual.clone());
-        }
+    pub(super) fn available_filters(&self) -> Vec<String> {
         let mut seen = HashSet::new();
-        paths.retain(|p| seen.insert(p.clone()));
+        self.auto_filters
+            .iter()
+            .chain(&self.current_filters().manual)
+            .filter(|s| seen.insert(*s))
+            .cloned()
+            .collect()
+    }
+
+    pub(super) fn filter_paths(&self) -> Vec<String> {
+        let f = self.current_filters();
+        let mut paths = self.available_filters();
+        paths.retain(|p| {
+            (!f.disable_auto && self.auto_filters.contains(p))
+                || (!f.manual_off && f.manual.contains(p))
+        });
+        // A newly enabled file is tested and applied in the same position.
+        for (path, enabled) in &f.overrides {
+            paths.retain(|p| p != path);
+            if *enabled && (self.auto_filters.contains(path) || f.manual.contains(path)) {
+                paths.push(path.clone());
+            }
+        }
         paths
     }
-    pub(super) fn start(&mut self, window: &mut Window, cx: &mut Cx) {
+    pub(super) fn override_rule(&mut self, path: String, enabled: bool, cx: &mut Cx) {
+        let f = &mut self.filters[self.task as usize];
+        f.overrides.retain(|(p, _)| *p != path);
+        f.overrides.push((path, enabled));
+        self.repair = None;
+        self.change(cx);
+    }
+    pub(super) fn checked_now(&self, cx: &App) -> Option<&Checked> {
+        let checked = self.checked.as_ref()?;
+        self.config(cx)
+            .ok()
+            .filter(|cfg| checked.config.same_review(cfg))?;
+        Some(checked)
+    }
+    pub(super) fn current_result(&self, cx: &App) -> bool {
+        let (Some(done), Some(checked)) = (&self.result, &self.checked) else {
+            return false;
+        };
+        checked.version == done.version
+            && self
+                .config(cx)
+                .is_ok_and(|cfg| done.config().same_calculation(&cfg))
+    }
+
+    fn ready(&mut self, w: &mut Window, cx: &mut Cx) -> Option<Config> {
+        if let Some(hint) = self.file_hint(cx) {
+            self.navigate(Page::Files, cx);
+            self.fail(hint);
+            cx.notify();
+            return None;
+        }
+        match self.config(cx) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                if !self.focus_invalid(w, cx) {
+                    let target = if !self.pause_intervals
+                        && self.timings.iter().any(|t| t.applied(cx).is_none())
+                    {
+                        Page::Time
+                    } else {
+                        Page::Mapping
+                    };
+                    self.navigate(target, cx);
+                }
+                self.fail(e);
+                cx.notify();
+                None
+            }
+        }
+    }
+
+    /// The shortcut advances one step too. It must never accept exclusions
+    /// on the user's behalf or implicitly publish files.
+    pub(super) fn start(&mut self, w: &mut Window, cx: &mut Cx) {
         if self.locked() {
             return;
         }
-        let cfg = match self.config(cx) {
-            Ok(c) => c,
-            Err(e) => {
-                self.fail(e);
-                cx.notify();
-                return;
-            }
-        };
-        self.busy_dialog = true;
-        self.error = None;
-        cx.notify();
-        let check = cx.background_spawn(async move {
-            let existing = engine::existing_outputs(&cfg);
-            (cfg, existing)
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let (cfg, result) = check.await;
-            let _ = this.update_in(cx, |app, w, cx| {
-                app.busy_dialog = false;
-                match result {
-                    Ok(files) if files.is_empty() => app.process(cfg, cx),
-                    Ok(files) => app.confirm_replace(cfg, files, w, cx),
-                    Err(e) => app.fail(e),
+        match self.page {
+            Page::Welcome => self.flash("Najprv vyberte typ merania.", cx),
+            Page::Settings => {
+                let Some(cfg) = self.ready(w, cx) else { return };
+                if self
+                    .checked_now(cx)
+                    .is_some_and(|v| v.accepted && v.report.blocked.is_none())
+                {
+                    self.process(cfg, cx);
+                } else {
+                    self.inspect(cfg, true, cx);
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+            }
+            Page::Review if self.checked_now(cx).is_some() => {
+                if self
+                    .checked
+                    .as_ref()
+                    .is_some_and(|v| v.report.needs_confirmation() && !v.accepted)
+                {
+                    self.flash(
+                        "Opravte upozornenia alebo potvrďte pokračovanie tlačidlom dole.",
+                        cx,
+                    );
+                } else {
+                    self.accept_check(cx);
+                }
+            }
+            Page::Output
+            | Page::Results
+            | Page::Reset
+            | Page::Help
+            | Page::Log
+            | Page::About
+            | Page::Map => {}
+            _ => self.check(w, cx),
+        }
     }
 
-    fn confirm_replace(
-        &mut self,
-        cfg: Config,
-        files: Vec<String>,
-        window: &mut Window,
-        cx: &mut Cx,
-    ) {
-        use rfd::{AsyncMessageDialog, MessageButtons, MessageDialogResult, MessageLevel};
-        let dialog = AsyncMessageDialog::new()
-            .set_parent(window)
-            .set_level(MessageLevel::Warning)
-            .set_title("Prepísať existujúce výstupy?")
-            .set_description(format!(
-                "Po úspešnom spracovaní sa nahradia nasledujúce súbory.\n\n{}",
-                files.join("\n")
-            ))
-            .set_buttons(MessageButtons::OkCancelCustom(
-                "Prepísať".into(),
-                "Zrušiť".into(),
-            ));
-        self.busy_dialog = true;
-        cx.spawn(async move |this, cx| {
-            let answer = dialog.show().await;
-            let _ = this.update(cx, |app, cx| {
-                app.busy_dialog = false;
-                if answer == MessageDialogResult::Ok
-                    || answer == MessageDialogResult::Custom("Prepísať".into())
-                {
+    pub(super) fn check(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.locked() || self.loading || self.grid_loading {
+            return;
+        }
+        if let Some(cfg) = self.ready(w, cx) {
+            self.inspect(cfg, false, cx);
+        }
+    }
+
+    pub(super) fn accept_check(&mut self, cx: &mut Cx) {
+        if self.locked() || self.checked_now(cx).is_none() {
+            return;
+        }
+        if let Some(v) = &mut self.checked
+            && v.report.blocked.is_none()
+        {
+            v.accepted = true;
+            self.error = None;
+            self.navigate(Page::Settings, cx);
+        }
+    }
+
+    fn inspect(&mut self, cfg: Config, run_if_clean: bool, cx: &mut Cx) {
+        self.checked = None;
+        self.rule_preview = None;
+        self.navigate(Page::Review, cx);
+        let selected = self.filter_paths();
+        let inactive = self
+            .available_filters()
+            .into_iter()
+            .filter(|p| !selected.contains(p))
+            .collect::<Vec<_>>();
+        let query = cfg.clone();
+        self.work(
+            Operation::Check,
+            "Kontrola vstupov",
+            move |progress, stop| engine::inspect(&query, &inactive, progress, stop),
+            move |app, (report, version), _, cx| {
+                let resume =
+                    run_if_clean && report.blocked.is_none() && !report.needs_confirmation();
+                app.log(format!(
+                    "Kontrola · {} riadkov · {} priradení · {} bez siete",
+                    report.read, report.assignments, report.unassigned
+                ));
+                app.checked = Some(Checked {
+                    config: cfg.clone(),
+                    version,
+                    report,
+                    accepted: resume,
+                });
+                if resume {
                     app.process(cfg, cx);
                 }
+            },
+            cx,
+        )
+    }
+
+    pub(super) fn save(&mut self, replace: bool, cx: &mut Cx) {
+        if self.locked() || self.page != Page::Output {
+            return;
+        }
+        let Some(done) = &self.result else { return };
+        let draft = done.draft.clone();
+        let cfg = self.export_config(done, cx);
+        let protected = self.protected_inputs(cx);
+        let approved = std::mem::take(&mut self.collisions);
+        let dest = engine::destinations(&cfg);
+        self.work(
+            Operation::Save,
+            "Ukladanie výsledkov",
+            move |progress, stop| {
+                let found = draft.existing_outputs(&cfg, &protected)?;
+                if !found.is_empty() && (!replace || found != approved) {
+                    return Ok(Some(found));
+                }
+                progress(engine::Activity::Phase("Ukladám kópie", 35));
+                draft.save(&cfg, &found, &protected, stop)?;
+                Ok(None)
+            },
+            move |app, collision, _, cx| {
+                if let Some(paths) = collision {
+                    app.collisions = paths;
+                    return;
+                }
+                for p in &dest {
+                    app.log(format!("Uložené · {p}"));
+                }
+                if let Some(done) = &mut app.result {
+                    if done.task() == Mode::Frequencies {
+                        done.summary.frequency_5g_file.clone_from(&dest[0]);
+                        done.summary.frequency_lte_file.clone_from(&dest[1]);
+                    } else {
+                        done.summary.zones_file.clone_from(&dest[0]);
+                        done.summary.stats_file.clone_from(&dest[1]);
+                        if let Some(path) = dest.get(2) {
+                            done.summary.workbook_file.clone_from(path);
+                        }
+                    }
+                    done.saved = dest;
+                    app.result_details = true;
+                }
+                app.navigate(Page::Results, cx);
+                app.flash("Výsledky sú uložené.", cx);
+            },
+            cx,
+        )
+    }
+
+    fn work<T: Send + 'static>(
+        &mut self,
+        operation: Operation,
+        phase: &'static str,
+        run: impl FnOnce(&engine::ActivityListener, &engine::Cancellation) -> Result<T> + Send + 'static,
+        finish: impl FnOnce(&mut Desktop, T, Job, &mut Cx) + 'static,
+        cx: &mut Cx,
+    ) {
+        let start = Instant::now();
+        let stop = engine::Cancellation::default();
+        self.job = Some(Job {
+            operation,
+            file: None,
+            phase,
+            stop: stop.clone(),
+            start,
+            percent: 0,
+            steps: vec![],
+        });
+        self.error = None;
+        self.message = None;
+        let (sender, receiver) = mpsc::channel();
+        let work = cx.background_spawn(async move {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run(
+                    &|event| {
+                        let _ = sender.send((event, start.elapsed()));
+                    },
+                    &stop,
+                )
+            }))
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("Neočakávaná chyba počas spracovania.")))
+        });
+        cx.spawn(async move |this, cx| {
+            loop {
+                let mut finished = false;
+                let mut updates = vec![];
+                loop {
+                    match receiver.try_recv() {
+                        Ok(event) => updates.push(event),
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            finished = true;
+                            break;
+                        }
+                        Err(mpsc::TryRecvError::Empty) => break,
+                    }
+                }
+                if !updates.is_empty()
+                    && this
+                        .update(cx, |app, cx| {
+                            for (event, start) in updates {
+                                if let Some(job) = app.job.as_mut() {
+                                    let (phase, p) = match event {
+                                        engine::Activity::File(file) => {
+                                            job.file = file;
+                                            continue;
+                                        }
+                                        engine::Activity::Phase(phase, p) => (phase, p),
+                                    };
+                                    job.percent = p;
+                                    job.phase = phase;
+                                    if job.steps.last().is_none_or(|step| step.label != phase) {
+                                        job.steps.push(Step {
+                                            label: phase,
+                                            start,
+                                        });
+                                        app.log(format!(
+                                            "{phase}  ·  +{:.3} s",
+                                            start.as_secs_f64()
+                                        ));
+                                    }
+                                }
+                            }
+                            cx.notify();
+                        })
+                        .is_err()
+                {
+                    return;
+                }
+                if finished {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(55))
+                    .await;
+            }
+            let result = work.await;
+            let _ = this.update(cx, |app, cx| {
+                let Some(job) = app.job.take() else { return };
+                if job.stop.is_cancelled() {
+                    let message = "Operácia bola zrušená. Výstupné súbory ostali nezmenené.";
+                    app.log(message);
+                    app.flash(message, cx);
+                    if operation == Operation::Calculate {
+                        app.navigate(Page::Settings, cx);
+                    }
+                    if operation == Operation::Check {
+                        app.navigate(Page::Files, cx);
+                    }
+                } else {
+                    match result {
+                        Ok(value) => finish(app, value, job, cx),
+                        Err(e) => {
+                            if operation == Operation::Calculate {
+                                app.checked = None;
+                                app.navigate(Page::Settings, cx);
+                            }
+                            app.fail(e);
+                        }
+                    }
+                }
                 cx.notify();
             });
         })
         .detach();
+        cx.notify();
     }
-
-    pub(super) fn process(&mut self, cfg: Config, cx: &mut Cx) {
+    fn process(&mut self, cfg: Config, cx: &mut Cx) {
         self.coverage.cut_start = None;
         let route = self.route_inputs(cx);
         self.navigate(Page::Results, cx);
-        let start = Instant::now();
+        let Some(checked) = self.checked.as_ref() else {
+            return;
+        };
+        let verified = checked.version.clone();
+        let warnings = checked.report.needs_confirmation();
         let intervals = cfg.time_windows.len();
         let task = cfg.task();
-        let sources = cfg.input_file_paths.clone();
         let segmented = cfg.zone_mode == "segments" && !matches!(task, Mode::Area | Mode::Points);
         let zone_size = if task == Mode::Points {
             cfg.coverage.radius_m * 2.
@@ -347,15 +601,6 @@ impl Desktop {
         } else {
             format!("{geometry}  ·  {} m  ·  {options}", cfg.zone_size_m)
         };
-        self.error = None;
-        let stop = engine::Cancellation::default();
-        self.job = Some(Job {
-            stop: stop.clone(),
-            start,
-            percent: 0,
-            phase: "Načítanie CSV",
-            steps: vec![],
-        });
         self.log(format!(
             "Spúšťam {} · {} hlavných CSV · {} filtrov · {} intervalov",
             if self.frequency() {
@@ -387,147 +632,78 @@ impl Desktop {
                 self.log(format!("Šablóna · {}", opt.template_path));
             }
         }
-        let (sender, receiver) = mpsc::channel();
         let map_inputs = self.map_inputs(cx);
         let snapshot = map_inputs.clone();
-        let work = cx.background_spawn(async move {
-            std::panic::catch_unwind(|| {
+        self.work(
+            Operation::Calculate,
+            "Výpočet",
+            move |progress, stop| {
+                verified.verify(&cfg)?;
                 let version = snapshot.version();
-                let (summary, layers) = engine::run_with_map(
-                    &cfg,
-                    &|name, p| {
-                        let _ = sender.send((name, p, start.elapsed()));
-                    },
-                    &stop,
-                )?;
+                let (summary, layers, draft) = engine::calculate_with_map(&cfg, progress, stop)?;
+                verified.verify(&cfg)?;
                 let version = version.filter(|s| Some(s) == snapshot.version().as_ref());
-                Ok((summary, layers, version))
-            })
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("Neočakávaná chyba počas spracovania.")))
-        });
-        cx.spawn(async move |this, cx| {
-            loop {
-                let mut finished = false;
-                let mut updates = vec![];
-                loop {
-                    match receiver.try_recv() {
-                        Ok(event) => updates.push(event),
-                        Err(mpsc::TryRecvError::Disconnected) => {
-                            finished = true;
-                            break;
-                        }
-                        Err(mpsc::TryRecvError::Empty) => break,
-                    }
-                }
-                if this
-                    .update(cx, |app, cx| {
-                        for (phase, p, start) in updates {
-                            if let Some(job) = app.job.as_mut() {
-                                job.percent = p;
-                                job.phase = phase;
-                                if job.steps.last().is_none_or(|step| step.label != phase) {
-                                    job.steps.push(Step {
-                                        label: phase,
-                                        start,
-                                    });
-                                    app.log(format!("{phase}  ·  +{:.3} s", start.as_secs_f64()));
-                                }
-                            }
-                        }
-                        cx.notify();
-                    })
-                    .is_err()
-                {
-                    return;
-                }
-                if finished {
-                    break;
-                }
-                cx.background_executor()
-                    .timer(Duration::from_millis(70))
-                    .await;
-            }
-            let result = work.await;
-            let _ = this.update(cx, |app, cx| {
-                let Some(job) = app.job.take() else { return };
+                Ok((summary, layers, draft, version, verified))
+            },
+            move |app, (summary, layers, draft, map_version, version), job, cx| {
                 let seconds = job
                     .steps
                     .last()
                     .filter(|s| s.label == "Dokončené")
                     .map_or_else(|| job.start.elapsed(), |s| s.start)
                     .as_secs_f64();
-                match result {
-                    Ok((summary, layers, map_version)) => {
-                        app.log(format!(
-                            "Hotovo za {seconds:.2} s · zóny/úseky {} · riadky {} · z toho doplnené {}",
-                            summary.exported_zones, summary.exported_rows, summary.generated_rows
-                        ));
-                        for p in [
-                            &summary.zones_file,
-                            &summary.stats_file,
-                            &summary.workbook_file,
-                            &summary.frequency_5g_file,
-                            &summary.frequency_lte_file,
-                        ] {
-                            if !p.is_empty() {
-                                app.log(format!("Výstup · {p}"))
-                            }
-                        }
-                        if let Some(d) = &summary.diagnostics {
-                            app.log(format!(
-                                "Vstupy · {} riadkov · {} neplatných · mimo mriežky {} · mimo obce {} · mimo polomeru {}",
-                                d.read, d.invalid, d.outside_grid, d.outside_municipality, d.outside_radius
-                            ));
-                            if d.missing_anchor > 0 {
-                                app.log(format!("Merania 5G NSA bez potvrdenia LTE vonku · {}", d.missing_anchor));
-                            }
-                            for (reason, count) in &d.invalid_by_reason {
-                                app.log(format!("Vyradené · {reason} · {count}"));
-                            }
-                            if let Some([a, b]) = d.longest_empty_range {
-                                app.log(format!(
-                                    "Úseky bez merania · {} · najdlhšia medzera od {a} po {b}",
-                                    d.empty_segments
-                                ));
-                            }
-                            for message in d.warnings.iter().chain(&d.examples) {
-                                app.log(message);
-                            }
-                        }
-                        app.result = Some(Finished {
-                            task,
-                            sources,
-                            route,
-                            map: map::Plot::new(layers, task, segmented, zone_size, used_filters),
-                            map_inputs,
-                            map_version,
-                            settings,
-                            used_filters,
-                            summary,
-                            steps: job.steps,
-                            seconds,
-                            intervals,
-                            segmented,
-                        });
-                        app.navigate(Page::Results, cx);
-                    }
-                    Err(e) => {
-                        if job.stop.is_cancelled() {
-                            let message = "Spracovanie zrušené. Výstupné súbory ostali nezmenené.";
-                            app.log(message);
-                            app.flash(message, cx);
-                        } else {
-                            app.fail(e);
-                        }
-                        if app.page == Page::Results {
-                            app.navigate(app.previous, cx);
-                        }
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
+                app.indoor = false;
+                app.result_details = false;
+                app.log_summary(&summary, seconds);
+                app.result = Some(Finished {
+                    version,
+                    draft: Arc::new(draft),
+                    saved: vec![],
+                    warnings,
+                    route,
+                    map: map::Plot::new(layers, task, segmented, zone_size, used_filters),
+                    map_inputs,
+                    map_version,
+                    settings,
+                    summary,
+                    steps: job.steps,
+                    seconds,
+                });
+                app.navigate(Page::Results, cx);
+            },
+            cx,
+        )
+    }
+
+    fn log_summary(&mut self, summary: &Summary, seconds: f64) {
+        self.log(format!(
+            "Hotovo za {seconds:.2} s · zóny alebo úseky {} · riadky {} · z toho doplnené {}",
+            summary.exported_zones, summary.exported_rows, summary.generated_rows
+        ));
+        let Some(d) = &summary.diagnostics else {
+            return;
+        };
+        self.log(format!(
+            "Vstupy · {} riadkov · {} neplatných · mimo mriežky {} · mimo obce {} · mimo polomeru {}",
+            d.read, d.invalid, d.outside_grid, d.outside_municipality, d.outside_radius
+        ));
+        if d.missing_anchor > 0 {
+            self.log(format!(
+                "Merania 5G NSA bez potvrdenia LTE vonku · {}",
+                d.missing_anchor
+            ));
+        }
+        for (reason, count) in &d.invalid_by_reason {
+            self.log(format!("Vyradené · {reason} · {count}"));
+        }
+        if let Some([a, b]) = d.longest_empty_range {
+            self.log(format!(
+                "Úseky bez merania · {} · najdlhšia medzera od {a} po {b}",
+                d.empty_segments
+            ));
+        }
+        for message in d.warnings.iter().chain(&d.examples) {
+            self.log(message);
+        }
     }
 }

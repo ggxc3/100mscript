@@ -573,11 +573,13 @@ pub(super) fn read_files(
             let completed = (i as f64 + fraction) / paths.len() as f64;
             progress.step(phase, start + ((end - start) as f64 * completed) as usize)
         };
+        progress.file(Some(path))?;
         let schema = read_source(path, encoding, i, Sink::Table(&mut t.rows), &report)
             .with_context(|| path.clone())?;
         t.schemas.push(schema);
         report(1.)?;
     }
+    progress.file(None)?;
     Ok(t)
 }
 pub(super) fn merge(t: &mut Table, names: &Names) -> Result<()> {

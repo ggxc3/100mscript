@@ -10,7 +10,7 @@ pub(super) use gpui_kit::{
         select::Select,
         switch::Switch,
     },
-    div, px, relative, rgb, svg,
+    div, px, relative, rgb,
 };
 
 #[derive(Clone, Copy)]
@@ -25,6 +25,9 @@ pub(super) struct Palette {
     pub tinted: Hsla,
     pub muted_line: Hsla,
     pub error: Hsla,
+    pub rail: Hsla,
+    pub warn: Hsla,
+    pub amber: Hsla,
     pub dark: bool,
 }
 impl Palette {
@@ -33,15 +36,18 @@ impl Palette {
         let tone = |l, d| Hsla::from(rgb(if dark { d } else { l }));
         Self {
             bg: tone(0xffffff, 0x151b20),
-            panel: tone(0xf6f8f9, 0x1c242a),
-            faint: tone(0xeff3f5, 0x253139),
-            ink: tone(0x18272e, 0xeaf0f4),
-            subtle: tone(0x586b75, 0xabbcc7),
-            line: tone(0xdce3e7, 0x32424b),
-            muted_line: tone(0xb9c9cf, 0x52636c),
-            accent: tone(0x006e63, 0x6ad9c4),
-            tinted: tone(0xe4f5ef, 0x173b38),
+            panel: tone(0xf5f9f7, 0x1c272a),
+            faint: tone(0xedf5f1, 0x253639),
+            ink: tone(0x162f29, 0xeaf0f4),
+            subtle: tone(0x4c6760, 0xabbcc7),
+            line: tone(0xd6e4de, 0x32424b),
+            muted_line: tone(0xa8c6ba, 0x52636c),
+            accent: tone(0x00775a, 0x6ad9c4),
+            tinted: tone(0xe4f4ed, 0x173b38),
             error: tone(0xb13934, 0xff9a91),
+            rail: tone(0xeff7f3, 0x172b28),
+            amber: tone(0xfff6e5, 0x3c3020),
+            warn: tone(0x94500d, 0xffc77d),
             dark,
         }
     }
@@ -94,15 +100,17 @@ pub(super) fn heading(text: impl Into<SharedString>) -> Div {
 }
 pub(super) fn label(text: impl Into<SharedString>) -> Div {
     div()
-        .text_size(px(13.))
+        .min_w_0()
+        .text_size(px(14.))
         .font_weight(FontWeight::MEDIUM)
-        .line_height(px(19.))
+        .line_height(px(20.))
         .child(text.into())
 }
 pub(super) fn note(text: impl Into<SharedString>, p: Palette) -> Div {
     div()
-        .text_size(px(12.5))
-        .line_height(px(18.))
+        .min_w_0()
+        .text_size(px(13.5))
+        .line_height(px(19.))
         .text_color(p.subtle)
         .child(text.into())
 }
@@ -117,12 +125,12 @@ pub(super) fn panel(p: Palette) -> Div {
         .flex_shrink_0()
         .border_1()
         .border_color(p.line)
-        .rounded(px(11.))
+        .rounded(px(14.))
         .bg(p.bg)
 }
 pub(super) fn tag(text: impl Into<SharedString>, active: bool, p: Palette) -> Div {
     div()
-        .text_size(px(11.))
+        .text_size(px(12.))
         .font_weight(FontWeight::SEMIBOLD)
         .px(px(7.))
         .py(px(2.))
@@ -244,5 +252,116 @@ impl Desktop {
             cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.clone()));
             app.flash("Cesta skopírovaná.", cx);
         }))
+    }
+}
+
+pub(super) fn count(n: usize) -> String {
+    let v = n.to_string();
+    let mut s = String::new();
+    for (i, c) in v.chars().enumerate() {
+        if i > 0 && (v.len() - i).is_multiple_of(3) {
+            s.push('\u{a0}');
+        }
+        s.push(c);
+    }
+    s
+}
+pub(super) fn task_label(task: Mode) -> &'static str {
+    match task {
+        Mode::Area => "Obec alebo územie",
+        Mode::Coverage => "Trasa alebo štvorce",
+        Mode::Points => "Stanovištia",
+        Mode::Zones => "Pôvodné zóny",
+        Mode::Frequencies => "Kontrola frekvencií",
+    }
+}
+pub(super) fn decimal(v: f64) -> String {
+    format!("{v:.2}")
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .replace('.', ",")
+        .replace('-', "−")
+}
+pub(super) fn network((mcc, mnc): (u16, u16)) -> String {
+    match (mcc, mnc) {
+        (231, 1) => "Orange".into(),
+        (231, 2) => "Telekom".into(),
+        (231, 3) => "4ka".into(),
+        (231, 6) => "O2".into(),
+        _ => format!("{mcc}/{mnc}"),
+    }
+}
+pub(super) fn section(text: impl Into<SharedString>) -> Div {
+    label(text)
+        .text_size(px(17.))
+        .line_height(px(24.))
+        .font_weight(FontWeight::SEMIBOLD)
+}
+pub(super) fn intro(
+    title: impl Into<SharedString>,
+    sub: impl Into<SharedString>,
+    p: Palette,
+) -> Div {
+    col()
+        .gap(px(7.))
+        .child(
+            heading(title)
+                .text_size(px(30.))
+                .line_height(px(38.))
+                .font_weight(FontWeight::BOLD),
+        )
+        .child(note(sub, p).text_size(px(15.)).line_height(px(22.)))
+}
+pub(super) fn notice(text: impl Into<SharedString>, warn: bool, p: Palette) -> Div {
+    row()
+        .items_start()
+        .rounded(px(10.))
+        .p_3()
+        .gap_3()
+        .bg(if warn { p.amber } else { p.panel })
+        .child(icon(
+            if warn {
+                Glyph::TriangleAlert
+            } else {
+                Glyph::Info
+            },
+            17.,
+            if warn { p.warn } else { p.subtle },
+        ))
+        .child(
+            note(text, p)
+                .flex_1()
+                .text_color(if warn { p.warn } else { p.subtle }),
+        )
+}
+impl Desktop {
+    pub(super) fn jump(
+        &self,
+        id: &'static str,
+        glyph: Glyph,
+        title: &'static str,
+        target: Page,
+        cx: &Cx,
+    ) -> Button {
+        action(id, glyph, title)
+            .ghost()
+            .disabled(self.locked())
+            .on_click(cx.listener(move |a, _, _, cx| a.navigate(target, cx)))
+    }
+    pub(super) fn task_name(&self) -> &'static str {
+        let task = if matches!(self.page, Page::Results | Page::Output) {
+            self.output_task()
+        } else {
+            self.task
+        };
+        task_label(task)
+    }
+    pub(super) fn site_name(&self) -> &'static str {
+        match self.task {
+            Mode::Points => "stanovíšť",
+            Mode::Area => "zón",
+            _ if self.zone == 0 => "úsekov",
+            _ => "štvorcov",
+        }
     }
 }

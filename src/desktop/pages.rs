@@ -1,97 +1,279 @@
 use super::*;
 
+fn grid_like(s: &Source) -> bool {
+    s.schema.as_ref().is_some_and(|s| {
+        ["id", "pocetobyv", "xutm", "yutm"]
+            .iter()
+            .all(|k| s.columns.iter().any(|c| engine::token(c) == *k))
+    })
+}
+
 impl Desktop {
     fn dropzone(&self, which: List, cx: &Cx) -> impl IntoElement {
         let p = Palette::new(cx);
-        let main = which == List::Main;
-        let (title, details, button) = match which {
-            List::Main => (
-                "Pridaj merania",
-                "Presuň sem CSV súbory alebo ich vyber z disku.",
-                "Vybrať CSV",
-            ),
-            List::Nsa => (
-                "NSA LTE",
-                "Pridaj jeden alebo viac súborov na synchronizáciu.",
-                "Vybrať LTE",
-            ),
-            List::Lte => (
-                "Merania LTE",
-                "Pridaj podporné merania vo formáte CSV.",
-                "Vybrať LTE",
-            ),
-            List::Gsm => (
-                "Merania GSM",
-                "Pridaj súbory GSM pre protokol obce.",
-                "Vybrať GSM",
-            ),
-            List::Rules => (
-                "Vlastné filtre",
-                "Presuň sem filtračné súbory vo formáte TXT.",
-                "Vybrať filtre",
-            ),
-        };
         let id = which as usize;
-        let locked = self.locked();
+        let button = match which {
+            List::Main => "Vybrať meranie CSV",
+            List::Nsa | List::Lte => "Vybrať merania LTE",
+            List::Gsm => "Vybrať merania GSM",
+            List::Rules => "Pridať pravidlá zo súboru TXT",
+        };
         row()
             .id(("drop", id))
             .w_full()
             .flex_shrink_0()
-            .h(px(if main && !self.task.is_coverage() {
-                206.
-            } else {
-                148.
-            }))
-            .relative()
-            .overflow_hidden()
+            .h(px(if self.compact { 61. } else { 74. }))
+            .px_3()
+            .justify_center()
             .rounded(px(13.))
             .border_1()
-            .border_color(p.accent.opacity(0.25))
-            .bg(p.tinted)
-            .drag_over::<ExternalPaths>(move |v, _, _, _| v.border_color(p.accent))
-            .on_drop(cx.listener(move |app, paths: &ExternalPaths, w, cx| {
-                app.add(which, paths.paths().to_vec(), w, cx)
-            }))
-            .when(main, |v| {
-                v.child(
-                    div().absolute().right(px(-32.)).top(px(-3.)).child(
-                        svg()
-                            .data(include_bytes!("../../assets/terrain.svg"))
-                            .w(px(if self.compact { 260. } else { 320. }))
-                            .h(px(210.))
-                            .text_color(p.accent),
-                    ),
-                )
+            .border_color(p.accent.opacity(0.35))
+            .bg(if which == List::Main {
+                p.tinted
+            } else {
+                p.panel
             })
+            .drag_over::<ExternalPaths>(move |v, _, _, _| v.border_color(p.accent).bg(p.faint))
+            .on_drop(cx.listener(move |a, paths: &ExternalPaths, w, cx| {
+                a.add(which, paths.paths().to_vec(), w, cx)
+            }))
             .child(
-                col()
-                    .relative()
-                    .flex_1()
-                    .gap(px(7.))
-                    .px(px(26.))
+                action(
+                    ("browse", id),
+                    if which == List::Rules {
+                        Glyph::FileText
+                    } else {
+                        Glyph::FileSpreadsheet
+                    },
+                    button,
+                )
+                .ghost()
+                .text_color(p.accent)
+                .h_full()
+                .w_full()
+                .disabled(self.locked())
+                .child(icon(Glyph::Plus, 17., p.accent))
+                .on_click(cx.listener(move |a, _, w, cx| a.pick(which, w, cx))),
+            )
+    }
+
+    pub(super) fn grid_row(&self, cx: &Cx) -> Div {
+        let p = Palette::new(cx);
+        let path = value(&self.coverage.grid, cx);
+        let empty = path.is_empty();
+        let same = !empty && self.sources.iter().any(|s| s.path == path);
+        let err = if same {
+            Some("Rovnaký súbor je aj medzi meraniami. Vyberte samostatnú mriežku so stredmi zón.")
+        } else {
+            self.grid_error.as_deref()
+        };
+        let mut v = col()
+            .gap_2()
+            .child(
+                row()
+                    .gap_2()
+                    .child(section("Mriežka územia"))
+                    .child(tag("Povinné", false, p))
                     .child(
-                        div()
-                            .text_size(px(if main { 23. } else { 17. }))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
-                    .child(note(details, p).max_w(px(if main { 318. } else { 440. })))
-                    .child(
-                        row().mt(px(11.)).child(
-                            action(
-                                ("browse", id),
-                                if main { Glyph::FolderOpen } else { Glyph::Plus },
-                                button,
-                            )
-                            .primary()
-                            .disabled(locked)
-                            .on_click(cx.listener(move |app, _, w, cx| app.pick(which, w, cx))),
-                        ),
+                        tool(
+                            "grid-help",
+                            Glyph::CircleQuestionMark,
+                            "Ako vyzerá mriežka?",
+                        )
+                        .small()
+                        .on_click(cx.listener(|a, _, _, cx| a.navigate(Page::Help, cx))),
                     ),
             )
+            .child(note("CSV so zoznamom zón 100 × 100 m. Obsahuje ID, POCET_OBYV a súradnice stredov X_UTM a Y_UTM v UTM 34N.", p));
+        let drop = row()
+            .id("drop-grid")
+            .w_full()
+            .px_3()
+            .gap_2()
+            .h(px(if self.compact { 61. } else { 74. }))
+            .border_1()
+            .rounded(px(13.))
+            .border_color(if err.is_some() {
+                p.error
+            } else {
+                p.accent.opacity(0.35)
+            })
+            .bg(if empty { p.panel } else { p.bg })
+            .drag_over::<ExternalPaths>(move |v, _, _, _| v.border_color(p.accent).bg(p.tinted))
+            .on_drop(cx.listener(|a, paths: &ExternalPaths, w, cx| {
+                match paths.paths() {
+                    [path]
+                        if path
+                            .extension()
+                            .is_some_and(|e| e.eq_ignore_ascii_case("csv")) =>
+                    {
+                        a.set_grid(path.to_string_lossy().into_owned(), w, cx)
+                    }
+                    _ => {
+                        a.fail("Do poľa Mriežka územia presuňte jeden súbor CSV.");
+                        cx.notify();
+                    }
+                }
+            }))
+            .when(!empty, |v| {
+                v.child(icon(Glyph::Grid2x2, 19., p.accent))
+                    .child(
+                        col()
+                            .flex_1()
+                            .gap_1()
+                            .child(label(filename(&path)).truncate().text_ellipsis_middle())
+                            .child(
+                                note(
+                                    if self.grid_loading {
+                                        "Kontrolujem stĺpce…".into()
+                                    } else {
+                                        path.clone()
+                                    },
+                                    p,
+                                )
+                                .truncate()
+                                .text_ellipsis_middle(),
+                            ),
+                    )
+                    .child(self.folder_button("grid-folder", path.clone()).small())
+            })
+            .child(
+                action(
+                    ("coverage-file", 0usize),
+                    if empty {
+                        Glyph::Grid2x2
+                    } else {
+                        Glyph::FolderOpen
+                    },
+                    if empty {
+                        "Vybrať mriežku CSV"
+                    } else if err.is_some() {
+                        "Vybrať správnu mriežku"
+                    } else {
+                        "Vymeniť"
+                    },
+                )
+                .when(empty, |b| {
+                    b.ghost().text_color(p.accent).w_full().h_full().child(icon(
+                        Glyph::Plus,
+                        17.,
+                        p.accent,
+                    ))
+                })
+                .when(!empty, |b| b.outline())
+                .disabled(self.locked())
+                .on_click(
+                    cx.listener(|a, _, w, cx| a.coverage_dialog(coverage::File::Grid, w, cx)),
+                ),
+            )
+            .when(!empty, |v| {
+                v.child(
+                    tool("remove-grid", Glyph::X, "Odobrať mriežku")
+                        .small()
+                        .disabled(self.locked())
+                        .on_click(cx.listener(|a, _, w, cx| a.set_grid(String::new(), w, cx))),
+                )
+            });
+        v = v.child(drop);
+        if let Some(message) = err {
+            v = v.child(label(message.to_string()).text_color(p.error));
+        }
+        if !same
+            && !empty
+            && let Some(i) = self.sources.iter().position(grid_like)
+        {
+            v = v.child(
+                row()
+                    .gap_3()
+                    .child(
+                        note("Medzi meraniami je mriežka. Sú súbory zamenené?", p)
+                            .text_color(p.warn),
+                    )
+                    .child(
+                        action("swap-grid", Glyph::RefreshCw, "Zameniť súbory")
+                            .outline()
+                            .disabled(self.locked())
+                            .on_click(cx.listener(move |a, _, w, cx| a.swap_grid(i, w, cx))),
+                    ),
+            );
+        }
+        if !empty && err.is_none() && !self.grid_loading {
+            v = v.child(
+                row()
+                    .gap_4()
+                    .child(div().w(px(189.)).flex_shrink_0().child(self.editor(
+                        &self.coverage.code,
+                        "Kód obce · voliteľné",
+                        "",
+                        p,
+                    )))
+                    .child(note("Zadajte KOD_OBEC aj s úvodnými nulami. Prázdne pole zahrnie všetky navštívené zóny.", p).flex_1()),
+            );
+        }
+        v
+    }
+
+    pub(super) fn file_hint(&self, cx: &App) -> Option<&'static str> {
+        if self.sources.is_empty() {
+            return Some("Najprv pridajte meranie CSV.");
+        }
+        if self.loading || self.task == Mode::Area && self.grid_loading {
+            return Some("Kontrolujem stĺpce…");
+        }
+        if self.sources.iter().any(|s| s.error.is_some()) {
+            return Some("Skontrolujte označené meranie alebo jeho kódovanie.");
+        }
+        if self.task == Mode::Area {
+            let path = value(&self.coverage.grid, cx);
+            if path.is_empty() {
+                return Some("Pridajte mriežku územia.");
+            }
+            if self.grid_error.is_some()
+                || self.sources.iter().any(|s| s.path == path || grid_like(s))
+            {
+                return Some("Opravte výber merania alebo mriežky.");
+            }
+        }
+        if self.reporting() {
+            if value(self.coverage_field(coverage::File::Template), cx).is_empty() {
+                return Some("Pridajte šablónu XLSX alebo vypnite protokol.");
+            }
+            if self.task == Mode::Area && self.coverage.gsm.is_empty() {
+                return Some("Pridajte GSM alebo vypnite protokol.");
+            }
+            if self.task == Mode::Area && self.needs_lte() && self.coverage.lte.is_empty() {
+                return Some("Pridajte LTE alebo vypnite protokol.");
+            }
+        }
+        if self.task == Mode::Points
+            && self.needs_lte()
+            && !self.coverage.lte.is_empty()
+            && self.sources.len() != self.coverage.lte.len()
+        {
+            return Some("Spárujte každé 5G meranie s jedným LTE súborom.");
+        }
+        if self.task == Mode::Zones && self.mobile && self.nsa.is_empty() {
+            return Some("Pre synchronizáciu pridajte NSA LTE.");
+        }
+        if self.frequency()
+            && self
+                .sources
+                .iter()
+                .any(|s| s.technology.is_empty() || s.input(cx).frequency_column.is_empty())
+        {
+            return Some("Pri každom súbore vyberte technológiu a frekvenciu v Hz.");
+        }
+        None
     }
     pub(super) fn file_list(&self, which: List, cx: &Cx) -> Div {
         let p = Palette::new(cx);
+        let counts = if which == List::Main {
+            self.checked_now(cx)
+                .map(|v| v.report.source_rows.as_slice())
+                .unwrap_or_default()
+        } else {
+            &[]
+        };
         let items: Vec<_> = match which {
             List::Main => self.sources.iter().map(|s| &s.path).collect(),
             List::Nsa => self.nsa.iter().collect(),
@@ -116,7 +298,7 @@ impl Desktop {
                     .px_3()
                     .py_2()
                     .gap_1()
-                    .child(tag(format!("{} súb.", items.len()), true, p))
+                    .child(label(format!("Počet súborov · {}", items.len())))
                     .child(spring())
                     .when(selected > 0, |v| {
                         v.child(
@@ -197,7 +379,19 @@ impl Desktop {
                                 .flex_1()
                                 .gap_1()
                                 .child(label(name).truncate().text_ellipsis_middle())
-                                .child(note(path.clone(), p).truncate().text_ellipsis_middle()),
+                                .child(note(path.clone(), p).truncate().text_ellipsis_middle())
+                                .when_some(source.and_then(|s| s.schema.as_ref()), |v, s| {
+                                    let mut meta = vec![];
+                                    if let Some(date) = &s.sample_date {
+                                        meta.push(format!("Dátum v meraní · {date}"));
+                                    }
+                                    if let Some(&n) = counts.get(i) {
+                                        meta.push(format!("{} riadkov", count(n)));
+                                    }
+                                    v.when(!meta.is_empty(), |v| {
+                                        v.child(note(meta.join("    ·    "), p))
+                                    })
+                                }),
                         )
                         .when_some(source.and_then(|s| s.schema.as_ref()), |v, s| {
                             v.child(tag(format!("{} stĺpcov", s.columns.len()), false, p))
@@ -233,6 +427,18 @@ impl Desktop {
                                 )
                             },
                         )
+                        .when(which == List::Main, |v| {
+                            v.child(
+                                Button::new(("replace-source", i))
+                                    .outline()
+                                    .small()
+                                    .disabled(locked)
+                                    .label("Vymeniť")
+                                    .on_click(
+                                        cx.listener(move |a, _, w, cx| a.replace_source(i, w, cx)),
+                                    ),
+                            )
+                        })
                         .child(self.folder_button(("open-file", id), path.clone()).small())
                         .child(
                             tool(("remove", id), Glyph::X, "Odstrániť zo zoznamu")
@@ -253,6 +459,13 @@ impl Desktop {
                         ),
                 );
             if let Some(s) = source {
+                if grid_like(s) {
+                    item = item.child(notice(
+                        "Toto vyzerá ako mriežka. Sem vložte merania signálu z prístroja.",
+                        true,
+                        p,
+                    ));
+                }
                 if let Some(e) = &s.error {
                     item = item.child(note(e.clone(), p).text_color(p.error));
                 }
@@ -281,7 +494,7 @@ impl Desktop {
                             .child(col().flex_1().child(self.dropdown(
                                 f,
                                 "Frekvencia v Hz",
-                                "Vyber stĺpec",
+                                "Zvoľte stĺpec",
                                 false,
                             )))
                             .child(col().flex_1().child(self.dropdown(
@@ -298,216 +511,144 @@ impl Desktop {
         col().child(list)
     }
 
-    pub(super) fn files_page(&self, cx: &Cx) -> Div {
+    pub(super) fn shortcuts(&self, cx: &Cx) -> Div {
         let p = Palette::new(cx);
-        let mut v = col()
-            .gap(px(if self.compact { 12. } else { 19. }))
-            .when(self.task.is_coverage(), |v| {
-                v.child(self.coverage_header(cx))
-            })
-            .child(
-                row()
-                    .gap(px(10.))
-                    .child(heading(if self.task.is_coverage() {
-                        "Hlavné merania"
-                    } else {
-                        "Vstupné súbory"
-                    }))
-                    .when(self.task.is_coverage(), |v| {
-                        v.child(tag(self.coverage.technology.label(), true, p))
-                    })
-                    .when(self.loading, |v| v.child(note("Načítavam stĺpce…", p))),
-            )
-            .child(self.file_list(List::Main, cx));
-        if self.task.is_coverage() {
-            v = v.child(self.coverage_options(cx));
-        } else if self.frequency() {
-            v = v.child(note(
-                    "Pri každom súbore potvrď LTE alebo 5G. Pre LTE vyber Frequency, pre 5G SSRef. PLMN slúži na opravu MNC.",
-                    p,
-                ))
-                .child(rule(p))
-                .child(page_title(
-                    "Výber meraní",
-                    "Pre každého operátora, frekvenciu a technológiu sa v zóne použije najsilnejšie RSRP. Ostatné PCI sa uložia do samostatného stĺpca.",
-                    p,
-                ));
-        } else {
-            v = v.child(
-                col()
-                    .child(self.toggle(
-                        "Synchronizovať 5G NR s NSA LTE",
-                        "Priradí stav siete podľa času merania, MCC a MNC.",
-                        self.mobile,
-                        cx,
-                        |a, b| a.mobile = b,
-                    ))
-                    .when(self.mobile, |v| {
-                        v.child(
-                            col()
-                                .pb_4()
-                                .gap_3()
-                                .when(self.sources.iter().any(|s|s.schema.as_ref().is_some_and(|h|h.technology=="lte")), |v| v.child(
-                                    row().items_start().gap_2().rounded_md().p_3().bg(p.faint)
-                                        .child(icon(Glyph::TriangleAlert, 17., p.error))
-                                        .child(note("Medzi hlavnými vstupmi je LTE. Pri synchronizácii sa zvyčajne používa hlavné meranie 5G NR a doplnkové NSA LTE. Skontroluj výber súborov.",p).flex_1())
-                                ))
-                                .child(self.file_list(List::Nsa, cx))
-                                .child(div().w(px(210.)).child(self.editor(
-                                    &self.form.tolerance,
-                                    "Tolerancia času",
-                                    "ms",
-                                    p,
-                                ))),
-                        )
-                    })
-                    .child(rule(p))
-                    .child(self.toggle(
-                        "Doplniť prázdne zóny a úseky",
-                        "Vygeneruje chýbajúce merania operátorov s RSRP −174 dBm.",
-                        self.empty,
-                        cx,
-                        |a, b| a.empty = b,
-                    ))
-                    .when(self.empty, |v| {
-                        v.child(rule(p)).child(self.toggle(
-                            "Pridať vlastných operátorov",
-                            "Zadaj MCC:MNC alebo MCC:MNC:PCI. Viac operátorov oddeľ medzerou.",
-                            self.custom,
-                            cx,
-                            |a, b| a.custom = b,
-                        ))
-                    })
-                    .when(self.empty && self.custom, |v| {
-                        v.child(Input::new(&self.form.operators)
-                            .id("operators")
-                            .aria_label("Vlastní operátori")
-                            .disabled(self.locked()))
-                    }),
-            );
-        }
-        let filters = self.current_filters();
-        let n = if filters.disable_auto {
+        let intervals = if self.pause_intervals {
             0
         } else {
-            self.auto_filters.len()
+            self.timings.len()
         };
-        v = v.child(rule(p)).child(
-            row()
-                .gap_2()
-                .child(icon(Glyph::ListFilter, 17., p.subtle))
-                .child(note(
-                    format!(
-                        "Automatické filtre · {n}    /    Vlastné · {}",
-                        if filters.manual_off {
-                            0
-                        } else {
-                            filters.manual.len()
-                        }
-                    ),
-                    p,
-                ))
-                .child(spring())
-                .child(
-                    Button::new("open-filters")
-                        .label("Upraviť filtre")
-                        .ghost()
-                        .small()
-                        .icon(Glyph::ChevronRight)
-                        .on_click(cx.listener(|a, _, _, cx| a.navigate(Page::Filters, cx))),
-                ),
-        );
-        if !self.sources.is_empty() {
-            v = v.child(self.checklist(cx));
-        }
-        v
-    }
-
-    pub(super) fn filter_page(&self, cx: &Cx) -> Div {
-        let p = Palette::new(cx);
-        let filters = self.current_filters();
-        let description = if self.frequency() {
-            "Pravidlá pre LTE a 5G kontrolujú zhodu operátora v strede a na oboch okrajoch pásma."
-        } else {
-            "Pri zhode viacerých filtrov má prednosť pravidlo s najväčším počtom splnených podmienok."
-        };
-        let mut v = col()
-            .gap(px(10.))
-            .child(page_title("Filtre", description, p))
-            .child(self.toggle(
-                "Použiť automatické filtre",
-                "Načítajú sa z priečinkov filters a filtre_5G.",
-                !filters.disable_auto,
-                cx,
-                |a, b| a.filters[a.task as usize].disable_auto = !b,
-            ));
-        if !filters.disable_auto {
-            let mut list = panel(p).px_3().py_2().child(
-                row()
-                    .child(label(format!(
-                        "Nájdené pravidlá · {}",
-                        self.auto_filters.len()
-                    )))
-                    .child(spring())
-                    .child(
-                        tool("reload-rules", Glyph::RefreshCw, "Znova vyhľadať filtre")
-                            .disabled(self.locked())
-                            .on_click(cx.listener(|a, _, _, cx| {
-                                a.refresh_filters();
-                                cx.notify()
-                            })),
-                    ),
-            );
-            for (i, path) in self.auto_filters.iter().enumerate() {
-                list = list.child(
-                    row()
-                        .gap_2()
-                        .child(icon(Glyph::FileText, 14., p.subtle))
-                        .child(note(filename(path), p).truncate().flex_1())
-                        .child(self.folder_button(("filter", i), path.clone()).small()),
-                );
-            }
-            v = v.child(list);
-        }
-        if !self.frequency() {
-            v = v.child(self.toggle(
-                if self.task.is_coverage() {
-                    "Započítať zdieľanie siete"
+        let short = self.page == Page::Files;
+        row()
+            .gap_1()
+            .flex_wrap()
+            .child(self.jump(
+                "mapping",
+                Glyph::TableProperties,
+                if short {
+                    "Stĺpce"
                 } else {
-                    "Ponechať aj pôvodné riadky"
+                    "Stĺpce a kódovanie"
                 },
-                if self.task.is_coverage() {
-                    "Ak filter zmení sieť, meranie pripíš aj pôvodnému operátorovi."
-                } else {
-                    "Pri zhode sa zachová pôvodné meranie aj jeho upravené verzie."
-                },
-                if self.task.is_coverage() {
-                    self.coverage.share
-                } else {
-                    self.originals
-                },
+                Page::Mapping,
                 cx,
-                |a, b| {
-                    if a.task.is_coverage() {
-                        a.coverage.share = b
-                    } else {
-                        a.originals = b
-                    }
-                },
-            ));
-        }
-        v.child(rule(p))
-            .child(self.toggle(
-                "Použiť vlastné filtre",
-                "Dodatočné pravidlá zo súborov .txt.",
-                !filters.manual_off,
-                cx,
-                |a, b| a.filters[a.task as usize].manual_off = !b,
             ))
-            .when(!filters.manual_off, |v| {
-                v.child(self.file_list(List::Rules, cx))
+            .child(self.jump(
+                "open-filters",
+                Glyph::Funnel,
+                if short { "Filtre" } else { "Filtre sietí" },
+                Page::Filters,
+                cx,
+            ))
+            .child(tag(self.filter_paths().len().to_string(), false, p))
+            .child(self.jump(
+                "time",
+                Glyph::Clock,
+                if short { "Čas" } else { "Časové intervaly" },
+                Page::Time,
+                cx,
+            ))
+            .when(intervals > 0, |v| {
+                v.child(tag(intervals.to_string(), true, p))
             })
     }
+
+    pub(super) fn files_page(&self, cx: &Cx) -> Div {
+        let p = Palette::new(cx);
+        let (title, details, sub) = match self.task {
+            Mode::Area => (
+                "Pridajte dva druhy súborov",
+                "Merania určia silu signálu. Mriežka určí, do ktorých zón patria.",
+                "CSV s polohou a silou signálu. Môžete pridať viac súborov rovnakej technológie.",
+            ),
+            Mode::Coverage => (
+                "Pridajte merania z jazdy",
+                "Na vyhodnotenie trasy alebo štvorcov stačí meranie s polohou.",
+                "Vyberte jeden alebo viac súborov rovnakej technológie. Pri častiach jednej jazdy záleží na poradí.",
+            ),
+            Mode::Points => (
+                "Pridajte súbor pre každé stanovište",
+                "Každé miesto sa vyhodnotí samostatne.",
+                "Z prijatých polôh určíme stred stanovišťa. Započítame body v zadanom polomere.",
+            ),
+            Mode::Frequencies => (
+                "Pridajte merania LTE alebo 5G",
+                "Skontrolujeme priradenie operátora v strede a na okrajoch pásma.",
+                "Potrebná je frekvencia v Hz. Vyberte Frequency pre LTE alebo SSRef pre 5G. Číslo kanála má iný význam. PLMN môže doplniť kód siete.",
+            ),
+            Mode::Zones => (
+                "Pridajte podklady pre pôvodné zóny",
+                "Zachová sa pôvodný spôsob výpočtu aj formát oboch CSV.",
+                "Merania musia obsahovať polohu, sieť, bunku, frekvenciu alebo kanál a výkon signálu.",
+            ),
+        };
+        let mut v = col()
+            .gap(px(if self.compact { 13. } else { 19. }))
+            .child(intro(title, details, p))
+            .child(
+                col()
+                    .gap_2()
+                    .child(
+                        row()
+                            .gap_2()
+                            .child(section("Meranie z prístroja"))
+                            .child(tag("Povinné", false, p))
+                            .child(spring())
+                            .when(!self.sources.is_empty(), |row| {
+                                row.child(self.shortcuts(cx))
+                            })
+                            .child(self.jump(
+                                "raw-map",
+                                Glyph::Map,
+                                if self.compact {
+                                    "Mapa"
+                                } else {
+                                    "Ukázať na mape"
+                                },
+                                Page::Map,
+                                cx,
+                            )),
+                    )
+                    .child(note(sub, p))
+                    .child(self.file_list(List::Main, cx)),
+            );
+        if self.task.is_coverage() {
+            v = v.child(self.coverage_inputs(cx));
+        }
+        if matches!(self.task, Mode::Coverage | Mode::Zones | Mode::Frequencies)
+            && !self.sources.is_empty()
+        {
+            v = v.child(self.geometry(cx));
+        }
+        if self.task == Mode::Zones {
+            v = v.child(self.toggle(
+                "Synchronizovať 5G NR s NSA LTE",
+                "Podľa času a kódov siete priradíme príznak NR.",
+                self.mobile,
+                cx,
+                |a, b| a.mobile = b,
+            ));
+            if self.mobile {
+                if self
+                    .sources
+                    .iter()
+                    .any(|s| s.schema.as_ref().is_some_and(|h| h.technology == "lte"))
+                {
+                    v = v.child(notice("Medzi hlavnými vstupmi je LTE. Pri synchronizácii sa zvyčajne používa hlavné meranie 5G NR a doplnkové NSA LTE. Skontrolujte poradie.", true, p));
+                }
+                v = v
+                    .child(section("Doplnkové merania NSA LTE"))
+                    .child(self.file_list(List::Nsa, cx));
+            }
+        }
+        v.when(self.sources.is_empty(), |v| {
+            v.child(note(
+                "Súbory môžete aj presunúť z priečinka priamo do príslušného poľa.",
+                p,
+            ))
+        })
+    }
+
     pub(super) fn mapping_page(&self, cx: &Cx) -> Div {
         let p = Palette::new(cx);
         let mut v = col().gap_4().child(
@@ -527,7 +668,7 @@ impl Desktop {
                 ),
         );
         if self.sources.is_empty() {
-            return v.child(note("Najprv pridaj vstupné súbory.", p));
+            return v.child(note("Najprv pridajte vstupné súbory.", p));
         }
         if self.frequency() && self.sources.iter().any(|s| s.technology.is_empty()) {
             v = v.child(
@@ -558,9 +699,9 @@ impl Desktop {
                 names[7] = "SINR";
             }
             let hint = if self.coverage.technology == Technology::Gsm {
-                "Vyber TotalPower alebo SCHPower. Frequency sa uvádza v Hz. Pri GSM nepotrebuješ PCI ani SINR."
+                "Vyberte TotalPower alebo SCHPower. Frequency sa uvádza v Hz. Pri GSM nepotrebujete PCI ani SINR."
             } else {
-                "Použi rovnaký druh signálu pre RSRP a SINR. Frequency a SSRef sú v Hz. Na stanovištiach sa v Exceli uvedú MHz."
+                "Použite rovnaký druh signálu pre RSRP a SINR. Frequency a SSRef sú v Hz. Na stanovištiach sa v Exceli uvedú MHz."
             };
             v = v.child(note(hint, p));
         }
@@ -597,7 +738,7 @@ impl Desktop {
                             if k == "sinr" {
                                 "Bez SINR"
                             } else {
-                                "Vyber stĺpec"
+                                "Zvoľte stĺpec"
                             },
                             k == "sinr" && !(self.task.is_coverage() && self.coverage.use_sinr),
                         )

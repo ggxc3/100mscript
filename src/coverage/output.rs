@@ -240,6 +240,8 @@ pub(super) fn write(
                     let marker =
                         plot.record((&mcc, &mnc), Some(tech.label()), zone, site.xy, reading);
                     marker.detail = MarkerDetail {
+                        source: w.map(|v| (v.stamp.source, v.stamp.row)),
+                        radius_counts: site.radius_counts,
                         samples: w.map_or(0, |v| v.count),
                         frequency_hz: w.and_then(|v| v.hz),
                         pci: w.and_then(|v| v.pci),

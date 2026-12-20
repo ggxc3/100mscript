@@ -53,6 +53,7 @@ pub(super) struct MapState {
     inputs: Option<Inputs>,
     reader: Option<engine::Cancellation>,
     failure: Option<String>,
+    target: Option<(String, usize)>,
 }
 
 impl Default for MapState {
@@ -74,6 +75,7 @@ impl Default for MapState {
             inputs: None,
             reader: None,
             failure: None,
+            target: None,
         }
     }
 }
@@ -206,7 +208,7 @@ impl Outcome {
         match self {
             Self::Good => p.accent,
             Self::Partial => rgb(if p.dark { 0xffc167 } else { 0xab6106 }).into(),
-            Self::Poor => p.error,
+            Self::Poor => rgb(if p.dark { 0xffac7b } else { 0xbf520f }).into(),
             Self::Gap => p.subtle,
             Self::Measured => rgb(if p.dark { 0x86b9ff } else { 0x336cad }).into(),
         }
@@ -472,5 +474,58 @@ impl Desktop {
         {
             self.map.preview.selected = grid.at(xy);
         }
+    }
+}
+
+impl Plot {
+    pub(super) fn find_layer(&self, stats: &engine::CoverageStats) -> Option<usize> {
+        self.layers.iter().position(|layer| {
+            layer.technology == Some(&stats.technology)
+                && layer.mcc == stats.mcc.to_string()
+                && layer.mnc == stats.mnc.to_string()
+        })
+    }
+}
+impl Desktop {
+    pub(super) fn set_indoor(&mut self, indoor: bool) {
+        self.indoor = indoor;
+        if let Some(plot) = self.plot_mut() {
+            plot.indoor = indoor;
+        }
+    }
+    pub(super) fn open_layer(&mut self, layer: usize, cx: &mut Cx) {
+        if let Some(plot) = self.plot_mut()
+            && layer < plot.layers.len()
+        {
+            plot.choose_layer(layer);
+            self.navigate(Page::Map, cx);
+        }
+    }
+}
+
+impl Desktop {
+    pub(super) fn search_map(&mut self, cx: &mut Cx) {
+        let term = value(&self.zone_search, cx);
+        let Some(plot) = self.plot_mut() else {
+            return;
+        };
+        let Ok(id) = term.parse::<i64>() else {
+            self.flash("Zadajte celé číslo miesta podľa výsledného CSV.", cx);
+            return;
+        };
+        let Ok(selected) = plot.points().binary_search_by_key(&(id, 0), |m| m.cell) else {
+            self.flash(
+                "Také číslo sa medzi výsledkami vybranej siete nenachádza.",
+                cx,
+            );
+            return;
+        };
+        plot.selected = selected;
+        let m = plot.current();
+        self.map.preview.selected = None;
+        self.map.inspect_raw = false;
+        self.map.camera.center = (m.east, m.north);
+        self.map.camera.moved = true;
+        cx.notify();
     }
 }

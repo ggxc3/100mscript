@@ -87,7 +87,11 @@ fn full(path: &str) -> Result<PathBuf> {
 fn same(a: &str, b: &str) -> Result<bool> {
     match (Path::new(a).try_exists()?, Path::new(b).try_exists()?) {
         (true, true) => return Ok(same_file::is_same_file(a, b)?),
-        (false, false) => {}
+        (false, false) => {
+            if !parent(a).try_exists()? || !parent(b).try_exists()? {
+                return Ok(false);
+            }
+        }
         _ => return Ok(false),
     }
     let (a, b) = (full(a)?, full(b)?);
@@ -147,19 +151,126 @@ pub(super) fn check(
             ensure!(!same(p, q)?, "Rovnaké CSV je vybrané dvakrát: {p}")
         }
     }
+    check_paths(dest, paths.iter().chain(nsa).chain(filters))
+}
+
+fn check_paths<'a>(
+    dest: &[String],
+    inputs: impl Iterator<Item = &'a String> + Clone,
+) -> Result<()> {
     for (index, d) in dest.iter().enumerate() {
-        check_destination(
-            d,
-            paths.iter().chain(nsa).chain(filters).map(String::as_str),
-        )?;
+        check_destination(d, inputs.clone().map(String::as_str))?;
         for earlier in &dest[..index] {
-            ensure!(!same(d, earlier)?, "Vyber dva rôzne výstupné súbory.");
+            ensure!(
+                !same(d, earlier)?,
+                "Zvoľte rôzne výstupné súbory. Skontrolujte cestu {d}."
+            );
         }
     }
     Ok(())
 }
 pub(super) struct Files(pub Vec<NamedTempFile>);
+
+/// Private, self-cleaning copies of a single run. The temporary names never
+/// appear in the report, and publishing a copy leaves the draft retryable.
+pub struct Draft {
+    config: Config,
+    files: Files,
+    inputs: Vec<String>,
+}
+impl Draft {
+    pub(super) fn new(config: &Config, plan: &Plan, files: Files) -> Self {
+        Self {
+            config: config.clone(),
+            inputs: plan
+                .paths
+                .iter()
+                .chain(&plan.nsa)
+                .chain(&plan.filters)
+                .cloned()
+                .collect(),
+            files,
+        }
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    // A removable drive need not stay attached once all input data has
+    // been processed. Still reserve the original paths as well as any
+    // other inputs the user has since selected in the desktop app.
+    fn checked_paths(&self, config: &Config, protected: &[String]) -> Result<Vec<String>> {
+        ensure!(
+            self.config.same_calculation(config),
+            "Údaje sa zmenili. Zopakujte výpočet."
+        );
+        let paths = destinations(config);
+        ensure!(
+            self.files.0.len() == paths.len(),
+            "Zmenil sa počet výstupov."
+        );
+        for (i, path) in paths.iter().enumerate() {
+            let ext = if i < 2 { "csv" } else { "xlsx" };
+            ensure!(
+                Path::new(path)
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case(ext)),
+                "Súbor {path} musí mať príponu .{ext}."
+            );
+        }
+        check_paths(&paths, self.inputs.iter().chain(protected))?;
+        Ok(paths)
+    }
+
+    pub fn existing_outputs(&self, config: &Config, protected: &[String]) -> Result<Vec<String>> {
+        Ok(self
+            .checked_paths(config, protected)?
+            .into_iter()
+            .filter(|p| Path::new(p).exists())
+            .collect())
+    }
+
+    /// Validate again after the confirmation dialog, including aliases of
+    /// inputs and rules. Never replace a newly appearing, unconfirmed file.
+    pub fn save(
+        &self,
+        config: &Config,
+        replace: &[String],
+        protected: &[String],
+        stop: &Cancellation,
+    ) -> Result<()> {
+        use std::io::{Read, Write};
+        stop.check()?;
+        let paths = &self.checked_paths(config, protected)?;
+        let mut copies = Files::new(paths)?;
+        let mut buffer = vec![0u8; 256 * 1024];
+        for ((source, target), path) in self.files.0.iter().zip(&mut copies.0).zip(paths) {
+            let mut reader = source.reopen()?;
+            loop {
+                stop.check()?;
+                let bytes = reader.read(&mut buffer)?;
+                if bytes == 0 {
+                    break;
+                }
+                target
+                    .write_all(&buffer[..bytes])
+                    .with_context(|| format!("Zápis do {path}"))?;
+            }
+        }
+        check_paths(paths, self.inputs.iter().chain(protected))?;
+        stop.start_commit()?;
+        copies.commit_checked(paths, Some(replace))
+    }
+}
+
 impl Files {
+    pub fn temporary(count: usize) -> Result<Self> {
+        (0..count)
+            .map(|_| NamedTempFile::new().context("Nedá sa pripraviť dočasný výstup."))
+            .collect::<Result<_>>()
+            .map(Self)
+    }
     pub fn new(dest: &[String]) -> Result<Self> {
         let make = |d: &String| {
             NamedTempFile::new_in(parent(d))
@@ -168,6 +279,9 @@ impl Files {
         Ok(Self(dest.iter().map(make).collect::<Result<_>>()?))
     }
     pub fn commit(self, dest: &[String]) -> Result<()> {
+        self.commit_checked(dest, None)
+    }
+    fn commit_checked(self, dest: &[String], approved: Option<&[String]>) -> Result<()> {
         ensure!(self.0.len() == dest.len(), "Chýbajú výstupy.");
         for file in &self.0 {
             file.as_file().sync_all()?;
@@ -178,7 +292,7 @@ impl Files {
         for d in dest.iter().take(dest.len().saturating_sub(1)) {
             backups.push(if Path::new(d).try_exists()? {
                 let temp = NamedTempFile::new_in(parent(d))?;
-                fs::copy(d, temp.path())?;
+                fs::copy(d, temp.path()).with_context(|| format!("Nedá sa zálohovať súbor {d}"))?;
                 temp.as_file().sync_all()?;
                 Some(temp)
             } else {
@@ -186,7 +300,12 @@ impl Files {
             });
         }
         for (i, (file, d)) in self.0.into_iter().zip(dest).enumerate() {
-            if let Err(e) = file.persist(d) {
+            let result = if approved.is_some_and(|paths| !paths.contains(d)) {
+                file.persist_noclobber(d)
+            } else {
+                file.persist(d)
+            };
+            if let Err(e) = result {
                 let mut failed = Vec::new();
                 for (path, old) in dest[..i].iter().zip(backups).rev() {
                     if let Some(previous) = old {

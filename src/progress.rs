@@ -9,6 +9,14 @@ use std::{
 
 pub type Progress<'a> = dyn Fn(&'static str, usize) + Sync + 'a;
 
+/// Desktop jobs report the file they are reading separately from the
+/// phase. File names never become permanent phase labels or CLI output.
+pub enum Activity {
+    Phase(&'static str, usize),
+    File(Option<String>),
+}
+pub type ActivityListener<'a> = dyn Fn(Activity) + Sync + 'a;
+
 const PENDING: u8 = 0;
 const CANCELLED: u8 = 1;
 const COMMITTING: u8 = 2;
@@ -48,23 +56,29 @@ impl Cancellation {
 }
 
 pub(super) struct Reporter<'a> {
-    callback: &'a Progress<'a>,
+    callback: &'a ActivityListener<'a>,
     pub stop: &'a Cancellation,
     last: Cell<Option<(&'static str, usize)>>,
 }
 
 impl<'a> Reporter<'a> {
-    pub fn new(callback: &'a Progress<'a>, stop: &'a Cancellation) -> Self {
+    pub fn new(callback: &'a ActivityListener<'a>, stop: &'a Cancellation) -> Self {
         Self {
             callback,
             stop,
             last: Cell::new(None),
         }
     }
+    pub fn file(&self, path: Option<&str>) -> Result<()> {
+        self.stop.check()?;
+        (self.callback)(Activity::File(path.map(str::to_owned)));
+        self.stop.check()
+    }
+
     pub fn step(&self, phase: &'static str, percent: usize) -> Result<()> {
         self.stop.check()?;
         if self.last.replace(Some((phase, percent))) != Some((phase, percent)) {
-            (self.callback)(phase, percent);
+            (self.callback)(Activity::Phase(phase, percent));
             self.stop.check()?;
         }
         Ok(())

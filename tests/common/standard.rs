@@ -487,3 +487,35 @@ fn operator_equivalence_is_applied_before_averages_and_gap_filling() {
     assert!(r.iter().all(|v| v["MCC"] == "231" && v["MNC"] == "1"));
     assert!(contents(&s.stats_file).ends_with("1;231;2;2\n"));
 }
+
+#[test]
+fn desktop_reports_missing_coordinates_and_power_in_both_legacy_modes() {
+    for frequencies in [true, false] {
+        let d = tempdir().unwrap();
+        let data = format!(
+            "{LTE}\n{ROW};806000000\n;17;231;1;10;50;-90;806000000\n48;17;231;1;10;50;bad;806000000"
+        );
+        let c = if frequencies {
+            frequency(&d, &data)
+        } else {
+            config(&d, &data)
+        };
+        let (r, _) =
+            measurements::inspect(&c, &[], &|_| {}, &measurements::Cancellation::default())
+                .unwrap();
+        assert_eq!((r.read, r.assignments, r.diagnostics.invalid), (3, 1, 2));
+        assert!(r.needs_confirmation());
+        assert_eq!(r.source_rows, vec![3]);
+        assert!(
+            r.issues
+                .values()
+                .any(|i| i.column == "Latitude" && i.examples[0].value.is_empty())
+        );
+        assert!(
+            r.issues
+                .values()
+                .any(|i| i.column == "RSRP" && i.examples[0].value == "bad")
+        );
+        assert!(existing_outputs(&c).unwrap().is_empty());
+    }
+}

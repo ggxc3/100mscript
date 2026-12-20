@@ -15,7 +15,10 @@ Vstupné body `src/main.rs` a `src/cli.rs` používajú rovnakú knižnicu `meas
 | `src/standard.rs`, `src/frequency.rs` | Pôvodné zóny, frekvencie a kontrola BW |
 | `src/coverage/radio.rs`, `grid.rs`, `geometry.rs` | Mapovanie signálov, kontrola vzoriek, UTM 34N, trasy a geodetická vzdialenosť na stanovišti |
 | `src/coverage/aggregate.rs`, `output.rs`, `workbook.rs` | Výber signálu, podmienky NSA, podiely pokrytia, CSV a kópia šablóny XLSX |
-| `src/export.rs` | Kontrola kolízií, dočasné súbory a obnova pri neúspešnom nahradení výstupov |
+| `src/review.rs`, `src/desktop/review.rs` | Kontrola bez zápisu, príklady chybných riadkov, porovnanie verzií vstupov a oprava pravidiel |
+| `src/export.rs` | Rozpracovaný výsledok, kontrola kolízií, dočasné súbory a obnova pri neúspešnom nahradení výstupov |
+| `src/desktop/render.rs`, `pages.rs`, `rules.rs`, `settings.rs`, `results.rs` | Päť krokov sprievodcu, výber súborov, výklad podmienok z TXT, prahy a porovnanie sietí |
+| `src/desktop/preset.rs` | Jedna voliteľná sada číselných parametrov v používateľskom priečinku. Zápis až na vyžiadanie do `100mscript/parametre-v1.json` pod `%LOCALAPPDATA%` alebo `~/Library/Application Support`. Neobsahuje konfiguráciu vstupov ani výsledky. |
 | `src/observations.rs`, `src/overview.rs` | Čítanie GPS bodov po riadkoch a výsledkové vrstvy zo skutočných rozhodnutí pri exporte |
 | `src/desktop/map.rs`, `src/desktop/map/` | [Offline mapa](mapa.md), ovládanie, náhľad mriežky, kreslenie a podrobnosti bodov |
 | `assets/slovensko.zip`, `scripts/build_basemap.py` | Oddelený podklad OSM v S-JTSK a jeho voliteľná obnova. Pri bežnom zostavení je už súčasťou aplikácie. |
@@ -77,9 +80,11 @@ cargo test --locked --release --test regression local_desktop_map_matches_real_e
 
 ## Pravidlá pre ďalší vývoj
 
-- `run`, `run_cancellable` a `run_with_map` používajú rovnaké rozhodnutia pri výbere meraní. Mapové vrstvy vznikajú len pre desktop. CLI ich neukladá do JSON.
+- `inspect` používa prípravu dát z rovnakého jadra ako výpočet. Nevytvára exporty. Hlavné súbory, doplnkové merania, mriežka, aktívne filtre a šablóna sa pri kontrole aj pred a po výpočte porovnávajú podľa cesty, veľkosti a času zmeny. Zmena obsahu pri zachovaní oboch metadát sa tým nedá zistiť.
+- `run`, `run_cancellable` a `run_with_map` zapisujú výsledky priamo. Desktop používa `calculate_with_map` s rovnakým výpočtom. CSV a prípadný zošit sú v dočasných súboroch systému viazaných na `Draft`. Nový úspešný výpočet, potvrdený reset alebo zatvorenie ich uvoľní. Pri páde procesu môže dočasný súbor zostať na disku. CLI neukladá mapové vrstvy do JSON.
+- `Draft::save` používa pôvodné nastavenia výpočtu a aktuálne cieľové cesty. Chráni aj neskôr pridané vstupy. Pri kolízii sa čaká na výslovný súhlas s konkrétnymi cestami. Pri neúspechu sa dá uloženie zopakovať bez opätovného čítania meraní.
 - Jeden beh má vlastný objekt `Cancellation`. Po začiatku nahrádzania exportov sa už žiadosť o zrušenie neprijme. Výstupné cesty CSV aj XLSX sa kontrolujú voči sebe, vstupom, doplnkovým meraniam, mriežke, šablóne a aktívnym filtrom vrátane odkazov na ten istý súbor.
-- Výstupy vznikajú v dočasných súboroch v cieľových priečinkoch. Pri zlyhaní niektorého premenovania sa aplikácia pokúsi obnoviť všetky dovtedy nahradené súbory a odstrániť tie, ktoré predtým neexistovali. Ak sa obnova nepodarí, v chybe uvedie cestu k zálohe. Táto ochrana nepokrýva výpadok napájania medzi zápismi.
+- Pri zápise sa výstupy pripravujú v dočasných súboroch v cieľových priečinkoch. Pri zlyhaní niektorého premenovania sa aplikácia pokúsi obnoviť všetky dovtedy nahradené súbory a odstrániť tie, ktoré predtým neexistovali. Ak sa obnova nepodarí, v chybe uvedie cestu k zálohe. Táto ochrana nepokrýva výpadok napájania medzi zápismi.
 - Náhľad používa vlastnú kópiu zoznamu uložených hlavičiek. Starší výsledok ani päťminútový časový limit nesmú prepísať novší výber.
 - Testy GPUI používajú identifikátory komponentov. Pri úprave rozloženia over aj kompaktné okno s rozmermi 990 × 640.
 

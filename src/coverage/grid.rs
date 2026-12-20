@@ -134,40 +134,11 @@ impl Grid {
     }
     pub fn read(c: &Config, stop: &Cancellation) -> Result<Self> {
         let path = &c.coverage.grid_file_path;
-        let mut reader = BufReader::new(fs::File::open(path)?);
-        let mut header = vec![];
-        while reader.read_until(b'\n', &mut header)? > 0 {
-            if header.iter().any(|b| !b.is_ascii_whitespace()) {
-                break;
-            }
-            header.clear();
-        }
-        let sep = input::separator(&String::from_utf8_lossy(&header));
-        use std::io::Read;
-        let mut csv = csv::ReaderBuilder::new()
-            .delimiter(sep as u8)
-            .trim(csv::Trim::All)
-            .from_reader(header.as_slice().chain(reader));
+        let mut csv = reader(path)?;
         let columns: Vec<_> = csv.headers()?.iter().map(str::to_string).collect();
-        let mut seen = HashSet::new();
-        for col in &columns {
-            ensure!(seen.insert(token(col)), "Duplicitný stĺpec mriežky {col}.");
-        }
-        let required = |key: &str| -> Result<usize> {
-            let i = find(&columns, &[key]);
-            ensure!(i != usize::MAX, "V mriežke chýba stĺpec {key}.");
-            Ok(i)
-        };
-        let (id, pop, east, north) = (
-            required("ID")?,
-            required("POCET_OBYV")?,
-            required("X_UTM")?,
-            required("Y_UTM")?,
-        );
+        let [id, pop, east, north] =
+            required_columns(&columns, !c.coverage.municipality_code.is_empty())?;
         let indices = LABELS.map(|key| find(&columns, &[key]));
-        if !c.coverage.municipality_code.is_empty() {
-            required("KOD_OBEC")?;
-        }
         let mut metadata = HashMap::<[String; 5], u32>::new();
         let mut keys = [const { String::new() }; 5];
         let mut labels = Vec::new();
@@ -309,6 +280,64 @@ impl ReferenceGrid {
     }
 }
 
+fn reader(path: &str) -> Result<csv::Reader<impl std::io::Read>> {
+    let mut reader = BufReader::new(fs::File::open(path)?);
+    let mut header = vec![];
+    while reader.read_until(b'\n', &mut header)? > 0 {
+        if header.iter().any(|b| !b.is_ascii_whitespace()) {
+            break;
+        }
+        header.clear();
+    }
+    let sep = input::separator(&String::from_utf8_lossy(&header));
+    use std::io::Read;
+    let csv = csv::ReaderBuilder::new()
+        .delimiter(sep as u8)
+        .trim(csv::Trim::All)
+        .from_reader(std::io::Cursor::new(header).chain(reader));
+
+    Ok(csv)
+}
+
+fn required_columns(columns: &[String], code: bool) -> Result<[usize; 4]> {
+    let mut seen = HashSet::new();
+    for col in columns {
+        ensure!(seen.insert(token(col)), "Duplicitný stĺpec mriežky {col}.");
+    }
+    let required = |key: &str| -> Result<usize> {
+        let i = find(columns, &[key]);
+        ensure!(i != usize::MAX, "V mriežke chýba stĺpec {key}.");
+        Ok(i)
+    };
+    let (id, pop, east, north) = (
+        required("ID")?,
+        required("POCET_OBYV")?,
+        required("X_UTM")?,
+        required("Y_UTM")?,
+    );
+
+    if code {
+        required("KOD_OBEC")?;
+    }
+    Ok([id, pop, east, north])
+}
+
+/// Cheap file-role check. Coordinates, duplicate IDs and residents are
+/// validated during inspection, after the user has selected both inputs.
+pub fn check_grid_header(path: &str) -> Result<()> {
+    let mut csv = reader(path).with_context(|| format!("Mriežka · {path}"))?;
+    let columns: Vec<_> = csv.headers()?.iter().map(str::to_string).collect();
+    if required_columns(&columns, false).is_err()
+        && find(&columns, &["latitude", "lat"]) != usize::MAX
+        && find(&columns, &["longitude", "lon", "lng"]) != usize::MAX
+    {
+        bail!(
+            "Tu má byť mriežka územia. Súbor obsahuje polohy meraní. Potrebujeme čísla zón a stredy v UTM 34N."
+        );
+    }
+    required_columns(&columns, false)?;
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     use super::*;

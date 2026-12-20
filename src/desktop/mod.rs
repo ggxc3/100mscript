@@ -30,8 +30,12 @@ mod files;
 mod job;
 mod map;
 mod pages;
+mod preset;
 mod render;
 mod results;
+mod review;
+mod rules;
+mod settings;
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests;
 use controls::*;
@@ -43,6 +47,11 @@ type Choice = Entity<SelectState<SearchableVec<String>>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
+    Welcome,
+    Review,
+    Settings,
+    Reset,
+    Help,
     Files,
     Mapping,
     Filters,
@@ -63,11 +72,12 @@ enum List {
     Gsm,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct FilterSelection {
     manual: Vec<String>,
     disable_auto: bool,
     manual_off: bool,
+    overrides: Vec<(String, bool)>,
 }
 struct Source {
     encoding: Choice,
@@ -100,7 +110,35 @@ struct Step {
     label: &'static str,
     start: Duration,
 }
+struct Checked {
+    config: Config,
+    version: engine::InputVersion,
+    report: engine::Review,
+    accepted: bool,
+}
+struct RulePreview {
+    path: String,
+    started: Instant,
+    data: Option<Result<engine::FilterRule, String>>,
+}
+struct Repair {
+    after: Config,
+    original_files: engine::InputVersion,
+    networks: std::collections::BTreeMap<(u16, u16), usize>,
+    before: FilterSelection,
+    path: String,
+    unassigned: usize,
+    task: Mode,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Operation {
+    Check,
+    Calculate,
+    Save,
+}
 struct Job {
+    operation: Operation,
+    file: Option<String>,
     stop: engine::Cancellation,
     start: Instant,
     phase: &'static str,
@@ -108,25 +146,51 @@ struct Job {
     steps: Vec<Step>,
 }
 struct Finished {
-    task: Mode,
+    version: engine::InputVersion,
+    draft: Arc<engine::Draft>,
+    saved: Vec<String>,
+    warnings: bool,
     route: Option<coverage::RouteInputs>,
-    sources: Vec<String>,
     map: Option<map::Plot>,
     map_inputs: map::Inputs,
     map_version: Option<map::Version>,
     settings: String,
-    used_filters: bool,
     steps: Vec<Step>,
     summary: Summary,
     seconds: f64,
-    intervals: usize,
-    segmented: bool,
+}
+
+impl Finished {
+    fn config(&self) -> &Config {
+        self.draft.config()
+    }
+
+    fn task(&self) -> Mode {
+        self.config().task()
+    }
+
+    fn segmented(&self) -> bool {
+        self.config().zone_mode == "segments" && !matches!(self.task(), Mode::Area | Mode::Points)
+    }
 }
 pub struct Desktop {
     focus: FocusHandle,
     focus_page: bool,
     page: Page,
-    previous: Page,
+    parents: Vec<Page>,
+    closing: bool,
+    preset: preset::Store,
+    checked: Option<Checked>,
+    repair: Option<Repair>,
+    rule_preview: Option<RulePreview>,
+    advanced: bool,
+    indoor: bool,
+    result_details: bool,
+    collisions: Vec<String>,
+    zone_search: Field,
+    grid_error: Option<String>,
+    grid_version: u64,
+    grid_loading: bool,
     task: Mode,
     coverage: coverage::CoverageForm,
     zone: usize,
@@ -158,6 +222,32 @@ pub struct Desktop {
 }
 impl Desktop {
     pub fn new(inputs: Vec<PathBuf>, window: &mut Window, cx: &mut Cx) -> Self {
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        // The last focused editor may disappear when navigating between
+        // screens. Keep application shortcuts active in that case as well.
+        cx.on_focus_lost(window, |app, w, cx| app.focus.focus(w, cx))
+            .detach();
+        let mut this = Self::fresh(inputs, focus, window, cx);
+        this.preset = preset::Store::local();
+        let weak = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            weak.update(cx, |app, cx| {
+                if app.locked() {
+                    app.flash("Počkajte na dokončenie spracovania.", cx);
+                    false
+                } else if app.unsaved() {
+                    app.ask_reset(true, cx);
+                    false
+                } else {
+                    true
+                }
+            })
+            .unwrap_or(true)
+        });
+        this
+    }
+    fn fresh(inputs: Vec<PathBuf>, focus: FocusHandle, window: &mut Window, cx: &mut Cx) -> Self {
         let form = Editors {
             size: field("100", "100", window, cx),
             rsrp: field("-110", "-110", window, cx),
@@ -169,17 +259,28 @@ impl Desktop {
                 std::array::from_fn(|_| field("", "Automatická cesta", window, cx))
             }),
         };
-        let focus = cx.focus_handle();
-        focus.focus(window, cx);
-        // The last focused editor may disappear when navigating between
-        // screens. Keep application shortcuts active in that case as well.
-        cx.on_focus_lost(window, |app, w, cx| app.focus.focus(w, cx))
-            .detach();
         let mut this = Self {
             focus,
             focus_page: false,
-            page: Page::Files,
-            previous: Page::Files,
+            page: if inputs.is_empty() {
+                Page::Welcome
+            } else {
+                Page::Files
+            },
+            parents: vec![],
+            closing: false,
+            preset: Default::default(),
+            checked: None,
+            repair: None,
+            rule_preview: None,
+            advanced: false,
+            indoor: false,
+            result_details: false,
+            collisions: vec![],
+            zone_search: field("", "Číslo zóny", window, cx),
+            grid_error: None,
+            grid_version: 0,
+            grid_loading: false,
             task: Mode::Coverage,
             coverage: coverage::CoverageForm::new(window, cx),
             zone: 0,
@@ -209,6 +310,12 @@ impl Desktop {
             logs: vec![],
             message: None,
         };
+        cx.subscribe(&this.zone_search, |a, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) && a.page == Page::Map {
+                a.search_map(cx);
+            }
+        })
+        .detach();
         this.log(format!(
             "100mscript {}  ·  {}",
             env!("CARGO_PKG_VERSION"),
@@ -218,18 +325,6 @@ impl Desktop {
         if !inputs.is_empty() {
             this.add(List::Main, inputs, window, cx);
         }
-        let weak = cx.weak_entity();
-        window.on_window_should_close(cx, move |_, cx| {
-            weak.update(cx, |app, cx| {
-                if app.locked() {
-                    app.flash("Počkaj na dokončenie spracovania.", cx);
-                    false
-                } else {
-                    true
-                }
-            })
-            .unwrap_or(true)
-        });
         this
     }
     fn log(&mut self, text: impl AsRef<str>) {
@@ -261,24 +356,115 @@ impl Desktop {
     }
     fn navigate(&mut self, page: Page, cx: &mut Cx) {
         let from = self.page;
-        self.calendar = None;
-        if matches!(
-            self.page,
-            Page::Files | Page::Time | Page::Mapping | Page::Filters
-        ) {
-            self.previous = self.page;
+        if page == from {
+            cx.notify();
+            return;
         }
+        if page.step().is_some() {
+            self.parents.clear();
+        } else if let Some(i) = self.parents.iter().rposition(|v| *v == page) {
+            self.parents.truncate(i);
+        } else if from != Page::Map {
+            self.parents.push(from);
+        }
+        self.calendar = None;
+        self.error = None;
         self.focus_page = true;
-        if from == Page::Map && page != Page::Map {
+        self.collisions.clear();
+        if matches!(from, Page::Filters | Page::Review) {
+            self.rule_preview = None;
+        }
+        if from == Page::Map {
             self.clear_map_inputs();
         }
         self.page = page;
-        if page == Page::Map && from != Page::Map {
+        if page == Page::Map {
             self.open_map(from, cx);
         }
         cx.notify();
     }
+    fn back(&mut self, cx: &mut Cx) {
+        if self.locked() {
+            return;
+        }
+        if self.page == Page::Map {
+            self.close_map(cx);
+            return;
+        }
+        let to = self.parents.last().copied().unwrap_or(match self.page {
+            Page::Files | Page::Welcome => Page::Welcome,
+            Page::Settings => Page::Review,
+            Page::Results if self.result.as_ref().is_some_and(|r| r.task() != self.task) => {
+                Page::Files
+            }
+            Page::Results => Page::Settings,
+            _ => Page::Files,
+        });
+        self.navigate(to, cx);
+    }
+    fn ask_reset(&mut self, closing: bool, cx: &mut Cx) {
+        if self.locked() {
+            return;
+        }
+        self.closing = closing;
+        self.navigate(Page::Reset, cx);
+    }
+    fn reset(&mut self, reuse: bool, w: &mut Window, cx: &mut Cx) {
+        if self.locked() {
+            return;
+        }
+        if self.closing {
+            self.result = None;
+            w.remove_window();
+            return;
+        }
+        let mut fresh = Self::fresh(vec![], self.focus.clone(), w, cx);
+        // Keep version counters monotone across a reset. Obsolete readers
+        // must never populate a different measurement with old data.
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        fresh.generation = self.generation.clone();
+        fresh.grid_version = self.grid_version.wrapping_add(1);
+        fresh.preset = std::mem::take(&mut self.preset);
+        if reuse {
+            fresh.task = self.task;
+            fresh.zone = self.zone;
+            fresh.page = Page::Files;
+            fresh.coverage.reuse(&self.coverage);
+            fresh.form.size = self.form.size.clone();
+            fresh.form.rsrp = self.form.rsrp.clone();
+            fresh.form.sinr = self.form.sinr.clone();
+            fresh.form.tolerance = self.form.tolerance.clone();
+            fresh.form.bandwidth = self.form.bandwidth.clone();
+        }
+        *self = fresh;
+        self.focus.focus(w, cx);
+        cx.notify();
+    }
+    fn unsaved(&self) -> bool {
+        self.result.as_ref().is_some_and(|r| r.saved.is_empty())
+    }
+    fn current_step(&self) -> usize {
+        self.page
+            .step()
+            .or_else(|| self.parents.first().and_then(|p| p.step()))
+            .unwrap_or(1)
+    }
+    fn choose(&mut self, task: Mode, cx: &mut Cx) {
+        if self.locked() {
+            return;
+        }
+        if self.task != task {
+            self.task = task;
+            self.repair = None;
+            self.selection.clear();
+            self.coverage.clear_span();
+            self.advanced = false;
+        }
+        self.change(cx);
+        self.navigate(Page::Files, cx);
+    }
     fn change(&mut self, cx: &mut Cx) {
+        self.collisions.clear();
         if (self.coverage.span != [None; 2] || self.coverage.cut_start.is_some())
             && self
                 .result
@@ -299,44 +485,64 @@ impl Desktop {
     fn current_filters(&self) -> &FilterSelection {
         &self.filters[self.task as usize]
     }
-    fn current_outputs(&self) -> &[Field; 2] {
-        &self.form.output[self.task as usize]
-    }
     fn mode(&self) -> &'static str {
         ["segments", "center", "original"][self.zone]
     }
+
+    fn output_task(&self) -> Mode {
+        self.result.as_ref().map_or(self.task, Finished::task)
+    }
+
+    fn current_outputs(&self) -> &[Field; 2] {
+        &self.form.output[self.output_task() as usize]
+    }
+
     fn output_labels(&self) -> [&'static str; 2] {
-        if self.frequency() {
-            ["5G", "LTE"]
-        } else if self.task == Mode::Points {
-            ["Stanovištia", "Štatistiky"]
-        } else {
-            ["Zóny", "Štatistiky"]
+        match self.output_task() {
+            Mode::Frequencies => ["5G", "LTE"],
+            Mode::Points => ["Stanovištia", "Štatistiky"],
+            _ => ["Zóny", "Štatistiky"],
         }
     }
-    fn paths(&self, cx: &App) -> [String; 2] {
-        let mut c = Config {
-            mode: Some(self.task),
-            file_path: self
-                .sources
-                .first()
-                .map_or_else(String::new, |s| s.path.clone()),
-            frequency_mode_enabled: self.frequency(),
-            mobile_mode_enabled: self.mobile && self.task == Mode::Zones,
-            ..Default::default()
-        };
-        c.coverage.technology = self.coverage.technology;
-        if c.file_path.is_empty() {
-            c.file_path = "merania.csv".into()
+
+    // Only the destination fields are live. The data and settings on the
+    // other wizard pages may already describe a different measurement.
+    fn export_config(&self, done: &Finished, cx: &App) -> Config {
+        let mut cfg = done.config().clone();
+        let [a, b] = self
+            .current_outputs()
+            .each_ref()
+            .map(|field| value(field, cx));
+        if done.task() == Mode::Frequencies {
+            cfg.frequency_5g_output_path = a;
+            cfg.frequency_lte_output_path = b;
+        } else {
+            cfg.output_zones_file_path = a;
+            cfg.output_stats_file_path = b;
         }
-        let mut paths = engine::outputs(&c);
-        for (path, field) in paths.iter_mut().zip(self.current_outputs()) {
-            let v = value(field, cx);
-            if !v.is_empty() {
-                *path = v;
-            }
+        if !cfg.coverage.template_path.is_empty() {
+            cfg.coverage.workbook_path = value(self.coverage_field(coverage::File::Workbook), cx);
         }
-        paths
+        cfg
+    }
+
+    fn export_paths(&self, cx: &App) -> Vec<String> {
+        self.result
+            .as_ref()
+            .map(|done| engine::destinations(&self.export_config(done, cx)))
+            .unwrap_or_default()
+    }
+
+    fn protected_inputs(&self, cx: &App) -> Vec<String> {
+        self.filters
+            .iter()
+            .flat_map(|f| f.manual.iter())
+            .chain(&self.auto_filters)
+            .chain(&self.nsa)
+            .chain(self.sources.iter().map(|s| &s.path))
+            .cloned()
+            .chain(self.coverage.protected(cx))
+            .collect()
     }
 }
 fn value(field: &Field, cx: &App) -> String {
@@ -351,7 +557,7 @@ fn field(initial: &str, placeholder: &'static str, window: &mut Window, cx: &mut
     cx.subscribe(&f, |app, f, e: &InputEvent, cx| {
         if matches!(e, InputEvent::Change) {
             for interval in &mut app.timings {
-                if interval.fields.contains(&f) {
+                if interval.fields.contains(&f) && interval.applied(cx).is_none() {
                     interval.confirmed = None;
                 }
             }
@@ -382,4 +588,17 @@ fn filename(path: &str) -> String {
         .and_then(|n| n.to_str())
         .unwrap_or(path)
         .into()
+}
+
+impl Page {
+    const STEPS: [Self; 5] = [
+        Self::Welcome,
+        Self::Files,
+        Self::Review,
+        Self::Settings,
+        Self::Results,
+    ];
+    fn step(self) -> Option<usize> {
+        Self::STEPS.iter().position(|v| *v == self).map(|i| i + 1)
+    }
 }

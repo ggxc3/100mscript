@@ -8,6 +8,7 @@ pub(super) struct Site {
     pub gps: Point,
     pub cell: Option<grid::Cell>,
     pub first: Option<Stamp>,
+    pub radius_counts: Option<(usize, usize)>,
 }
 #[derive(Clone, Default)]
 pub(super) struct Stamp {
@@ -126,6 +127,8 @@ pub(super) fn locate(
                 *lat += s.xy.1;
                 *n += 1;
             }
+            let mut radius_counts = vec![(0usize, 0usize); paths.len()];
+            let mut last_accepted = None;
             let geodesic = Geodesic::wgs84();
             let mut keep = 0;
             let mut last_rejected = None;
@@ -141,17 +144,25 @@ pub(super) fn locate(
                 let d: f64 = geodesic.inverse(center.1, center.0, s.xy.1, s.xy.0);
                 if !d.is_finite() || d > c.coverage.radius_m {
                     if last_rejected != Some(s.index) {
+                        radius_counts[r.source].1 += 1;
                         diag.outside_radius += 1;
                         diag.note(&paths[r.source], r.original, "mimo polomeru stanovišťa");
                         last_rejected = Some(s.index);
                     }
                     continue;
                 }
+                if last_accepted != Some(s.index) {
+                    radius_counts[r.source].0 += 1;
+                    last_accepted = Some(s.index);
+                }
                 sites.entry(s.zone).or_insert_with(|| Site::new(center));
                 ds.samples.swap(i, keep);
                 keep += 1;
             }
             ds.samples.truncate(keep);
+            for (Zone(id, _), site) in &mut sites {
+                site.radius_counts = Some(radius_counts[*id as usize - 1]);
+            }
         }
         Mode::Coverage => {
             ds.samples

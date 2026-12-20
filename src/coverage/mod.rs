@@ -8,7 +8,7 @@ mod output;
 mod radio;
 mod workbook;
 use aggregate::Survey;
-pub use radio::{suggest_coverage, validate_coverage_mapping};
+pub use radio::{PAIRS, suggest_coverage, validate_coverage_mapping};
 type Network = (u16, u16);
 
 pub(super) fn prepare(c: &mut Config, paths: &[String]) -> Result<Vec<String>> {
@@ -158,11 +158,20 @@ pub(super) fn prepare(c: &mut Config, paths: &[String]) -> Result<Vec<String>> {
     Ok(extra)
 }
 
-pub(super) fn execute(
-    plan: Plan,
+struct Prepared<'a> {
+    out: Summary,
+    grid: Option<grid::Grid>,
+    lte: Option<Survey<'a>>,
+    gsm: Option<Survey<'a>>,
+    batch: radio::Batch,
+    sites: geometry::Sites,
+}
+
+fn read<'a>(
+    plan: &'a Plan,
     progress: &Reporter,
-    map: Option<&mut overview::Collector>,
-) -> Result<Summary> {
+    review: Option<(&mut Review, &[String])>,
+) -> Result<Prepared<'a>> {
     let Plan {
         config: c,
         paths,
@@ -181,23 +190,34 @@ pub(super) fn execute(
     };
     let opt = &c.coverage;
     progress.step("Príprava pokrytia", 0)?;
-    let rules = filters::load(&filters)?;
+    let rules = filters::load(filters).context("Pravidlá sietí")?;
     let grid = if c.task() == Mode::Area {
         progress.step("Mriežka UTM 34N", 1)?;
-        Some(grid::Grid::read(&c, stop).with_context(|| opt.grid_file_path.clone())?)
+        progress.file(Some(&opt.grid_file_path))?;
+        Some(
+            grid::Grid::read(c, stop)
+                .with_context(|| format!("Mriežka územia · {}", opt.grid_file_path))?,
+        )
     } else {
         None
     };
+    progress.file(None)?;
     let loader = radio::Loader {
-        c: &c,
+        c,
         rules: &rules,
         progress,
     };
     let reporting = dest.len() == 3 && c.task() == Mode::Area;
     let auxiliary = |tech, paths: &[String], stage, out: &mut Summary| -> Result<_> {
-        let profile = radio::Profile::new(&c, tech);
-        let mut batch = loader.read(paths, profile, stage, out.diagnostics.as_mut().unwrap())?;
-        let sites = geometry::locate(&mut batch, &c, paths, grid.as_ref(), out, stop)?;
+        let profile = radio::Profile::new(c, tech);
+        let mut batch = loader.read(
+            paths,
+            profile,
+            stage,
+            out.diagnostics.as_mut().unwrap(),
+            None,
+        )?;
+        let sites = geometry::locate(&mut batch, c, paths, grid.as_ref(), out, stop)?;
         if reporting {
             ensure!(
                 !sites.is_empty(),
@@ -210,20 +230,20 @@ pub(super) fn execute(
     let lte_paths = &opt.lte.input_file_paths;
     let lte = if !lte_paths.is_empty() && c.task() != Mode::Coverage {
         let (p, b, s) = auxiliary(Technology::Lte, lte_paths, (3, 20), &mut out)?;
-        Some(Survey::from_batch(&c, p, lte_paths, b, s, None, stop)?)
+        Some(Survey::from_batch(c, p, lte_paths, b, s, None, stop)?)
     } else {
         None
     };
     let gsm = if reporting {
         let files = &opt.gsm.input_file_paths;
         let (p, b, s) = auxiliary(Technology::Gsm, files, (21, 35), &mut out)?;
-        Some(Survey::from_batch(&c, p, files, b, s, None, stop)?)
+        Some(Survey::from_batch(c, p, files, b, s, None, stop)?)
     } else {
         None
     };
-    let profile = radio::Profile::new(&c, opt.technology);
+    let profile = radio::Profile::new(c, opt.technology);
     let mut batch = loader.read(
-        &paths,
+        paths,
         profile,
         if reporting {
             (36, 60)
@@ -233,6 +253,7 @@ pub(super) fn execute(
             (3, 40)
         },
         out.diagnostics.as_mut().unwrap(),
+        review,
     )?;
     if c.task() == Mode::Coverage && opt.technology == Technology::Nsa {
         geometry::synchronize(
@@ -243,7 +264,21 @@ pub(super) fn execute(
         )?;
     }
     progress.step("Priradenie meraní", 62)?;
-    let sites = geometry::locate(&mut batch, &c, &paths, grid.as_ref(), &mut out, stop)?;
+    let sites = geometry::locate(&mut batch, c, paths, grid.as_ref(), &mut out, stop)?;
+    Ok(Prepared {
+        out,
+        grid,
+        lte,
+        gsm,
+        batch,
+        sites,
+    })
+}
+
+fn check_sites(plan: &Plan, sites: &geometry::Sites, out: &Summary) -> Result<()> {
+    let c = &plan.config;
+    let opt = &c.coverage;
+    let paths = &plan.paths;
     if sites.is_empty() {
         let d = out.diagnostics.as_ref().unwrap();
         bail!(
@@ -265,8 +300,69 @@ pub(super) fn execute(
             );
         }
     }
+    Ok(())
+}
+
+pub(super) fn inspect(plan: &Plan, inactive: &[String], progress: &Reporter) -> Result<Review> {
+    let mut review = Review::default();
+    let Prepared {
+        mut out,
+        batch,
+        sites,
+        ..
+    } = read(plan, progress, Some((&mut review, inactive)))?;
+    review.blocked = check_sites(plan, &sites, &out).err().map(|e| e.to_string());
+    review.sites = sites.len();
+    review.assignments = batch.ds.samples.len();
+    review.excluded = out.excluded_measurements;
+    review.diagnostics = out.diagnostics.take().unwrap();
+    if plan.config.coverage.technology == Technology::Nsa
+        && plan.config.coverage.lte.input_file_paths.is_empty()
+    {
+        review.diagnostics.warnings.push("Chýba meranie LTE. Bez neho nevyhovie žiadne miesto pre 5G NSA, aj keď má silný signál 5G.".into());
+    }
+    for (i, s) in batch.ds.samples.iter().enumerate() {
+        if i.is_multiple_of(4096) {
+            progress.stop.check()?;
+        }
+        *review
+            .networks
+            .entry(batch.data[s.datum].network)
+            .or_default() += 1;
+    }
+    review
+        .suggestions
+        .sort_by_key(|s| std::cmp::Reverse(s.recovered));
+    Ok(review)
+}
+
+pub(super) fn execute(
+    plan: &Plan,
+    progress: &Reporter,
+    map: Option<&mut overview::Collector>,
+) -> Result<(Summary, export::Files)> {
+    let Plan {
+        config: c,
+        paths,
+        dest,
+        ..
+    } = plan;
+    let opt = &c.coverage;
+    let stop = progress.stop;
+    let reporting = dest.len() == 3 && c.task() == Mode::Area;
+    let lte_paths = &opt.lte.input_file_paths;
+    let profile = radio::Profile::new(c, opt.technology);
+    let Prepared {
+        mut out,
+        grid,
+        lte,
+        gsm,
+        batch,
+        sites,
+    } = read(plan, progress, None)?;
+    check_sites(plan, &sites, &out)?;
     progress.step("Výber buniek", 73)?;
-    let main = Survey::from_batch(&c, profile, &paths, batch, sites, lte.as_ref(), stop)?;
+    let main = Survey::from_batch(c, profile, paths, batch, sites, lte.as_ref(), stop)?;
     out.unique_zones = main.sites.len();
     out.exported_zones = out.unique_zones;
     out.unique_operators = main.operators.len();
@@ -302,10 +398,10 @@ pub(super) fn execute(
             bad: s.zones - s.outside,
         })
         .collect();
-    let mut files = export::Files::new(&dest)?;
+    let mut files = plan.files()?;
     progress.step("Export pre QGIS", 85)?;
     output::write(
-        &c,
+        c,
         &surveys,
         grid.as_ref(),
         &mut out,
@@ -315,11 +411,29 @@ pub(super) fn execute(
     )?;
     if dest.len() == 3 {
         progress.step("Vyplnenie Excelu", 94)?;
-        workbook::write(&c, &surveys, &mut out, &mut files.0[2], stop)?;
+        progress.file(Some(&c.coverage.template_path))?;
+        workbook::write(c, &surveys, &mut out, &mut files.0[2], stop)?;
+        progress.file(None)?;
     }
-    progress.step("Uloženie výstupov", 99)?;
-    stop.start_commit()?;
-    files.commit(&dest)?;
-    progress.step("Dokončené", 100)?;
-    Ok(out)
+    Ok((out, files))
+}
+
+/// Explain a selected average against the actual profile used in the run.
+/// The same floating point boundary is used for classification and display.
+#[derive(Clone, Copy, Debug)]
+pub struct SignalLimits {
+    pub power: f64,
+    pub quality: Option<f64>,
+}
+impl SignalLimits {
+    pub fn from_config(c: &Config, technology: Technology, indoor: bool) -> Self {
+        let p = radio::Profile::new(c, technology);
+        Self {
+            power: if indoor { p.inside } else { p.outside },
+            quality: p.quality,
+        }
+    }
+    pub fn power_deficit(self, power: f64) -> Option<f64> {
+        (!aggregate::reaches(power, self.power)).then_some(self.power - power)
+    }
 }

@@ -62,20 +62,105 @@ impl View {
         value
     }
 
-    fn finished(&self, cx: &mut TestAppContext) -> Summary {
-        cx.dispatcher.advance_clock(Duration::from_secs(1));
+    fn settle(&self, cx: &mut TestAppContext) {
+        for _ in 0..15 {
+            cx.dispatcher.advance_clock(Duration::from_millis(100));
+            cx.run_until_parked();
+            if cx.read(|cx| !self.desktop.read(cx).locked()) {
+                return;
+            }
+        }
+        panic!("job did not finish");
+    }
+    fn check(&self, cx: &mut TestAppContext) {
         self.frame(cx, |w, cx| {
             let app = self.desktop.read(cx);
+            let name = if app.page == Page::Files {
+                "inspect"
+            } else {
+                "recheck"
+            };
             assert!(
-                app.page == Page::Results,
-                "not on results: {:?} {:?}",
+                w.try_find(name).is_some(),
+                "missing {name} on {:?} · {:?} · {:?}",
+                app.page,
+                app.file_hint(cx),
+                app.error
+            );
+            w.click(name, cx);
+        });
+        self.settle(cx);
+        self.frame(cx, |_, cx| {
+            let app = self.desktop.read(cx);
+            assert!(
+                app.page == Page::Review && app.checked_now(cx).is_some(),
+                "{:?} · {:?} · {:?}",
+                app.page,
                 app.error,
                 app.logs
             );
-            assert!(!app.locked());
-            assert!(w.find(("copy-result", 0usize)).visible());
-            app.result.as_ref().unwrap().summary.clone()
+        });
+    }
+    fn settings(&self, cx: &mut TestAppContext) {
+        self.check(cx);
+        self.frame(cx, |w, cx| {
+            let check = self.desktop.read(cx).checked_now(cx).unwrap();
+            assert!(check.report.blocked.is_none(), "{:?}", check.report);
+            w.click("continue", cx);
+            assert_eq!(self.desktop.read(cx).page, Page::Settings);
+        });
+    }
+    fn calculate(&self, cx: &mut TestAppContext) {
+        self.frame(cx, |w, cx| w.click("process", cx));
+        self.settle(cx);
+        self.frame(cx, |w, cx| {
+            if self.desktop.read(cx).page == Page::Review && w.try_find("continue").is_some() {
+                w.click("continue", cx);
+                w.click("process", cx);
+            }
+        });
+        self.settle(cx);
+        self.frame(cx, |_, cx| {
+            let app = self.desktop.read(cx);
+            assert!(
+                app.page == Page::Results && app.unsaved() && !app.locked(),
+                "{:?} · {:?} · {:?}",
+                app.page,
+                app.error,
+                app.logs
+            );
+        });
+    }
+    fn export(&self, cx: &mut TestAppContext) -> Summary {
+        self.frame(cx, |w, cx| w.click("export", cx));
+        self.settle(cx);
+        self.frame(cx, |w, cx| {
+            let app = self.desktop.read(cx);
+            assert_eq!(app.page, Page::Results, "{:?} · {:?}", app.error, app.logs);
+            assert!(!app.locked() && !app.unsaved());
+            let done = app.result.as_ref().unwrap();
+            for path in &done.saved {
+                assert!(Path::new(path).is_file());
+            }
+            assert!(w.try_find(("copy-result", 0usize)).is_some());
+            done.summary.clone()
         })
+    }
+    fn finished(&self, cx: &mut TestAppContext) -> Summary {
+        if cx.read(|cx| self.desktop.read(cx).page != Page::Settings) {
+            self.settings(cx);
+        }
+        self.calculate(cx);
+        self.frame(cx, |w, cx| {
+            let app = self.desktop.read(cx);
+            assert!(
+                engine::existing_outputs(&app.config(cx).unwrap())
+                    .unwrap()
+                    .is_empty()
+            );
+            w.click("paths", cx);
+        });
+        self.export(cx)
     }
 }
 
@@ -83,7 +168,11 @@ impl View {
 fn compact_layout_and_standard_export(cx: &mut TestAppContext) {
     let v = View::open(cx, (990., 640.), &["meranie_5g.csv"]);
     v.frame(cx, |w, cx| {
+        w.click(("step", 0usize), cx);
         w.click(("mode", 0usize), cx);
+    });
+    v.settings(cx);
+    v.frame(cx, |w, cx| {
         let run = w.find("process");
         assert!(run.visible() && run.bounds().bottom() <= px(640.));
         assert_ne!(run.disabled(), Some(true));
@@ -94,7 +183,6 @@ fn compact_layout_and_standard_export(cx: &mut TestAppContext) {
         w.click(("geometry", 0usize), cx);
         w.click("Doplniť prázdne zóny a úseky", cx);
         assert!(v.desktop.read(cx).empty);
-        w.click("process", cx);
     });
     let summary = v.finished(cx);
     assert_eq!(summary.exported_rows, 5);
@@ -106,7 +194,7 @@ fn compact_layout_and_standard_export(cx: &mut TestAppContext) {
             Some("231 / 1 · Spolu 5 · Vyhovuje 2 · Nevyhovuje 3")
         );
         assert!(row.bounds().size.width > px(500.));
-        assert!(row.bounds().right() <= px(666.));
+        assert!(row.bounds().right() <= px(990.));
     });
     assert_eq!(summary.generated_rows, 2);
     assert_eq!(
@@ -119,6 +207,13 @@ fn compact_layout_and_standard_export(cx: &mut TestAppContext) {
     assert!(v.files.path().join("meranie_5g_zones.csv").is_file());
 }
 
+fn scroll_down(w: &mut Window, page: Page, cx: &mut App) {
+    w.scroll(
+        ("page-scroll", page as usize),
+        gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-480.))),
+        cx,
+    );
+}
 fn replace(w: &mut Window, cx: &mut App, id: impl Into<gpui_kit::ElementId>, value: &str) {
     w.click(id, cx);
     w.press(
@@ -136,16 +231,21 @@ fn replace(w: &mut Window, cx: &mut App, id: impl Into<gpui_kit::ElementId>, val
 fn frequency_mode_requires_technology_and_keeps_settings_separate(cx: &mut TestAppContext) {
     let v = View::open(cx, (1240., 828.), &["meranie_lte.csv", "meranie_5g.csv"]);
     v.frame(cx, |w, cx| {
+        w.click(("step", 0usize), cx);
         w.click(("mode", 0usize), cx);
-        w.click(("page", Page::Filters as usize), cx);
+        w.click("open-filters", cx);
         w.click("Použiť automatické filtre", cx);
         assert!(v.desktop.read(cx).current_filters().disable_auto);
+        w.click(("step", 0usize), cx);
         w.click(("mode", 1usize), cx);
         assert!(!v.desktop.read(cx).current_filters().disable_auto);
-        assert_eq!(w.find("process").disabled(), Some(true));
+        assert_eq!(v.desktop.read(cx).sources[0].technology, "lte");
+        assert_eq!(v.desktop.read(cx).sources[1].technology, "5g");
         w.click(("radio", 0usize), cx);
-        assert_eq!(w.find("process").disabled(), Some(true));
         w.click(("radio", 3usize), cx);
+    });
+    v.settings(cx);
+    v.frame(cx, |w, cx| {
         replace(w, cx, "BW pre LTE", "2,5");
         replace(w, cx, "BW pre 5G", "5");
         let cfg = v.desktop.read(cx).config(cx).unwrap();
@@ -158,7 +258,6 @@ fn frequency_mode_requires_technology_and_keeps_settings_separate(cx: &mut TestA
         assert_eq!(cfg.frequency_column_mappings["5g"]["rsrp"], "SSS-RSRP");
         assert_eq!(cfg.frequency_column_mappings["lte"]["rsrp"], "RSRP");
         assert_eq!(cfg.filter_paths.unwrap().len(), 8);
-        w.click("process", cx);
     });
     let summary = v.finished(cx);
     assert_eq!(summary.corrected_mnc, 1);
@@ -181,8 +280,10 @@ fn frequency_mode_requires_technology_and_keeps_settings_separate(cx: &mut TestA
         );
     }
     v.frame(cx, |w, cx| {
+        w.click(("step", 0usize), cx);
         w.click(("mode", 0usize), cx);
         assert!(v.desktop.read(cx).current_filters().disable_auto);
+        w.click(("step", 0usize), cx);
         w.click(("mode", 1usize), cx);
         assert_eq!(
             v.desktop.read(cx).config(cx).unwrap().frequency_lte_bv_mhz,
@@ -195,11 +296,12 @@ fn frequency_mode_requires_technology_and_keeps_settings_separate(cx: &mut TestA
 fn calendar_edits_invalidate_confirmation_and_pausing_preserves_the_draft(cx: &mut TestAppContext) {
     let v = View::open(cx, (1240., 828.), &["meranie_5g.csv"]);
     v.frame(cx, |w, cx| {
+        w.click(("step", 0usize), cx);
         w.click(("mode", 0usize), cx);
-        w.click(("page", Page::Time as usize), cx);
+        w.click("time", cx);
         w.click("add-time", cx);
         assert_eq!(w.find(("date-input", 0usize)).value(), Some("10.09.2026"));
-        assert_eq!(w.find("process").disabled(), Some(true));
+        assert!(v.desktop.read(cx).config(cx).is_err());
         replace(w, cx, ("time-input", 0usize), "14:00:12");
         replace(w, cx, ("time-input", 1usize), "14:00:12");
         w.click(("confirm-time", 0usize), cx);
@@ -209,7 +311,7 @@ fn calendar_edits_invalidate_confirmation_and_pausing_preserves_the_draft(cx: &m
     v.frame(cx, |w, cx| {
         w.click(("day", 11usize), cx);
         assert_eq!(w.find(("date-input", 1usize)).value(), Some("11.09.2026"));
-        assert_eq!(w.find("process").disabled(), Some(true));
+        assert!(v.desktop.read(cx).config(cx).is_err());
         w.click("Zohľadniť časové výrezy", cx);
         assert!(
             v.desktop
@@ -219,13 +321,12 @@ fn calendar_edits_invalidate_confirmation_and_pausing_preserves_the_draft(cx: &m
                 .time_windows
                 .is_empty()
         );
-        assert_ne!(w.find("process").disabled(), Some(true));
+        assert!(v.desktop.read(cx).config(cx).is_ok());
         w.click("Zohľadniť časové výrezy", cx);
-        assert_eq!(w.find("process").disabled(), Some(true));
+        assert!(v.desktop.read(cx).config(cx).is_err());
         assert_eq!(w.find(("date-input", 1usize)).value(), Some("11.09.2026"));
         replace(w, cx, ("date-input", 1usize), "10.09.2026");
         w.click(("confirm-time", 0usize), cx);
-        w.click("process", cx);
     });
     let summary = v.finished(cx);
     assert_eq!(
@@ -245,15 +346,21 @@ fn nsa_input_toggle_and_missing_synchronization_guard(cx: &mut TestAppContext) {
     )
     .unwrap();
     v.frame(cx, |w, cx| {
+        w.click(("step", 0usize), cx);
         w.click(("mode", 0usize), cx);
         w.click("Synchronizovať 5G NR s NSA LTE", cx);
-        assert_eq!(w.find("process").disabled(), Some(true));
+        assert!(v.desktop.read(cx).config(cx).is_err());
         v.desktop.update(cx, |a, cx| {
             a.add(List::Nsa, vec![path.clone(), path], w, cx)
         });
         w.render_frame(cx);
+        w.click("open-filters", cx);
+        w.click("Použiť automatické filtre", cx);
+    });
+    v.settings(cx);
+    v.frame(cx, |w, cx| {
         replace(w, cx, "Tolerancia času", "-1");
-        assert_eq!(w.find("process").disabled(), Some(true));
+        assert!(v.desktop.read(cx).config(cx).is_err());
         replace(w, cx, "Tolerancia času", "1000");
         assert_eq!(
             v.desktop
@@ -265,9 +372,6 @@ fn nsa_input_toggle_and_missing_synchronization_guard(cx: &mut TestAppContext) {
             1
         );
         w.click("Doplniť prázdne zóny a úseky", cx);
-        w.click(("page", Page::Filters as usize), cx);
-        w.click("Použiť automatické filtre", cx);
-        w.click("process", cx);
     });
     let s = v.finished(cx);
     assert!(s.zones_file.ends_with("_mobile_zones.csv"));
@@ -280,14 +384,17 @@ fn an_output_collision_is_reported_without_opening_a_replace_dialog(cx: &mut Tes
     let v = View::open(cx, (990., 640.), &["meranie_5g.csv"]);
     let path = v.files.path().join("meranie_5g.csv");
     let original = std::fs::read(&path).unwrap();
+    v.settings(cx);
+    v.calculate(cx);
     v.frame(cx, |w, cx| {
-        w.click("edit-files", cx);
+        w.click("paths", cx);
         replace(w, cx, ("output-path", 0usize), path.to_str().unwrap());
-        w.click("process", cx);
+        w.click("export", cx);
     });
+    v.settle(cx);
     v.frame(cx, |w, cx| {
         let app = v.desktop.read(cx);
-        assert!(!app.locked() && app.result.is_none());
+        assert!(!app.locked() && app.unsaved());
         assert!(
             app.error
                 .as_ref()
@@ -302,7 +409,7 @@ fn an_output_collision_is_reported_without_opening_a_replace_dialog(cx: &mut Tes
                 .unwrap_or("")
                 .is_empty()
         );
-        w.click("paths-done", cx);
+        w.click("back", cx);
         w.press(
             if cfg!(target_os = "macos") {
                 "cmd-l"
@@ -315,7 +422,7 @@ fn an_output_collision_is_reported_without_opening_a_replace_dialog(cx: &mut Tes
         w.click("erase-log", cx);
         assert!(v.desktop.read(cx).logs.is_empty());
         w.press("escape", cx);
-        assert!(v.desktop.read(cx).page == Page::Files);
+        assert!(v.desktop.read(cx).page == Page::Results);
     });
 }
 
@@ -327,7 +434,9 @@ fn removing_bad_previews_and_changing_theme_does_not_reset_sources(cx: &mut Test
     std::fs::write(&bad, []).unwrap();
     std::fs::write(&good, include_bytes!("../../examples/meranie_lte.csv")).unwrap();
     v.frame(cx, |w, cx| {
-        assert_eq!(w.find("process").disabled(), Some(true));
+        assert_eq!(v.desktop.read(cx).page, Page::Welcome);
+        w.click(("coverage-mode", 0usize), cx);
+        assert!(v.desktop.read(cx).config(cx).is_err());
         v.desktop.update(cx, |a, cx| {
             a.add(List::Main, vec![bad], w, cx);
             a.add(List::Main, vec![good.clone(), good.clone()], w, cx);
@@ -338,7 +447,7 @@ fn removing_bad_previews_and_changing_theme_does_not_reset_sources(cx: &mut Test
         assert_eq!(a.sources.len(), 2);
         assert!(a.sources[0].error.is_some());
         assert!(a.sources[1].schema.is_some());
-        assert_eq!(w.find("process").disabled(), Some(true));
+        assert!(v.desktop.read(cx).config(cx).is_err());
         w.click(("select", 0usize), cx);
         w.click(("remove-selected", List::Main as usize), cx);
     });
@@ -350,12 +459,16 @@ fn removing_bad_previews_and_changing_theme_does_not_reset_sources(cx: &mut Test
         let dark = Palette::new(cx).dark;
         w.click("color-mode", cx);
         assert_ne!(Palette::new(cx).dark, dark);
+        w.click("help", cx);
+        scroll_down(w, Page::Help, cx);
         w.click("about", cx);
         assert!(v.desktop.read(cx).page == Page::About);
         w.click("back", cx);
+        assert_eq!(v.desktop.read(cx).page, Page::Help);
+        w.click("back", cx);
         assert!(v.desktop.read(cx).page == Page::Files);
         w.click(("remove", 0usize), cx);
-        assert_eq!(w.find("process").disabled(), Some(true));
+        assert!(v.desktop.read(cx).config(cx).is_err());
         assert!(v.desktop.read(cx).sources.is_empty());
     });
 }
@@ -363,14 +476,14 @@ fn removing_bad_previews_and_changing_theme_does_not_reset_sources(cx: &mut Test
 #[gpui_kit::test]
 fn cancel_button_unlocks_the_editor_and_preserves_destinations(cx: &mut TestAppContext) {
     let v = View::open(cx, (990., 640.), &["meranie_5g.csv"]);
+    v.settings(cx);
     let paths = v.frame(cx, |w, cx| {
         let config = v.desktop.read(cx).config(cx).unwrap();
         let dest = engine::outputs(&config);
         for path in &dest {
             std::fs::write(path, "prior").unwrap();
         }
-        // Start after the native overwrite confirmation would have run.
-        v.desktop.update(cx, |a, cx| a.process(config, cx));
+        w.click("process", cx);
         w.render_frame(cx);
         assert!(w.find("cancel-job").visible());
         w.click("cancel-job", cx);
@@ -378,11 +491,11 @@ fn cancel_button_unlocks_the_editor_and_preserves_destinations(cx: &mut TestAppC
         dest
     });
     cx.dispatcher.advance_clock(Duration::from_secs(1));
-    v.frame(cx, |w, cx| {
+    v.frame(cx, |_, cx| {
         let app = v.desktop.read(cx);
         assert!(!app.locked() && app.error.is_none());
-        assert!(app.logs.last().unwrap().contains("zrušené"));
-        assert_ne!(w.find("process").disabled(), Some(true));
+        assert!(app.logs.last().unwrap().contains("zrušená"));
+        assert!(v.desktop.read(cx).config(cx).is_ok());
     });
     for path in paths {
         assert_eq!(std::fs::read_to_string(path).unwrap(), "prior");
@@ -405,10 +518,10 @@ fn preview_timeout_allows_retry_and_ignores_outdated_requests(cx: &mut TestAppCo
     cx.dispatcher.advance_clock(Duration::from_secs(299));
     let current = prepare(cx);
     cx.dispatcher.advance_clock(Duration::from_secs(2));
-    v.frame(cx, |w, cx| {
+    v.frame(cx, |_, cx| {
         let app = v.desktop.read(cx);
         assert!(app.loading && app.error.is_none());
-        assert_eq!(w.find("process").disabled(), Some(true));
+        assert!(v.desktop.read(cx).config(cx).is_err());
     });
     cx.dispatcher.advance_clock(Duration::from_secs(298));
     v.frame(cx, |w, cx| {
@@ -416,14 +529,14 @@ fn preview_timeout_allows_retry_and_ignores_outdated_requests(cx: &mut TestAppCo
         assert!(!app.loading);
         assert!(app.error.as_ref().unwrap().contains("päť minút"));
         assert!(app.sources[0].schema.is_none());
-        assert_eq!(w.find("process").disabled(), Some(true));
+        assert!(v.desktop.read(cx).config(cx).is_err());
         w.click("reload", cx);
     });
-    v.frame(cx, |w, cx| {
+    v.frame(cx, |_, cx| {
         let app = v.desktop.read(cx);
         assert!(app.error.is_none() && !app.loading);
         assert!(app.sources[0].schema.is_some());
-        assert_ne!(w.find("process").disabled(), Some(true));
+        assert!(v.desktop.read(cx).config(cx).is_ok());
     });
     drop((stale, current));
 }
@@ -479,14 +592,17 @@ fn preview_reuses_only_unchanged_sources_and_preserves_user_choices(cx: &mut Tes
 fn offline_map_selects_generated_and_measured_segments_and_can_pan(cx: &mut TestAppContext) {
     let v = View::open(cx, (990., 640.), &["meranie_5g.csv"]);
     v.frame(cx, |w, cx| {
+        w.click(("step", 0usize), cx);
         w.click(("mode", 0usize), cx);
+    });
+    v.settings(cx);
+    v.frame(cx, |w, cx| {
         w.click("Doplniť prázdne zóny a úseky", cx);
-        w.click("process", cx);
     });
     v.finished(cx);
     v.frame(cx, |w, cx| {
-        assert!(w.find("view-map").visible());
-        w.click("view-map", cx);
+        assert!(w.find("results-map").visible());
+        w.click("results-map", cx);
         assert!(v.desktop.read(cx).page == Page::Map);
         let surface = w.find("map-surface");
         assert_eq!(surface.label(), Some("Mapa meraní · 5 bodov"));
@@ -508,7 +624,12 @@ fn offline_map_selects_generated_and_measured_segments_and_can_pan(cx: &mut Test
         );
         w.click("map-surface", cx);
         assert!(w.find("map-reading").label().unwrap().contains("Úsek 2"));
-        assert!(w.find("map-reading").label().unwrap().contains("Doplnené"));
+        assert!(
+            w.find("map-reading")
+                .label()
+                .unwrap()
+                .contains("Bez meraní")
+        );
         w.press("right", cx);
         assert!(w.find("map-reading").label().unwrap().contains("Úsek 3"));
         w.press("left", cx);
@@ -548,21 +669,21 @@ fn offline_map_selects_generated_and_measured_segments_and_can_pan(cx: &mut Test
 fn frequency_map_switches_networks_and_preserves_selection(cx: &mut TestAppContext) {
     let v = View::open(cx, (1240., 828.), &["meranie_lte.csv", "meranie_5g.csv"]);
     v.frame(cx, |w, cx| {
+        w.click(("step", 0usize), cx);
         w.click(("mode", 1usize), cx);
         w.click(("radio", 0usize), cx);
         w.click(("radio", 3usize), cx);
-        w.click("process", cx);
     });
     v.finished(cx);
     v.frame(cx, |w, cx| {
-        w.click("view-map", cx);
+        w.click("results-map", cx);
         assert_eq!(
             w.find(("map-layer", 0usize)).label(),
-            Some("5G  ·  231 / 1")
+            Some("Orange · 5G · 231/1")
         );
         assert_eq!(
             w.find(("map-layer", 1usize)).label(),
-            Some("LTE  ·  231 / 1")
+            Some("Orange · LTE · 231/1")
         );
         assert!(w.find("map-reading").label().unwrap().contains("Zhoda BW"));
         w.click("map-next", cx);
@@ -586,13 +707,20 @@ fn new_coverage_runs_from_compact_home_and_keeps_old_export_separate(cx: &mut Te
         assert_eq!(c.task(), Mode::Coverage);
         assert_eq!(c.coverage.technology, Technology::Sa);
         assert_eq!(c.column_mapping_names["frequency"], "SSRef");
-        assert!(w.find(("coverage-mode", 2usize)).bounds().right() <= px(666.));
-        assert!(w.find("process").bounds().bottom() <= px(640.));
+        w.click(("step", 0usize), cx);
+        assert!(w.find(("coverage-mode", 2usize)).bounds().right() <= px(990.));
+        w.click(("coverage-mode", 0usize), cx);
+        assert!(w.find("inspect").bounds().bottom() <= px(640.));
+    });
+    v.settings(cx);
+    v.frame(cx, |w, cx| {
+        scroll_down(w, Page::Settings, cx);
+        w.click("advanced", cx);
+        scroll_down(w, Page::Settings, cx);
         assert!(w.find("Zohľadniť SINR").visible());
         w.click("Zohľadniť SINR", cx);
         assert!(!v.desktop.read(cx).config(cx).unwrap().coverage.use_sinr);
         w.click("Zohľadniť SINR", cx);
-        w.click("process", cx);
     });
     let summary = v.finished(cx);
     assert_eq!(
@@ -607,9 +735,9 @@ fn new_coverage_runs_from_compact_home_and_keeps_old_export_separate(cx: &mut Te
     assert_eq!(summary.coverage_stats[0].outside, 2);
     v.frame(cx, |w, cx| {
         let first = w.find(("coverage-row", 0usize));
-        assert!(first.label().unwrap().contains("2 / 5"));
-        assert!(first.bounds().right() <= px(666.));
-        w.click("view-map", cx);
+        assert!(first.label().unwrap().contains("pokryté 2"));
+        assert!(first.bounds().right() <= px(990.));
+        w.click("results-map", cx);
         assert!(w.find("map-reading").label().unwrap().contains("Úsek 0"));
         w.click("map-next", cx);
         assert!(
@@ -619,7 +747,14 @@ fn new_coverage_runs_from_compact_home_and_keeps_old_export_separate(cx: &mut Te
                 .contains("Nevyhovuje")
         );
         w.click("map-surface", cx);
-        assert!(w.find("map-reading").label().unwrap().contains("Doplnené"));
+        assert!(
+            w.find("map-reading")
+                .label()
+                .unwrap()
+                .contains("Bez meraní")
+        );
+        w.click("map-back", cx);
+        w.click(("step", 0usize), cx);
         w.click(("mode", 0usize), cx);
         let old = v.desktop.read(cx).config(cx).unwrap();
         assert_eq!(old.task(), Mode::Zones);
@@ -630,10 +765,9 @@ fn new_coverage_runs_from_compact_home_and_keeps_old_export_separate(cx: &mut Te
 #[gpui_kit::test]
 fn map_selects_segments_and_fills_an_interval_for_confirmation(cx: &mut TestAppContext) {
     let v = View::open(cx, (1290., 1110.), &["meranie_5g.csv"]);
-    v.frame(cx, |w, cx| w.click("process", cx));
     v.finished(cx);
     v.frame(cx, |w, cx| {
-        w.click("view-map", cx);
+        w.click("results-map", cx);
         w.click("map-next", cx);
         w.click(("range", 0usize), cx);
         w.click("map-surface", cx);
@@ -649,16 +783,19 @@ fn map_selects_segments_and_fills_an_interval_for_confirmation(cx: &mut TestAppC
         w.click(("map-cut", 0usize), cx);
         assert_eq!(v.desktop.read(cx).page, Page::Time);
         assert_eq!(w.find(("time-input", 0usize)).value(), Some("14:00:12.000"));
-        assert_eq!(w.find("process").disabled(), Some(true));
+        assert!(v.desktop.read(cx).config(cx).is_err());
         w.click(("confirm-time", 0usize), cx);
-        w.click("edit-files", cx);
+    });
+    v.settings(cx);
+    v.calculate(cx);
+    v.frame(cx, |w, cx| {
+        w.click("paths", cx);
         let a = v.files.path().join("cut.csv");
         let b = v.files.path().join("cut_stats.csv");
         replace(w, cx, ("output-path", 0usize), a.to_str().unwrap());
         replace(w, cx, ("output-path", 1usize), b.to_str().unwrap());
-        w.click("process", cx);
     });
-    let s = v.finished(cx);
+    let s = v.export(cx);
     assert_eq!(
         (s.excluded_zones, s.exported_zones, s.exported_rows),
         (1, 4, 16)
@@ -680,16 +817,18 @@ fn area_form_runs_through_qgis_results_and_switches_environment(cx: &mut TestApp
     )
     .unwrap();
     v.frame(cx, |w, cx| {
+        w.click(("step", 0usize), cx);
         w.click(("coverage-mode", 1usize), cx);
-        assert_eq!(w.find("process").disabled(), Some(true));
-        replace(w, cx, "Mriežka UTM 34N · 100 m", grid.to_str().unwrap());
-        replace(w, cx, "Budova", "30");
-        w.click(("page", Page::Mapping as usize), cx);
+        assert!(v.desktop.read(cx).config(cx).is_err());
+        v.desktop
+            .update(cx, |a, cx| a.set_grid(grid.to_str().unwrap().into(), w, cx));
+        w.render_frame(cx);
+        w.click("mapping", cx);
         let c = v.desktop.read(cx).config(cx).unwrap();
         assert_eq!(c.task(), Mode::Area);
-        assert_eq!(c.coverage.building_db, 30.);
         assert_eq!(c.column_mapping_names["frequency"], "Frequency");
-        w.click(("page", Page::Map as usize), cx);
+        w.click("back", cx);
+        w.click("raw-map", cx);
     });
     v.frame(cx, |w, cx| w.click("map-reference", cx));
     v.frame(cx, |w, cx| {
@@ -720,8 +859,15 @@ fn area_form_runs_through_qgis_results_and_switches_environment(cx: &mut TestApp
         );
         w.click("map-reference-close", cx);
         w.click("map-back", cx);
-        assert_eq!(v.desktop.read(cx).page, Page::Mapping);
-        w.click("process", cx);
+        assert_eq!(v.desktop.read(cx).page, Page::Files);
+    });
+    v.settings(cx);
+    v.frame(cx, |w, cx| {
+        replace(w, cx, "Útlm budovy", "30");
+        assert_eq!(
+            v.desktop.read(cx).config(cx).unwrap().coverage.building_db,
+            30.
+        );
     });
     let s = v.finished(cx);
     assert_eq!(s.coverage_stats[0].residents, 100);
@@ -732,16 +878,16 @@ fn area_form_runs_through_qgis_results_and_switches_environment(cx: &mut TestApp
             w.find(("coverage-row", 0usize))
                 .label()
                 .unwrap()
-                .contains("Obyvatelia")
+                .contains("pokryté")
         );
-        w.click("view-map", cx);
+        w.click("results-map", cx);
         assert!(
             w.find("map-reading")
                 .label()
                 .unwrap()
                 .contains("Zóna ID 41 · Vyhovuje")
         );
-        w.click("map-environment", cx);
+        w.click(("location", 1usize), cx);
         assert!(
             w.find("map-reading")
                 .label()
@@ -791,6 +937,7 @@ fn nsa_station_pair_writes_csv_workbook_and_map_from_the_same_run(cx: &mut TestA
     sheet.cell_mut("F1").set_value("1");
     umya_spreadsheet::writer::xlsx::write(&book, &template).unwrap();
     v.frame(cx, |w, cx| {
+        w.click(("step", 0usize), cx);
         w.click(("coverage-mode", 2usize), cx);
         w.click(("technology", Technology::Nsa as usize), cx);
         replace(w, cx, "Polomer stanovišťa", "600");
@@ -798,12 +945,11 @@ fn nsa_station_pair_writes_csv_workbook_and_map_from_the_same_run(cx: &mut TestA
             .update(cx, |a, cx| a.add(List::Lte, vec![aux], w, cx));
         w.render_frame(cx);
         w.click("Vyplniť šablónu Excelu", cx);
-        assert_eq!(w.find("process").disabled(), Some(true));
+        assert!(v.desktop.read(cx).config(cx).is_err());
         replace(w, cx, "Šablóna XLSX", template.to_str().unwrap());
         let c = v.desktop.read(cx).config(cx).unwrap();
         assert_eq!(c.coverage.lte.input_file_paths.len(), 1);
         assert_eq!(engine::destinations(&c).len(), 3);
-        w.click("process", cx);
     });
     let s = v.finished(cx);
     assert_eq!((s.exported_zones, s.generated_rows), (1, 3));
@@ -812,7 +958,7 @@ fn nsa_station_pair_writes_csv_workbook_and_map_from_the_same_run(cx: &mut TestA
     assert_eq!(wb.sheet(0).unwrap().cell("H3").unwrap().value(), "yes");
     v.frame(cx, |w, cx| {
         assert!(w.find(("copy-result", 2usize)).visible());
-        w.click("view-map", cx);
+        w.click("results-map", cx);
         let info = w.find("map-reading");
         let text = info.label().unwrap();
         assert!(text.contains("Stanovište 1") && text.contains("LTE áno"));
@@ -831,12 +977,11 @@ fn map_keeps_global_ids_but_restarts_distance_for_separate_drives(cx: &mut TestA
         v.desktop
             .update(cx, |a, cx| a.add(List::Main, vec![second], w, cx));
     });
-    v.frame(cx, |w, cx| w.click("process", cx));
     let s = v.finished(cx);
     assert_eq!((s.unique_zones, s.exported_rows), (10, 40));
     assert_eq!(s.diagnostics.unwrap().route_starts, [0, 5]);
     v.frame(cx, |w, cx| {
-        w.click("view-map", cx);
+        w.click("results-map", cx);
         assert!(w.find("map-reading").label().unwrap().contains("Trasa 1"));
         for _ in 0..5 {
             w.click("map-next", cx);
@@ -869,6 +1014,7 @@ fn continuous_drive_order_and_map_selection_follow_the_active_inputs(cx: &mut Te
     std::fs::write(&part1, lines[..4].join("\n")).unwrap();
     std::fs::write(&part2, format!("{}\n{}", lines[0], lines[4])).unwrap();
     v.frame(cx, |w, cx| {
+        w.click(("coverage-mode", 0usize), cx);
         v.desktop.update(cx, |a, cx| {
             a.add(List::Main, vec![part2, part1.clone()], w, cx)
         });
@@ -887,12 +1033,11 @@ fn continuous_drive_order_and_map_selection_follow_the_active_inputs(cx: &mut Te
         let c = v.desktop.read(cx).config(cx).unwrap();
         assert_eq!(c.input_file_paths[0], part1.to_str().unwrap());
         assert!(c.coverage.contiguous_files);
-        w.click("process", cx);
     });
     let s = v.finished(cx);
     assert_eq!(s.unique_zones, 5);
     v.frame(cx, |w, cx| {
-        w.click("view-map", cx);
+        w.click("results-map", cx);
         w.click("map-next", cx);
         w.click(("range", 0usize), cx);
         w.click(("map-cut", 0usize), cx);
@@ -903,7 +1048,9 @@ fn continuous_drive_order_and_map_selection_follow_the_active_inputs(cx: &mut Te
         assert_eq!(v.desktop.read(cx).page, Page::Time);
         assert_eq!(w.find(("time-input", 0usize)).value(), Some("14:00:12.000"));
         w.click(("confirm-time", 0usize), cx);
-        w.click("edit-files", cx);
+    });
+    v.frame(cx, |w, cx| {
+        w.click(("step", 1usize), cx);
         let c = v.desktop.read(cx).config(cx).unwrap();
         assert_eq!(c.coverage.start_segment, Some(1));
         assert_eq!(c.time_windows[0].end, "10.09.2026 14:00:36.000");
@@ -954,11 +1101,14 @@ fn area_nsa_protocol_from_three_technologies_and_companion_gsm_selection(cx: &mu
     }
     umya_spreadsheet::writer::xlsx::write(&book, &template).unwrap();
     v.frame(cx, |w, cx| {
+        w.click(("step", 0usize), cx);
         w.click(("coverage-mode", 1usize), cx);
         w.click(("technology", Technology::Nsa as usize), cx);
-        replace(w, cx, "Mriežka UTM 34N · 100 m", grid.to_str().unwrap());
+        v.desktop
+            .update(cx, |a, cx| a.set_grid(grid.to_str().unwrap().into(), w, cx));
+        w.render_frame(cx);
         w.click("Vyplniť šablónu Excelu", cx);
-        assert_eq!(w.find("process").disabled(), Some(true));
+        assert!(v.desktop.read(cx).config(cx).is_err());
         v.desktop.update(cx, |a, cx| {
             a.add(List::Lte, vec![lte], w, cx);
             a.add(List::Gsm, vec![gsm], w, cx);
@@ -966,12 +1116,14 @@ fn area_nsa_protocol_from_three_technologies_and_companion_gsm_selection(cx: &mu
         w.render_frame(cx);
         replace(w, cx, "Meraná obec", "Test");
         replace(w, cx, "Šablóna XLSX", template.to_str().unwrap());
+    });
+    v.settings(cx);
+    v.frame(cx, |w, cx| {
         w.click("Použiť SCHPower pre GSM", cx);
         let c = v.desktop.read(cx).config(cx).unwrap();
         assert_eq!(c.coverage.gsm.column_mapping_names["rsrp"], "SCHPower");
         assert_eq!(c.coverage.lte.input_file_paths.len(), 1);
         assert_eq!(c.coverage.municipality, "Test");
-        w.click("process", cx);
     });
     let s = v.finished(cx);
     assert_eq!(s.coverage_stats.len(), 12);
@@ -999,9 +1151,10 @@ fn map_shows_every_fix_before_export_and_cycles_matching_locations(cx: &mut Test
     .unwrap()
     .points[0];
     v.frame(cx, |w, cx| {
+        w.click(("step", 0usize), cx);
         w.click(("mode", 0usize), cx);
         w.click(("geometry", 1usize), cx);
-        w.click(("page", Page::Map as usize), cx);
+        w.click("raw-map", cx);
     });
     v.frame(cx, |w, cx| {
         assert_eq!(w.find("map-surface").label(), Some("Mapa meraní · 8 bodov"));
@@ -1079,13 +1232,16 @@ fn map_shows_every_fix_before_export_and_cycles_matching_locations(cx: &mut Test
 fn imported_and_processed_layers_share_a_view_only_for_matching_inputs(cx: &mut TestAppContext) {
     let v = View::open(cx, (1240., 828.), &["meranie_5g.csv"]);
     v.frame(cx, |w, cx| {
+        w.click(("step", 0usize), cx);
         w.click(("mode", 0usize), cx);
+    });
+    v.settings(cx);
+    v.frame(cx, |w, cx| {
         w.click("Doplniť prázdne zóny a úseky", cx);
-        w.click("process", cx);
     });
     v.finished(cx);
     v.frame(cx, |w, cx| {
-        w.click("view-map", cx);
+        w.click("results-map", cx);
         assert_ne!(w.find("map-both").disabled(), Some(true));
         w.click("map-both", cx);
     });
@@ -1131,7 +1287,8 @@ fn imported_and_processed_layers_share_a_view_only_for_matching_inputs(cx: &mut 
 fn map_accepts_gps_only_and_a_broken_source_does_not_hide_valid_points(cx: &mut TestAppContext) {
     let v = View::open(cx, (990., 640.), &[]);
     v.frame(cx, |w, cx| {
-        w.click(("page", Page::Map as usize), cx);
+        w.click(("coverage-mode", 0usize), cx);
+        w.click("raw-map", cx);
         assert!(w.find("map-add").visible());
         let paths = ["gps.csv", "broken.csv", "gps2.csv"].map(|name| v.files.path().join(name));
         std::fs::write(&paths[0], "Lat;Lng\n48.14;17.10\n0;0\n48.14;17.102\n").unwrap();
@@ -1145,9 +1302,385 @@ fn map_accepts_gps_only_and_a_broken_source_does_not_hide_valid_points(cx: &mut 
             w.find("map-count").label(),
             Some("Body s GPS · 3   /   Preskočené GPS · 1")
         );
-        assert_eq!(w.find("process").disabled(), Some(true));
+        assert!(v.desktop.read(cx).config(cx).is_err());
         w.click("map-next", cx);
         w.click("map-next", cx);
         assert!(w.find("map-reading").label().unwrap().contains("gps2.csv"));
+    });
+}
+
+/// Two adjacent cells, one identified normally and one only by a rule.
+fn fixture_area(v: &View, cx: &mut TestAppContext, swap: bool) -> (PathBuf, PathBuf) {
+    let write = |name: &str, text: &str| {
+        let p = v.files.path().join(name);
+        std::fs::write(&p, text).unwrap();
+        p
+    };
+    let grid = write(
+        "grid.csv",
+        "ID,POCET_OBYV,KOD_OBEC,X_UTM,Y_UTM\n41,35,003,209900,5339200\n42,15,003,210000,5339200",
+    );
+    let primary = write(
+        "signal.csv",
+        "Date;Time;Latitude;Longitude;MCC;MNC;PCI;NR-ARFCN;SSRef;SSS-RSRP;SSS-SINR;SS_PBCH-RSRP;SS_PBCH-SINR\n\
+        10.9.2026;14:00:00;48.14;17.10075;;;42;424000;2120000000;-110.76;3.53;-95;5\n\
+        10.9.2026;14:00:01;48.14;17.10095;231;2;43;424001;2110000000;-80;12;-85;9",
+    );
+    let rule = write(
+        "one.txt",
+        r#"("MCC" = 231 AND "MNC" = 1);("Frequency" = 2120000000)"#,
+    );
+    let unrelated = write(
+        "two.txt",
+        r#"("MCC" = 231 AND "MNC" = 3);("Frequency" = 950000000)"#,
+    );
+    v.frame(cx, |w, cx| {
+        assert_eq!(v.desktop.read(cx).page, Page::Welcome);
+        for i in 0..3 {
+            assert!(w.find(("coverage-mode", i as usize)).visible());
+        }
+        w.click(("coverage-mode", 1usize), cx);
+        assert!(w.try_find("inspect").is_none());
+        let (a, b) = if swap {
+            (&grid, &primary)
+        } else {
+            (&primary, &grid)
+        };
+        v.desktop.update(cx, |app, cx| {
+            app.auto_filters = vec![
+                rule.to_string_lossy().into_owned(),
+                unrelated.to_string_lossy().into_owned(),
+            ];
+            app.filters[Mode::Area as usize].disable_auto = true;
+            app.add(List::Main, vec![a.clone()], w, cx);
+            app.set_grid(b.to_string_lossy().into_owned(), w, cx);
+        });
+    });
+    (primary, grid)
+}
+
+#[gpui_kit::test]
+fn first_run_repairs_file_roles_and_one_network_then_explains_and_saves(cx: &mut TestAppContext) {
+    let v = View::open(cx, (1240., 828.), &[]);
+    let (main, grid) = fixture_area(&v, cx, true);
+    let before = std::fs::read(&main).unwrap();
+    v.frame(cx, |w, cx| {
+        let app = v.desktop.read(cx);
+        assert!(
+            app.grid_error
+                .as_deref()
+                .is_some_and(|s| s.contains("polohy meraní"))
+        );
+        assert!(w.try_find("inspect").is_none());
+        w.click("swap-grid", cx);
+    });
+    v.frame(cx, |w, cx| {
+        let app = v.desktop.read(cx);
+        assert!(app.grid_error.is_none());
+        let cfg = app.config(cx).unwrap();
+        assert_eq!(cfg.file_path, main.to_str().unwrap());
+        assert_eq!(cfg.coverage.grid_file_path, grid.to_str().unwrap());
+        assert_eq!(cfg.coverage.technology, Technology::Sa);
+        assert_eq!(cfg.column_mapping_names["rsrp"], "SS_PBCH-RSRP");
+        assert!(w.find("inspect").visible());
+    });
+    v.check(cx);
+    v.frame(cx, |w, cx| {
+        let r = &v.desktop.read(cx).checked_now(cx).unwrap().report;
+        assert_eq!((r.read, r.unassigned, r.suggestions.len()), (2, 1, 1));
+        assert!(r.examples.is_empty());
+        assert_eq!(r.suggestions[0].examples[0].row, 2);
+        assert!(!r.networks.contains_key(&(231, 1)));
+        w.click(("rule-info", 0usize), cx);
+    });
+    v.frame(cx, |w, cx| {
+        let preview = v.desktop.read(cx).rule_preview.as_ref().unwrap();
+        let rule = preview.data.as_ref().unwrap().as_ref().unwrap();
+        assert!(rule.groups[0][0].physical_frequency());
+        assert_eq!(rule.groups[0][0].lo, 2_120_000_000.);
+        w.click(("rule-info", 0usize), cx);
+        assert!(v.desktop.read(cx).rule_preview.is_none());
+    });
+    v.frame(cx, |w, cx| {
+        w.click(("row-map", 0usize), cx);
+    });
+    v.frame(cx, |w, cx| {
+        assert!(w.find("map-reading").label().unwrap().contains("riadok 2"));
+        w.click("map-back", cx);
+        assert_eq!(v.desktop.read(cx).page, Page::Review);
+        w.click(("apply-rule", 0usize), cx);
+    });
+    v.settle(cx);
+    v.frame(cx, |w, cx| {
+        let a = v.desktop.read(cx);
+        assert_eq!(a.filter_paths().len(), 1);
+        assert!(a.filter_paths()[0].ends_with("one.txt"));
+        assert_eq!(a.checked_now(cx).unwrap().report.unassigned, 0);
+        w.click("undo-rule", cx);
+    });
+    v.settle(cx);
+    v.frame(cx, |w, cx| {
+        assert_eq!(
+            v.desktop
+                .read(cx)
+                .checked_now(cx)
+                .unwrap()
+                .report
+                .unassigned,
+            1
+        );
+        w.click(("apply-rule", 0usize), cx);
+    });
+    v.settle(cx);
+    v.frame(cx, |w, cx| {
+        w.click("continue", cx);
+        replace(w, cx, "Útlm budovy", "chyba");
+        w.click("process", cx);
+        let a = v.desktop.read(cx);
+        assert!(a.error.is_some() && a.job.is_none());
+        assert_eq!(value(&a.coverage.building, cx), "chyba");
+        replace(w, cx, "Útlm budovy", "8,0");
+        replace(w, cx, "Minimálna sila signálu", "−110");
+        w.click(("pair", 1usize), cx);
+        let a = v.desktop.read(cx);
+        let cfg = a.config(cx).unwrap();
+        assert_eq!((cfg.rsrp_threshold, cfg.coverage.building_db), (-110., 8.));
+        assert_eq!(cfg.column_mapping_names["rsrp"], "SSS-RSRP");
+        assert_eq!(cfg.column_mapping_names["sinr"], "SSS-SINR");
+        assert!(a.checked_now(cx).is_none());
+    });
+    v.calculate(cx);
+    v.frame(cx, |w, cx| {
+        let a = v.desktop.read(cx);
+        let r = a.result.as_ref().unwrap();
+        assert!(r.saved.is_empty());
+        assert!(!Path::new(&r.summary.zones_file).exists());
+        let orange = &r.summary.coverage_stats[0];
+        assert_eq!((orange.outside, orange.missing, orange.zones), (0, 1, 2));
+        assert!(
+            w.find(("coverage-row", 0usize))
+                .label()
+                .unwrap()
+                .contains("nevyhoveli 1 · bez meraní 1")
+        );
+        w.click(("coverage-row", 0usize), cx);
+        replace(w, cx, "map-id", "42");
+        w.click("map-search", cx);
+        assert!(
+            w.find("map-reading")
+                .label()
+                .unwrap()
+                .contains("Zóna ID 42 · Bez meraní")
+        );
+        replace(w, cx, "map-id", "41");
+        w.press("enter", cx);
+    });
+    v.frame(cx, |w, cx| {
+        let caption = w.find("map-reading");
+        assert!(
+            caption.label().unwrap().contains("Zóna ID 41 · Nevyhovuje"),
+            "{:?} · {:?}",
+            caption.label(),
+            value(&v.desktop.read(cx).zone_search, cx)
+        );
+        w.click("map-export", cx);
+        assert_eq!(v.desktop.read(cx).page, Page::Output);
+    });
+    let summary = v.export(cx);
+    assert_eq!(std::fs::read(&main).unwrap(), before);
+    assert!(Path::new(&summary.zones_file).is_file());
+    v.frame(cx, |w, cx| {
+        w.click("reset", cx);
+        w.click("reset-reuse", cx);
+        let a = v.desktop.read(cx);
+        assert_eq!(a.page, Page::Files);
+        assert_eq!(a.task, Mode::Area);
+        assert!(a.sources.is_empty() && a.result.is_none() && a.checked.is_none());
+        assert_eq!(value(&a.coverage.building, cx), "8,0");
+        assert!(value(&a.coverage.grid, cx).is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn skipping_a_network_is_explicit_and_unconfirmed_overwrite_is_safe(cx: &mut TestAppContext) {
+    let v = View::open(cx, (990., 640.), &[]);
+    fixture_area(&v, cx, false);
+    v.check(cx);
+    v.frame(cx, |w, cx| {
+        w.press(
+            if cfg!(target_os = "macos") {
+                "cmd-enter"
+            } else {
+                "ctrl-enter"
+            },
+            cx,
+        );
+        assert_eq!(v.desktop.read(cx).page, Page::Review);
+        assert!(!v.desktop.read(cx).checked_now(cx).unwrap().accepted);
+        w.click("continue", cx);
+    });
+    v.calculate(cx);
+    let old = v.frame(cx, |w, cx| {
+        let done = v.desktop.read(cx).result.as_ref().unwrap();
+        assert!(done.warnings && done.saved.is_empty());
+        let path = done.summary.zones_file.clone();
+        std::fs::write(&path, "old").unwrap();
+        w.click("reset", cx);
+        w.click("reset-review", cx);
+        w.click("paths", cx);
+        w.click("export", cx);
+        path
+    });
+    v.settle(cx);
+    v.frame(cx, |w, cx| {
+        assert_eq!(v.desktop.read(cx).collisions, std::slice::from_ref(&old));
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "old");
+        w.click("keep-existing", cx);
+        let out = v.files.path().join("new.csv");
+        replace(w, cx, ("output-path", 0usize), out.to_str().unwrap());
+        assert!(v.desktop.read(cx).current_result(cx));
+    });
+    let saved = v.export(cx);
+    assert!(saved.zones_file.ends_with("new.csv"));
+    assert_eq!(std::fs::read_to_string(old).unwrap(), "old");
+}
+
+#[gpui_kit::test]
+fn older_calculation_keeps_its_own_outputs_and_protects_new_sources(cx: &mut TestAppContext) {
+    let v = View::open(cx, (990., 640.), &[]);
+    fixture_area(&v, cx, false);
+    v.settings(cx);
+    v.calculate(cx);
+    let next = v.files.path().join("another.csv");
+    std::fs::write(&next, "Latitude,Longitude\n48.1,17.1").unwrap();
+    let original = v.frame(cx, |w, cx| {
+        let saved = v
+            .desktop
+            .read(cx)
+            .result
+            .as_ref()
+            .unwrap()
+            .summary
+            .zones_file
+            .clone();
+        w.click(("step", 0usize), cx);
+        w.click(("mode", 0usize), cx);
+        v.desktop
+            .update(cx, |app, cx| app.add(List::Main, vec![next.clone()], w, cx));
+        saved
+    });
+    v.frame(cx, |w, cx| {
+        w.click(("step", 4usize), cx);
+        assert!(!v.desktop.read(cx).current_result(cx));
+        w.click("paths", cx);
+        let app = v.desktop.read(cx);
+        assert_eq!(app.task, Mode::Zones);
+        assert_eq!(app.output_task(), Mode::Area);
+        assert_eq!(app.export_paths(cx)[0], original);
+        replace(w, cx, ("output-path", 0usize), next.to_str().unwrap());
+        w.click("export", cx);
+    });
+    v.settle(cx);
+    v.frame(cx, |w, cx| {
+        let app = v.desktop.read(cx);
+        assert!(app.collisions.is_empty() && app.unsaved());
+        assert!(app.error.as_ref().unwrap().contains("another.csv"));
+        assert_eq!(
+            std::fs::read_to_string(&next).unwrap(),
+            "Latitude,Longitude\n48.1,17.1"
+        );
+        w.click("reset-paths", cx);
+    });
+    assert_eq!(v.export(cx).zones_file, original);
+}
+
+#[gpui_kit::test]
+fn changed_grid_requires_new_review_before_computing(cx: &mut TestAppContext) {
+    let v = View::open(cx, (1240., 828.), &[]);
+    let (_, grid) = fixture_area(&v, cx, false);
+    v.settings(cx);
+    let mut rows = std::fs::read_to_string(&grid).unwrap();
+    rows.push('\n');
+    std::fs::write(&grid, rows).unwrap();
+    v.frame(cx, |w, cx| w.click("process", cx));
+    v.settle(cx);
+    v.frame(cx, |w, cx| {
+        let app = v.desktop.read(cx);
+        assert!(app.checked.is_none() && app.result.is_none());
+        assert!(app.error.as_ref().unwrap().contains(grid.to_str().unwrap()));
+        assert_eq!(app.page, Page::Settings);
+        w.click("process", cx);
+    });
+    v.settle(cx);
+    v.frame(cx, |w, cx| {
+        let app = v.desktop.read(cx);
+        assert_eq!(app.page, Page::Review);
+        assert!(!app.checked_now(cx).unwrap().accepted && app.result.is_none());
+        w.click("continue", cx);
+    });
+    v.calculate(cx);
+}
+
+#[gpui_kit::test]
+fn remembered_parameters_are_opt_in_and_never_restore_measurement_files(cx: &mut TestAppContext) {
+    let v = View::open(cx, (1240., 1050.), &[]);
+    let path = v.files.path().join("profile").join("parametre-v1.json");
+    let reload = |a: &mut Desktop, _: &mut Cx| a.preset = preset::Store::load(path.clone());
+    fixture_area(&v, cx, false);
+    v.settings(cx);
+    v.frame(cx, |w, cx| {
+        v.desktop.update(cx, reload);
+        replace(w, cx, "Útlm budovy", "8,125");
+    });
+    v.calculate(cx);
+    v.frame(cx, |w, cx| {
+        assert!(!path.exists());
+        w.click("result-details", cx);
+        w.click("preset-save", cx);
+        let text = std::fs::read_to_string(&path).unwrap();
+        for word in [
+            "signal.csv",
+            "one.txt",
+            "grid.csv",
+            "paths",
+            "code",
+            "filter",
+            "municipality",
+            "column",
+        ] {
+            assert!(!text.contains(word));
+        }
+        assert!(text.contains("8.125"));
+        assert!(v.desktop.read(cx).unsaved());
+        w.click("reset", cx);
+        w.click("reset-discard", cx);
+        v.desktop.update(cx, reload);
+    });
+    v.frame(cx, |w, cx| {
+        let a = v.desktop.read(cx);
+        assert_eq!(a.page, Page::Welcome);
+        assert_eq!(value(&a.coverage.building, cx), "0");
+        assert!(w.find("preset-apply").visible());
+        w.click("preset-apply", cx);
+        let a = v.desktop.read(cx);
+        assert!(a.page == Page::Files && a.task == Mode::Area);
+        assert!(a.coverage.manual_tech && a.coverage.technology == Technology::Sa);
+        assert_eq!(value(&a.coverage.building, cx), "8,125");
+        assert!(a.sources.is_empty() && value(&a.coverage.grid, cx).is_empty());
+        assert!(!a.current_filters().disable_auto);
+        assert!(a.current_filters().manual.is_empty() && a.timings.is_empty());
+        w.click("reset", cx);
+        w.click("reset-discard", cx);
+        w.click("preset-clear", cx);
+        assert!(!path.exists());
+    });
+    v.frame(cx, |w, cx| {
+        assert!(w.try_find("preset-apply").is_none());
+        std::fs::write(&path, "broken preferences").unwrap();
+        v.desktop.update(cx, reload);
+    });
+    v.frame(cx, |w, _| {
+        assert!(w.try_find("preset-apply").is_none());
+        assert!(w.find(("coverage-mode", 1usize)).visible());
     });
 }

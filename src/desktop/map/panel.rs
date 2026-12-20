@@ -8,7 +8,11 @@ fn legend(plot: &Plot, p: Palette) -> Div {
     use Outcome::*;
     let entries: &[(Outcome, &str)] =
         if !matches!(plot.current().reading, Reading::Frequencies { .. }) {
-            &[(Good, "Vyhovuje"), (Poor, "Nevyhovuje"), (Gap, "Doplnené")]
+            &[
+                (Good, "Vyhovuje"),
+                (Poor, "Nevyhovuje"),
+                (Gap, "Bez meraní"),
+            ]
         } else if plot.filters {
             &[
                 (Good, "Zhoda BW na všetkých frekvenciách"),
@@ -25,10 +29,17 @@ fn legend(plot: &Plot, p: Palette) -> Div {
             row()
                 .gap_2()
                 .child(
-                    div()
-                        .size(px(9.))
+                    row()
+                        .justify_center()
+                        .size(px(13.))
                         .rounded_full()
                         .bg(color)
+                        .when(matches!(outcome, Good), |v| {
+                            v.child(div().rounded_full().size(px(4.)).bg(p.bg))
+                        })
+                        .when(matches!(outcome, Poor), |v| {
+                            v.child(div().w(px(7.)).h(px(2.)).bg(p.bg))
+                        })
                         .when(matches!(outcome, Gap), |v| {
                             v.bg(p.bg).border_2().border_color(color)
                         }),
@@ -73,12 +84,12 @@ fn describe(m: Marker, plot: &Plot) -> (String, String) {
             };
             (
                 (if good { "Vyhovuje" } else { "Nevyhovuje" }).to_owned(),
-                format!("{title} {power:.2} dBm{quality}{anchor}"),
+                format!("{title} {power:.2} dBm{quality}{anchor}").replace('.', ","),
             )
         }
         Reading::Generated => (
-            "Doplnené".into(),
-            "V tomto mieste chýba meranie operátora.".into(),
+            "Bez meraní".into(),
+            "V tomto mieste chýba meranie operátora. Skutočnú silu signálu nepoznáme.".into(),
         ),
         Reading::Frequencies {
             strongest,
@@ -231,7 +242,7 @@ impl Desktop {
             let prefix = group.map_or_else(String::new, |(route, _)| format!("Trasa {route}  ·  "));
             format!("{prefix}Úsek {}  ·  {}", m.cell.0, unit.replace('.', ","))
         } else {
-            match self.result.as_ref().map(|r| r.task) {
+            match self.result.as_ref().map(Finished::task) {
                 Some(Mode::Area) => format!("Zóna ID {}", m.cell.0),
                 Some(Mode::Points) => format!("Stanovište {}", m.cell.0),
                 _ => format!("Zóna {} × {}", m.cell.0, m.cell.1),
@@ -249,6 +260,9 @@ impl Desktop {
                 "Polomer · {} m",
                 (plot.size_m * 0.5).to_string().replace('.', ",")
             ));
+        }
+        if let Some((inside, outside)) = m.detail.radius_counts {
+            lines.push(format!("V polomere · {inside} bodov, mimo · {outside}"));
         }
         if m.detail.samples > 0 {
             let mut extra = vec![format!("Vzoriek {}", m.detail.samples)];
@@ -276,6 +290,9 @@ impl Desktop {
             p,
             cx,
         ));
+        if matches!(m.reading, Reading::Coverage { .. }) {
+            info = info.child(self.explanation(plot, m, p));
+        }
         if let Some(channels) = plot.layers[plot.layer].channels.get(&m.cell) {
             for c in channels {
                 let bandwidth = if !plot.filters {
@@ -302,7 +319,7 @@ impl Desktop {
                 .gap_1()
                 .child(label("Bez zobraziteľných bodov"))
                 .child(note(
-                    "Skontroluj GPS stĺpce, kódovanie alebo výber súboru.",
+                    "Skontrolujte GPS stĺpce, kódovanie alebo výber súboru.",
                     p,
                 ));
         };
@@ -484,36 +501,282 @@ impl Desktop {
         }
     }
 
-    fn result_layers(&self, plot: &Plot, cx: &Cx) -> Div {
-        let mut layers = row().gap_2().flex_wrap();
-        for (i, layer) in plot.layers.iter().enumerate() {
-            let id = format!("{} / {}", layer.mcc, layer.mnc);
-            let name = match layer.technology {
-                Some(t) => format!("{}  ·  {id}", t.to_uppercase()),
-                None => id,
-            };
-            let active = plot.layer == i;
-            let button = Button::new(("map-layer", i))
-                .small()
-                .label(name.clone())
-                .accessibility_label(name)
-                .on_click(cx.listener(move |a, _, _, cx| {
-                    if let Some(plot) = a.plot_mut() {
-                        plot.choose_layer(i);
-                        a.map.preview.selected = None;
-                        a.map.inspect_raw = false;
-                        a.reveal();
+    pub(in crate::desktop) fn environment_switch(&self, p: Palette, cx: &Cx) -> Div {
+        let mut choice = row().gap_1().rounded(px(10.)).p_1().bg(p.panel);
+        for (i, (glyph, name)) in [(Glyph::Sun, "Vonku"), (Glyph::House, "Vnútri")]
+            .into_iter()
+            .enumerate()
+        {
+            let indoor = i == 1;
+            choice = choice.child(
+                action(("location", i), glyph, name)
+                    .when(self.page == Page::Map, |b| b.small())
+                    .when(indoor == self.indoor, |b| b.outline())
+                    .when(indoor != self.indoor, |b| b.ghost())
+                    .on_click(cx.listener(move |a, _, _, cx| {
+                        a.set_indoor(indoor);
+                        if a.page == Page::Map {
+                            a.map.preview.selected = None;
+                            a.map.inspect_raw = false;
+                        }
                         cx.notify();
-                    }
-                }));
-            layers = layers.child(if active {
-                button.primary()
-            } else {
-                button.outline()
-            });
+                    })),
+            );
         }
+        choice
+    }
 
+    fn result_layers(&self, plot: &Plot, cx: &Cx) -> Div {
+        let p = Palette::new(cx);
+        let mut layers = col().gap_1();
+        for (i, layer) in plot.layers.iter().enumerate() {
+            let name = match (layer.mcc.parse(), layer.mnc.parse()) {
+                (Ok(mcc), Ok(mnc)) => network((mcc, mnc)),
+                _ => format!("{}/{}", layer.mcc, layer.mnc),
+            };
+            let id = format!("{}/{}", layer.mcc, layer.mnc);
+            let tech = layer.technology.unwrap_or("");
+            let stats = self.result.as_ref().and_then(|done| {
+                done.summary.coverage_stats.iter().find(|stats| {
+                    stats.technology == tech
+                        && stats.mcc.to_string() == layer.mcc
+                        && stats.mnc.to_string() == layer.mnc
+                })
+            });
+            let (good, percent, missing) = stats.map_or_else(
+                || (id.clone(), tech.to_uppercase(), false),
+                |s| {
+                    let (n, value) = if plot.indoor {
+                        (s.inside, s.inside_percent)
+                    } else {
+                        (s.outside, s.outside_percent)
+                    };
+                    if s.missing == s.zones {
+                        (String::new(), "Bez meraní".into(), true)
+                    } else {
+                        (
+                            format!("{} z {}", count(n), count(s.zones)),
+                            format!("{} %", decimal(value)),
+                            false,
+                        )
+                    }
+                },
+            );
+            let active = plot.layer == i;
+            let name = if stats.is_some()
+                && self
+                    .result
+                    .as_ref()
+                    .is_some_and(|d| d.draft.config().coverage.technology.label() != tech)
+            {
+                format!("{name} · {tech}")
+            } else {
+                name
+            };
+            let text = if stats.is_some() {
+                format!("{name} · {id} · {good} {percent}")
+            } else {
+                format!("{name} · {} · {id}", tech.to_uppercase())
+            };
+            let cell = row()
+                .w_full()
+                .h_full()
+                .gap_2()
+                .px_2()
+                .rounded(px(7.))
+                .border_1()
+                .border_color(if active { p.accent } else { p.line })
+                .when(active, |v| v.bg(p.tinted))
+                .child(
+                    row()
+                        .size(px(13.))
+                        .justify_center()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(if active { p.accent } else { p.subtle })
+                        .when(active, |v| {
+                            v.child(div().rounded_full().size(px(7.)).bg(p.accent))
+                        }),
+                )
+                .child(label(name).flex_1().truncate().text_color(p.ink))
+                .child(note(good, p).text_size(px(12.5)))
+                .child(
+                    label(percent)
+                        .w(px(79.))
+                        .text_right()
+                        .text_size(px(13.))
+                        .text_color(if missing { p.subtle } else { p.ink }),
+                );
+            layers = layers.child(
+                Button::new(("map-layer", i))
+                    .ghost()
+                    .compact()
+                    .p_0()
+                    .h(px(36.))
+                    .w_full()
+                    .accessibility_label(text.clone())
+                    .tooltip(text)
+                    .child(cell)
+                    .on_click(cx.listener(move |a, _, _, cx| {
+                        if let Some(plot) = a.plot_mut() {
+                            plot.choose_layer(i);
+                            a.map.preview.selected = None;
+                            a.map.inspect_raw = false;
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
         layers
+    }
+
+    fn map_header(&self, cx: &Cx) -> Div {
+        let p = Palette::new(cx);
+        let title = if self.map.stage == Stage::Raw {
+            "Pôvodné merania"
+        } else if self.map.stage == Stage::Both {
+            "Merania a výsledky"
+        } else {
+            "Mapa výsledkov"
+        };
+        let target = match self.map.back {
+            Page::Results => "Späť na výsledky",
+            Page::Review => "Späť na kontrolu",
+            Page::Files => "Späť na súbory",
+            _ => "Späť",
+        };
+        let mut header = row()
+            .flex_shrink_0()
+            .h(px(if self.compact { 50. } else { 60. }))
+            .px_5()
+            .gap_3()
+            .bg(rgb(0x153b33))
+            .text_color(rgb(0xffffff))
+            .child(icon(Glyph::Radio, 23., rgb(0x78dfbf).into()))
+            .child(section(title))
+            .child(spring());
+        if let Some(t) = self.plot().filter(|t| {
+            self.map.stage != Stage::Raw
+                && (matches!(t.task, Mode::Area | Mode::Points) || t.segmented)
+        }) {
+            let name = if t.segmented {
+                "Číslo úseku"
+            } else if t.task == Mode::Points {
+                "Stanovište"
+            } else {
+                "Číslo zóny"
+            };
+            header = header.child(
+                row()
+                    .gap_2()
+                    .child(label(name))
+                    .child(
+                        div().w(px(134.)).text_color(p.ink).child(
+                            Input::new(&self.zone_search)
+                                .small()
+                                .id("map-id")
+                                .aria_label(name),
+                        ),
+                    )
+                    .child(
+                        Button::new("map-search")
+                            .outline()
+                            .small()
+                            .label("Nájsť")
+                            .on_click(cx.listener(|a, _, _, cx| a.search_map(cx))),
+                    ),
+            );
+        }
+        header.child(
+            action("map-back", Glyph::ArrowLeft, target)
+                .outline()
+                .on_click(cx.listener(|a, _, _, cx| a.close_map(cx))),
+        )
+    }
+
+    fn explanation(&self, plot: &Plot, m: Marker, p: Palette) -> Div {
+        let Some(done) = &self.result else {
+            return div();
+        };
+        let cfg = done.config();
+        let layer = &plot.layers[plot.layer];
+        let tech = match layer.technology {
+            Some("GSM") => Technology::Gsm,
+            Some("LTE") => Technology::Lte,
+            _ => cfg.coverage.technology,
+        };
+        let Reading::Coverage {
+            power, sinr, lte, ..
+        } = m.reading
+        else {
+            return div();
+        };
+        let limits = engine::SignalLimits::from_config(cfg, tech, plot.indoor);
+        let mut reasons = vec![];
+        let difference = |v: f64| {
+            if v < 0.005 {
+                "menej ako 0,01".to_string()
+            } else {
+                decimal(v)
+            }
+        };
+        if let Some(diff) = limits.power_deficit(power) {
+            reasons.push(format!("Výkon je o {} dB pod minimom.", difference(diff)));
+        }
+        if let Some(min) = limits.quality
+            && let Some(measured) = sinr
+            && measured < min
+        {
+            reasons.push(format!(
+                "Kvalita je o {} dB pod minimom.",
+                difference(min - measured)
+            ));
+        }
+        if let Some((a, b)) = lte
+            && !(if plot.indoor { b } else { a })
+        {
+            reasons.push(
+                match done.task() {
+                    Mode::Area => {
+                        "V tejto zóne chýba vyhovujúca bunka LTE s príznakom NR pre rovnakú sieť."
+                    }
+                    Mode::Points => "V polomere chýba potvrdenie NR z párového LTE merania.",
+                    _ => "V časovom okne chýba potvrdenie NR zo siete LTE.",
+                }
+                .to_string(),
+            );
+        }
+        let pass = reasons.is_empty();
+        let text = if pass {
+            "Všetky požadované podmienky sú splnené.".into()
+        } else {
+            reasons.join(" ")
+        };
+        let mut v =
+            col()
+                .gap_2()
+                .child(note(text, p).text_color(if pass { p.accent } else { p.warn }));
+        let mut line = format!("Minimum {} dBm", decimal(limits.power));
+        if let Some(q) = limits.quality {
+            line.push_str(&format!("  ·  SINR {} dB", decimal(q)));
+        }
+        v = v.child(note(line, p));
+        if let Some((i, row)) = m.detail.source {
+            let sources = if tech == cfg.coverage.technology {
+                &done.config().input_file_paths
+            } else if tech == Technology::Gsm {
+                &cfg.coverage.gsm.input_file_paths
+            } else {
+                &cfg.coverage.lte.input_file_paths
+            };
+            if let Some(path) = sources.get(i) {
+                v = v.child(note(
+                    format!("{} · prvá vzorka v riadku {row}", filename(path)),
+                    p,
+                ));
+            }
+        }
+        v
     }
 }
 
@@ -522,19 +785,7 @@ impl Desktop {
         let map = &self.map;
         let result = self.result.as_ref().filter(|r| r.map.is_some());
         let compatible = result.is_some_and(|r| self.same_import(r, cx));
-        let mut bar = row().gap_1().flex_shrink_0().child(
-            tool(
-                "map-back",
-                Glyph::ArrowLeft,
-                if map.back == Page::Results {
-                    "Späť na výsledky"
-                } else {
-                    "Späť"
-                },
-            )
-            .small()
-            .on_click(cx.listener(|a, _, _, cx| a.close_map(cx))),
-        );
+        let mut bar = row().gap_1().flex_shrink_0();
         for (stage, id, title) in [
             (Stage::Raw, "map-raw", "Merania"),
             (Stage::Results, "map-results", "Výsledky"),
@@ -739,9 +990,12 @@ impl Desktop {
             if self.loading || self.map.reader.is_some() {
                 side = side.child(note("Načítavam GPS body…", p));
             } else if self.sources.is_empty() {
-                side = side.child(note("Presuň merania CSV na mapu alebo ich vyber z disku. Na zobrazenie stačí poloha GPS.",p))
-                    .child(action("map-add",Glyph::Files,"Vybrať CSV").outline()
-                    .disabled(self.locked()).on_click(cx.listener(|a,_,w,cx|a.pick(List::Main,w,cx))));
+                side = side.child(note("Presuňte CSV na mapu alebo ho vyberte z disku. Na zobrazenie stačí poloha GPS.", p)).child(
+                    action("map-add", Glyph::Files, "Vybrať CSV")
+                        .outline()
+                        .disabled(self.locked())
+                        .on_click(cx.listener(|a, _, w, cx| a.pick(List::Main, w, cx))),
+                );
             }
             if let Some(msg) = &self.map.failure {
                 side = side.child(note(msg.clone(), p).text_color(p.error));
@@ -769,24 +1023,14 @@ impl Desktop {
                 .child(
                     row()
                         .gap_1()
-                        .child(label("Sieť a technológia"))
+                        .child(label(if t.task.is_coverage() {
+                            "Sieť"
+                        } else {
+                            "Sieť a technológia"
+                        }))
                         .child(spring())
                         .when(t.task.is_coverage(), |v| {
-                            v.child(
-                                Button::new("map-environment")
-                                    .small()
-                                    .outline()
-                                    .label(if t.indoor { "Vnútri" } else { "Vonku" })
-                                    .tooltip("Prepnúť prostredie hodnotenia")
-                                    .on_click(cx.listener(|a, _, _, cx| {
-                                        if let Some(plot) = a.plot_mut() {
-                                            plot.indoor = !plot.indoor;
-                                        }
-                                        a.map.preview.selected = None;
-                                        a.map.inspect_raw = false;
-                                        cx.notify();
-                                    })),
-                            )
+                            v.child(self.environment_switch(p, cx))
                         }),
                 )
                 .child(self.result_layers(t, cx));
@@ -831,9 +1075,9 @@ impl Desktop {
 
     pub(in crate::desktop) fn map_page(&self, cx: &Cx) -> Div {
         let p = Palette::new(cx);
-        let pad = px(if self.compact { 14. } else { 20. });
+        let pad = px(if self.compact { 12. } else { 17. });
         let side = col()
-            .w(px(if self.compact { 324. } else { 355. }))
+            .w(px(if self.compact { 329. } else { 374. }))
             .h_full()
             .min_h_0()
             .flex_shrink_0()
@@ -848,12 +1092,42 @@ impl Desktop {
                     .child(col().p(pad).flex_shrink_0().child(self.map_details(p, cx)))
                     .overflow_y_scrollbar(),
             )
-            .child(self.run_bar(cx));
-        let body = col().flex_1().min_h_0().h_full().gap_2().p(pad)
+            .when(self.map.stage != Stage::Raw && self.result.is_some(), |v| {
+                v.child(
+                    col().p_3().border_t_1().border_color(p.line).child(
+                        action(
+                            "map-export",
+                            Glyph::Download,
+                            if self.current_result(cx) {
+                                "Uložiť výsledky"
+                            } else {
+                                "Uložiť pôvodný výpočet"
+                            },
+                        )
+                        .large()
+                        .primary()
+                        .w_full()
+                        .on_click(cx.listener(|a, _, _, cx| {
+                            a.navigate(Page::Results, cx);
+                            a.navigate(Page::Output, cx);
+                        })),
+                    ),
+                )
+            });
+        let body = col()
+            .flex_1()
+            .min_h_0()
+            .h_full()
+            .gap_2()
+            .p(pad)
             .child(self.map_toolbar(cx))
-            .child(self.map_surface(p,cx))
-            .child(self.map_legend(p,cx).min_h(px(28.)))
-            .child(note("Kliknutím vyber bod, opakovaným prepni prekryté body. Koliesko približuje, ťahanie posúva.",p));
-        row().flex_1().min_h_0().child(body).child(side)
+            .child(self.map_surface(p, cx))
+            .child(self.map_legend(p, cx).min_h(px(28.)))
+            .child(note("Kliknutím vyberte bod. Ďalšie kliknutie prepne prekryté body. Koliesko približuje, ťahanie posúva.", p));
+        col()
+            .flex_1()
+            .min_h_0()
+            .child(self.map_header(cx))
+            .child(row().flex_1().min_h_0().child(body).child(side))
     }
 }

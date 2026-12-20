@@ -1,67 +1,69 @@
 100mscript  ·  Skúšky na vymyslených dátach
 
-Rozbaľ celý ZIP do priečinka, do ktorého môžeš zapisovať.
-Spusti 100mscript. Na skúšky použi úseky po trase s dĺžkou 100 m.
-Nové CSV nájdeš vedľa prvého vstupného súboru.
+Rozbaľte celý ZIP do priečinka, do ktorého môžete zapisovať.
+Otvorte 100mscript. Všetky tri skúšky používajú úseky po trase po 100 m.
+Ukážkové CSV sú v priečinku examples.
 
-Pokrytie
+Prvé meranie
 
-1. Vyber Pokrytie, potom Trasa a štvorce a pridaj iba meranie_5g.csv.
-2. Skontroluj 5G SA a zapnuté „Zohľadniť SINR“. Prahy sú −110 dBm a −5 dB.
-3. Na karte Filtre vypni automatické filtre a nepridávaj vlastné.
-4. Spusti spracovanie. Očakávaj 5 úsekov a 20 riadkov za štyri siete.
-   Sieť 231/1 vyhovela na 2 z 5 úsekov, teda na 40 %. V úsekoch 2 a 3
-   chýbali všetky siete. Vo výslednom CSV sú označené Generated=yes.
-5. Vo Výsledkoch otvor Mapu. Vyber úsek a použi Od úseku alebo Po úsek
-   pre ďalší výpočet. Voľba Celá trasa obnoví pôvodný rozsah.
+1. Vyberte Trasa alebo štvorce. Pridajte iba meranie_5g.csv.
+2. Pri meraní otvorte Filtre. Vypnite automatické filtre. Nepridávajte
+   vlastné. Vráťte sa tlačidlom Späť a overte voľbu 5G SA.
+3. Vyberte Skontrolovať dáta. Prečítajte si prípadné upozornenia.
+4. Pokračujte do nastavení. Nechajte výkon −110 dBm a kvalitu −5 dB.
+   Korekcia antény a útlm budovy sú 0 dB. Vyberte Vypočítať výsledky.
+5. Uvidíte päť úsekov. Orange (231/1) vyhovel na dvoch z piatich,
+   teda na 40 %. Na úsekoch 2 a 3 chýbali všetky siete.
+
+Mapa a uloženie
+
+Vyberte riadok siete a otvorte pohľad Spolu. Modré body sú pôvodné
+merania. V meranie_5g.csv sú štyri polohy. Prvý úsek má priemerný
+výkon −91 dBm z dvoch vzoriek. Duté značky označujú chýbajúce merania.
+Kliknite na miesto, kolieskom ho priblížte a ťahaním posuňte mapu.
+Kláves 0 zobrazí všetky body. Esc vás vráti k výsledkom.
+
+Uložiť výsledky otvorí výber cieľového priečinka. Až po stlačení
+Uložiť súbory sa vytvoria CSV, predvolene vedľa prvého vstupu.
+Podrobný CSV bude mať 20 údajových riadkov za štyri siete. V stĺpci
+Generated znamená yes doplnený riadok bez merania.
+
+Na ďalšiu skúšku vyberte Nové meranie a Začať odznova.
 
 Pôvodné zóny
 
-1. Vyber Pôvodné zóny. V hlavných súboroch nechaj iba meranie_5g.csv.
-2. Zapni „Synchronizovať 5G NR s NSA LTE“ a ako NSA LTE pridaj meranie_lte.csv.
-3. Nechaj toleranciu 1000 ms, zapni „Doplniť prázdne zóny a úseky“.
-4. Na karte Filtre vypni automatické filtre. Nepridávaj vlastné.
-5. Spusti spracovanie. Očakávaj 5 úsekov, z toho 2 doplnené.
-   V štatistike budú pre operátora 231/1 dva dobré a tri nevyhovujúce úseky.
+1. Vyberte Pôvodné zóny. Pridajte meranie_5g.csv.
+2. Zapnite Synchronizovať 5G NR s NSA LTE. Pridajte meranie_lte.csv
+   do poľa doplnkových meraní NSA LTE.
+3. Vypnite automatické filtre ako v prvej skúške. Skontrolujte dáta.
+4. Nechajte toleranciu 1000 ms, zapnite Doplniť prázdne zóny a úseky.
+5. Spustite výpočet. Vznikne päť úsekov, z toho dva doplnené.
+   V štatistike budú pre 231/1 dva dobré a tri nevyhovujúce úseky.
 
-Frekvencie LTE + 5G
+Kontrola frekvencií
 
-1. Vyber Frekvencie. Pridaj oba súbory na kartu Súbory medzi hlavné merania.
-2. Pri meranie_lte.csv vyber LTE, Frequency a PLMN.
-   Pri meranie_5g.csv vyber 5G, SSRef a ponechaj automatický výber PLMN.
-3. Nastav BW pre LTE na 2,5 MHz a pre 5G na 5 MHz. Použi dodané filtre.
-4. Spusti spracovanie. Oba exporty budú mať po 3 dátové riadky.
-   V prvom riadku LTE je zámerne odlišné MNC. Podľa PLMN sa opraví na 1.
-   V prvom úseku vyhrá PCI 32 a v stĺpci Ostatne_PCI zostane 31.
-
-Kontrola na mape
-
-Pred spracovaním otvor Mapa → Merania. V meranie_5g.csv sú štyri polohy.
-Pri oboch ukážkových súboroch je na nich spolu osem meraní. Klikni
-opakovane na rovnaký bod a porovnaj sieť, výkon a číslo riadka v CSV.
-Pri geometrii Štvorce zapni Zóny a pozri si hranice pred výpočtom.
-
-Po dokončení otvor vo Výsledkoch Mapu. Klikni na bod alebo prejdi šípkami
-na ďalší úsek. V režime pokrytia sú prázdne úseky označené dutými bodmi.
-Vo frekvenciách prepni LTE a 5G a porovnaj signál na tom istom úseku.
-V režime Spolu sú modré bodky merania z CSV pred filtrami a výrezmi.
-Ich sieť sa vyberá pri Vstupných CSV nezávisle od siete výsledku.
-Tlačidlom + priblížiš vybraný bod. Kláves 0 vráti celú trasu na obrazovku.
-Esc ťa vráti do prehľadu.
+1. Vyberte Kontrola frekvencií a pridajte oba súbory k meraniam.
+2. Pri meranie_lte.csv vyberte LTE, Frequency a PLMN.
+   Pri meranie_5g.csv vyberte 5G, SSRef a automatický výber PLMN.
+3. Použite dodané filtre. Skontrolujte dáta. V nastaveniach zadajte
+   BW pre LTE 2,5 MHz a pre 5G 5 MHz. Vypočítajte výsledky.
+4. Oba exporty budú mať po tri údajové riadky. V prvom riadku LTE je
+   zámerne odlišné MNC. Podľa PLMN sa opraví na 1. V prvom úseku vyhrá
+   PCI 32 a v stĺpci Ostatne_PCI zostane 31.
 
 Podklad Slovenska je zabudovaný priamo v aplikácii a funguje offline.
 © OpenStreetMap contributors · ODbL 1.0 · https://www.openstreetmap.org/copyright
-Údaje poskytol Geofabrik. Zdroj podkladu a návod na obnovu nájdeš na
+Údaje poskytol Geofabrik. Zdroj podkladu a návod na obnovu nájdete na
 https://github.com/ggxc3/100mscript/blob/main/docs/mapa.md
 
 Príkazový riadok
 
-Z priečinka s aplikáciou spusti na Macu ./measure examples/pokrytie.json
+Z priečinka s aplikáciou spustite na Macu ./measure examples/pokrytie.json
 alebo vo Windows PowerShell .\measure.exe examples\pokrytie.json.
 Táto skúška používa obe merania. Overuje 5G NSA s toleranciou 1 sekunda
 a so skúšobnou korekciou budovy +20 dB. Pri 231/1 vyhovejú vonku 2 z 5
 úsekov (40 %) a vnútri 1 z 5 (20 %). Prvý úsek má −91 dBm. Vonku stačí
 −110 dBm, vnútri je v tejto skúške potrebných aspoň −90 dBm.
 
-Pre pôvodné výpočty nahraď pokrytie.json názvom zony.json alebo
+Pre pôvodné výpočty nahraďte pokrytie.json názvom zony.json alebo
 frekvencie.json. Nástroj measure pri opakovaní nahradí exporty bez otázky.

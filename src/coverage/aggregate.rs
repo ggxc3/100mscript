@@ -41,7 +41,7 @@ impl Average {
         })
     }
 }
-fn reaches(power: f64, threshold: f64) -> bool {
+pub(super) fn reaches(power: f64, threshold: f64) -> bool {
     // At most two corrections were added to the threshold. Decimal
     // equality (e.g. -110 + 0.01 + 0.01 == -109.98) must still pass.
     power >= threshold || threshold - power <= 2. * f64::EPSILON * threshold.abs().max(power.abs())
