@@ -291,7 +291,7 @@ impl Desktop {
         self.map.inspect_raw = stage == Stage::Raw;
         self.load_map_inputs(cx);
         if self.map.reader.is_none() {
-            self.map.check_version(self.result.as_ref());
+            self.map.check_version(self.active.result.as_ref());
         }
         if !keep_view {
             self.fit_map();

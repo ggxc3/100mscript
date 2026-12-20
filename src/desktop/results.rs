@@ -143,25 +143,27 @@ impl Desktop {
         let r = &done.summary;
         let cfg = done.config();
         let freq = done.task() == Mode::Frequencies;
+        let protocol = done.draft.protocol_only();
         let same = self.current_result(cx);
         let title = match done.task() {
+            _ if protocol && !done.saved.is_empty() => "Protokol je uložený",
+            Mode::Area if protocol => "Protokol obce je pripravený",
+            Mode::Points if protocol => "Protokol stanovíšť je pripravený",
             Mode::Area => "Pokrytie územia",
             Mode::Points => "Pokrytie stanovíšť",
             Mode::Coverage if done.segmented() => "Pokrytie trasy",
             Mode::Coverage => "Pokrytie štvorcov",
             Mode::Zones => "Pôvodné zóny",
-            Mode::Frequencies => "Kontrola frekvencií",
+            Mode::Frequencies => "Frekvencie LTE + 5G",
         };
-        let name = if done.task() == Mode::Area && !cfg.coverage.municipality.is_empty() {
-            format!("{} · {title}", cfg.coverage.municipality)
-        } else {
-            title.to_string()
-        };
+        let name = title;
         let mut v = col().gap_4().child(intro(name, done.settings.clone(), p));
         if !same {
             v = v.child(notice("Zobrazujete posledný dokončený výpočet. Pre aktuálne vstupy a nastavenia zopakujte kontrolu dát a výpočet.", true, p));
         }
-        if done.task().is_coverage() {
+        if protocol {
+            v = v.child(self.protocol_card(done, cx));
+        } else if done.task().is_coverage() {
             v = v.child(self.comparison(done, cx));
         } else {
             v = v.child(breakdown(done, p));
@@ -207,7 +209,7 @@ impl Desktop {
                 v = v.child(notice(w.clone(), true, p));
             }
         }
-        if !done.saved.is_empty() {
+        if !protocol && !done.saved.is_empty() {
             let mut list = panel(p).px_4().child(
                 row()
                     .py_2()
@@ -233,6 +235,9 @@ impl Desktop {
                 );
             }
             v = v.child(list);
+        }
+        if protocol {
+            v = v.child(self.protocol_table(done, p));
         }
         v = v.child(
             row()
@@ -276,20 +281,40 @@ impl Desktop {
             return v;
         }
         let mut metrics = row().gap_4().p_3().bg(p.panel).rounded(px(10.));
-        for (key, n) in [
-            (
-                if done.task() == Mode::Points {
-                    "Stanovištia"
-                } else if done.segmented() {
-                    "Úseky v CSV"
-                } else {
-                    "Zóny v CSV"
-                },
-                r.exported_zones,
-            ),
-            ("Operátori", r.unique_operators),
-            ("Riadky v CSV", r.exported_rows),
-        ] {
+        let counts = if protocol {
+            [
+                ("Hlavné merania", cfg.input_file_paths.len()),
+                (
+                    "Doplnkové merania",
+                    cfg.coverage.lte.input_file_paths.len()
+                        + cfg.coverage.gsm.input_file_paths.len(),
+                ),
+                (
+                    if done.task() == Mode::Points {
+                        "Stanovištia"
+                    } else {
+                        "Zóny hlavného merania"
+                    },
+                    r.unique_zones,
+                ),
+            ]
+        } else {
+            [
+                (
+                    if done.task() == Mode::Points {
+                        "Stanovištia"
+                    } else if done.segmented() {
+                        "Úseky v CSV"
+                    } else {
+                        "Zóny v CSV"
+                    },
+                    r.exported_zones,
+                ),
+                ("Operátori", r.unique_operators),
+                ("Riadky v CSV", r.exported_rows),
+            ]
+        };
+        for (key, n) in counts {
             metrics = metrics.child(
                 col()
                     .flex_1()
@@ -342,7 +367,8 @@ impl Desktop {
             ("Vyradené merania", r.excluded_measurements),
             ("Vyradené zóny alebo úseky", r.excluded_zones),
         ] {
-            if !freq && key == "Opravené MNC" || !r.include_empty_zones && key == "Doplnené riadky"
+            if !freq && key == "Opravené MNC"
+                || (protocol || !r.include_empty_zones) && key == "Doplnené riadky"
             {
                 continue;
             }
@@ -366,9 +392,17 @@ impl Desktop {
             .child(self.phases(&done.steps, done.seconds, true, p))
             .child(
                 row().child(
-                    action("again", Glyph::ArrowLeft, "Späť k meraniam")
-                        .outline()
-                        .on_click(cx.listener(|a, _, _, cx| a.navigate(Page::Files, cx))),
+                    action(
+                        "again",
+                        Glyph::ArrowLeft,
+                        if protocol {
+                            "Späť k podkladom"
+                        } else {
+                            "Späť k meraniam"
+                        },
+                    )
+                    .outline()
+                    .on_click(cx.listener(|a, _, _, cx| a.navigate(Page::Files, cx))),
                 ),
             )
     }
@@ -382,15 +416,15 @@ impl Desktop {
             row()
                 .gap_2()
                 .child(section(format!(
-                    "{} {}",
-                    count(done.summary.unique_zones),
+                    "Počet {} · {}",
                     if done.task() == Mode::Points {
                         "stanovíšť"
                     } else if done.segmented() {
                         "úsekov"
                     } else {
                         "zón"
-                    }
+                    },
+                    count(done.summary.unique_zones)
                 )))
                 .child(spring())
                 .child(choice),
@@ -537,5 +571,185 @@ impl Desktop {
             }
         }
         out
+    }
+}
+
+impl Desktop {
+    fn protocol_card(&self, done: &Finished, cx: &Cx) -> Div {
+        let p = Palette::new(cx);
+        let cfg = done.config();
+        let f = &cfg.coverage;
+        let name = if done.task() == Mode::Points {
+            format!("Počet stanovíšť · {}", done.summary.unique_zones)
+        } else if f.municipality.is_empty() {
+            String::from("Obec bez názvu")
+        } else {
+            f.municipality.clone()
+        };
+        let desc = format!("{name}  ·  Šablóna {}", filename(&f.template_path));
+        let saved = done.saved.first();
+        let path = saved
+            .cloned()
+            .unwrap_or_else(|| self.export_paths(cx)[0].clone());
+        let details = if saved.is_none() {
+            "Po kliknutí na Uložiť protokol si zvolíte názov a priečinok.".to_owned()
+        } else {
+            path.clone()
+        };
+        panel(p)
+            .gap_2()
+            .p_3()
+            .child(
+                row()
+                    .gap_3()
+                    .child(icon(Glyph::FileSpreadsheet, 28., p.accent))
+                    .child(
+                        col()
+                            .flex_1()
+                            .gap_1()
+                            .child(label(filename(&path)).truncate().text_ellipsis_middle())
+                            .child(note(details, p).truncate().text_ellipsis_middle()),
+                    )
+                    .when_some(saved, |v, path| {
+                        v.child(self.copy_button(("copy-result", 0usize), path.clone(), cx))
+                            .child(self.folder_button(("open-result", 0usize), path.clone()))
+                    })
+                    .child(tag(
+                        if saved.is_some() {
+                            "Uložené"
+                        } else {
+                            "1 súbor XLSX"
+                        },
+                        true,
+                        p,
+                    )),
+            )
+            .child(rule(p))
+            .child(note(desc, p).truncate().text_ellipsis_middle())
+    }
+
+    fn protocol_table(&self, done: &Finished, p: Palette) -> Div {
+        use engine::WorkbookRow;
+        let cfg = done.config();
+        let area = done.task() == Mode::Area;
+        let db = cfg.coverage.db;
+        let nsa = cfg.coverage.technology == Technology::Nsa;
+        let caption = if db {
+            "DB · Nepokryté zóny a obyvatelia vnútri budov"
+        } else if area {
+            "Podiel pokrytých zón a obyvateľov"
+        } else if done.summary.unique_zones > 5 {
+            "Prvých päť stanovíšť. V zošite sú všetky vyhodnotené miesta."
+        } else {
+            "Každý riadok v Exceli obsahuje výsledky všetkých sietí daného miesta."
+        };
+        let mut headings = if db {
+            vec!["Riadok", "Tabuľka", "Sieť", "Zóny", "Obyvatelia"]
+        } else if area {
+            vec![
+                "Riadok",
+                "Tabuľka",
+                "Sieť",
+                "Zóny vonku",
+                "Zóny vnútri",
+                "Obyv. vonku",
+                "Obyv. vnútri",
+            ]
+        } else {
+            vec!["Riadok", "Miesto", "Sieť", "RSRP (dBm)", "SINR (dB)", "MHz"]
+        };
+        if !area && nsa {
+            headings.push("NR");
+        }
+        let line = |cells: Vec<String>, header: bool| {
+            let mut line = row().gap_2().px_3().py_2().when(header, |v| v.bg(p.panel));
+            for (i, s) in cells.into_iter().enumerate() {
+                let cell = if header {
+                    note(s, p).text_size(px(12.5))
+                } else {
+                    label(s)
+                };
+                line = line.child(if i == 0 {
+                    cell.w(px(54.)).text_color(p.subtle)
+                } else if i < 3 {
+                    cell.w(px(if self.compact { 78. } else { 90. })).truncate()
+                } else {
+                    cell.flex_1().text_right()
+                });
+            }
+            line
+        };
+        let mut table = panel(p)
+            .overflow_hidden()
+            .child(line(headings.into_iter().map(String::from).collect(), true));
+        let mut empty = false;
+        let mut no_people = false;
+        let percent = |v: f64| format!("{} %", decimal(v));
+        let ratio = |miss: u64, total: u64| {
+            let percent = if total > 0 {
+                percent(100. * miss as f64 / total as f64)
+            } else {
+                "—".to_owned()
+            };
+            format!("{miss} / {total}  ·  {percent}")
+        };
+        for item in &done.summary.workbook_rows {
+            let cells = match item {
+                WorkbookRow::Area { row, stats: s } => {
+                    let mut cells = vec![
+                        row.to_string(),
+                        s.technology.clone(),
+                        network((s.mcc, s.mnc)),
+                    ];
+                    no_people |= s.residents == 0;
+                    if db {
+                        cells.extend([
+                            ratio((s.zones - s.inside) as u64, s.zones as u64),
+                            ratio(s.residents - s.residents_inside, s.residents),
+                        ]);
+                    } else {
+                        cells.extend([
+                            percent(s.outside_percent),
+                            percent(s.inside_percent),
+                            s.residents_outside_percent
+                                .map(percent)
+                                .unwrap_or_else(|| "—".into()),
+                            s.residents_inside_percent
+                                .map(percent)
+                                .unwrap_or_else(|| "—".into()),
+                        ]);
+                    }
+                    cells
+                }
+                WorkbookRow::Station {
+                    row,
+                    station,
+                    network: op,
+                    measured,
+                    power,
+                    quality,
+                    mhz,
+                    nr,
+                } => {
+                    empty |= !*measured;
+                    let mut cells = vec![
+                        row.to_string(),
+                        station.to_string(),
+                        network(*op),
+                        decimal(*power),
+                        quality.map(decimal).unwrap_or_else(|| "—".into()),
+                        decimal(*mhz),
+                    ];
+                    if let Some(nr) = nr {
+                        cells.push(if *nr { "yes".into() } else { "no".into() });
+                    }
+                    cells
+                }
+            };
+            table = table.child(rule(p)).child(line(cells, false));
+        }
+        col().gap_2().child(section("Náhľad protokolu")).child(note(caption,p)).child(table)
+            .when(empty,|v| v.child(note("Pri chýbajúcom meraní sa v šablóne zapisujú náhradné hodnoty a frekvencia 0 MHz.",p)))
+            .when(no_people,|v|v.child(note("Pomlčka označuje zóny bez obyvateľov. Podiel sa nedá určiť, v Exceli sa zapíše 0.",p)))
     }
 }

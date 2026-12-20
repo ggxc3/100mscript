@@ -93,7 +93,7 @@ impl<'a> Form<'a> {
         );
         Ok(pos)
     }
-    fn cell(&mut self, pos: Address) -> Result<&mut Cell> {
+    fn reserve(&mut self, pos: Address) -> Result<()> {
         let (x, y) = pos;
         ensure!(
             (1..=16_384).contains(&x) && (1..=1_048_576).contains(&y),
@@ -109,20 +109,26 @@ impl<'a> Form<'a> {
             }),
             "Cieľ je vnútri zlúčenej bunky na riadku {y}, stĺpci {x}."
         );
-        let cell = self.sheet.cell_mut(pos);
         ensure!(
-            !cell.is_formula(),
+            !self.sheet.cell(pos).is_some_and(Cell::is_formula),
             "Výsledok by prepísal vzorec na riadku {y}, stĺpci {x}."
         );
-        Ok(cell)
+        Ok(())
     }
-    fn beside(&mut self, pos: Address, value: &str) -> Result<()> {
+    fn cell(&mut self, pos: Address) -> Result<&mut Cell> {
+        self.reserve(pos)?;
+        Ok(self.sheet.cell_mut(pos))
+    }
+    fn next_column(&self, pos: Address) -> Address {
         let last = self
             .merged
             .iter()
             .find(|m| m.0 == pos)
             .map_or(pos.0, |m| m.1.0);
-        self.cell((last + 1, pos.1))?.set_value_string(value);
+        (last + 1, pos.1)
+    }
+    fn beside(&mut self, pos: Address, value: &str) -> Result<()> {
+        self.cell(self.next_column(pos))?.set_value_string(value);
         Ok(())
     }
     fn number(&mut self, pos: Address, v: Option<f64>) -> Result<()> {
@@ -175,7 +181,7 @@ fn missing_operators(
         .collect::<Vec<_>>();
     if !absent.is_empty() {
         warnings.push(format!(
-            "V šablóne {name} chýbajú siete {}. Sú v CSV.",
+            "V šablóne {name} chýbajú siete {}. Ich výsledky sa do zošita nezapíšu.",
             absent.join(", ")
         ));
     }
@@ -184,18 +190,18 @@ fn missing_operators(
 fn as_code(raw: &str) -> Option<u16> {
     radio::integer(number(raw)?).filter(|n| *n <= 999)
 }
-fn station_form(
-    form: &mut Form,
-    survey: &Survey,
-    warnings: &mut Vec<String>,
-    stop: &Cancellation,
-) -> Result<()> {
+struct StationLayout {
+    first: u32,
+    header: u32,
+    operators: BTreeMap<Network, u32>,
+}
+
+fn station_layout(form: &Form, nsa: bool) -> Result<StationLayout> {
     let (first, header) = form.label("Dátum", 1, u32::MAX)?;
     ensure!(
         header > 1,
         "Nad hlavičkou Dátum musí byť riadok s MCC a MNC."
     );
-    let nsa = survey.profile.tech == Technology::Nsa;
     let width = if nsa { 4 } else { 3 };
     let mut operators = BTreeMap::new();
     let mut previous = None;
@@ -232,6 +238,26 @@ fn station_form(
         !operators.is_empty(),
         "V riadku nad Dátumom chýbajú dvojice MCC a MNC."
     );
+    Ok(StationLayout {
+        first,
+        header,
+        operators,
+    })
+}
+
+fn station_form(
+    form: &mut Form,
+    survey: &Survey,
+    preview: &mut Vec<WorkbookRow>,
+    warnings: &mut Vec<String>,
+    stop: &Cancellation,
+) -> Result<()> {
+    let nsa = survey.profile.tech == Technology::Nsa;
+    let StationLayout {
+        first,
+        header,
+        operators,
+    } = station_layout(form, nsa)?;
     ensure!(
         operators.keys().all(|op| survey.operators.contains(op)),
         "Bodová šablóna obsahuje sieť mimo vyhodnotených operátorov."
@@ -258,17 +284,33 @@ fn station_form(
         form.number((first + 3, y), Some(site.gps.0))?;
         for (&op, &x) in &operators {
             let w = survey.winners.get(&(zone, op));
-            form.number((x, y), Some(w.map_or(MISSING_POWER, |v| v.power)))?;
-            form.number((x + 1, y), w.map_or(Some(MISSING_QUALITY), |v| v.quality))?;
+            let power = w.map_or(MISSING_POWER, |v| v.power);
+            let quality = w.map_or(Some(MISSING_QUALITY), |v| v.quality);
+            form.number((x, y), Some(power))?;
+            form.number((x + 1, y), quality)?;
             let mhz = if let Some(v) = w {
                 v.hz.context("V meraní stanovišťa chýba frekvencia v Hz.")? / 1_000_000.
             } else {
                 0.
             };
             form.number((x + 2, y), Some(mhz))?;
-            if nsa {
+            let nr = nsa.then(|| w.is_some_and(|v| v.nr));
+            if let Some(nr) = nr {
                 form.cell((x + 3, y))?
-                    .set_value_string(if w.is_some_and(|v| v.nr) { "yes" } else { "no" });
+                    .set_value_string(if nr { "yes" } else { "no" });
+            }
+            // Keep the on-screen sample bounded even on long field trips.
+            if i < 5 {
+                preview.push(WorkbookRow::Station {
+                    row: y,
+                    station: i + 1,
+                    network: op,
+                    measured: w.is_some(),
+                    power,
+                    quality,
+                    mhz,
+                    nr,
+                });
             }
         }
     }
@@ -280,11 +322,73 @@ fn station_form(
     Ok(())
 }
 const TOTAL: &str = "Celkový počet zón 100x100m/obyvateľov";
+struct AreaTable {
+    tech: &'static str,
+    x: u32,
+    total: Address,
+    rows: Vec<(u32, Network)>,
+}
+
+fn area_layout(form: &Form, opt: &CoverageOptions) -> Result<Vec<AreaTable>> {
+    let mut tables = Vec::new();
+    let nr = if opt.technology == Technology::Lte {
+        INDICATION
+    } else {
+        opt.technology.label()
+    };
+    let mut sections = Vec::new();
+    for (key, tech) in [("GSM", "GSM"), ("LTE", "LTE"), ("5G NR", nr)] {
+        let (x, y) = form.label(key, 1, u32::MAX)?;
+        sections.push((y, x, tech));
+    }
+    sections.sort_unstable();
+    for (i, &(y, x, tech)) in sections.iter().enumerate() {
+        let end = sections.get(i + 1).map_or(u32::MAX, |s| s.0);
+        ensure!(end > y, "Tabuľky protokolu sa prekrývajú.");
+        let total = form.label(TOTAL, y + 1, end)?;
+        let rows = form
+            .fields
+            .range((y + 1, 0)..(end, 0))
+            .filter_map(|(&(row, col), raw)| {
+                if col != x {
+                    return None;
+                }
+                let mut fields = raw
+                    .split(|ch: char| ch.is_whitespace() || ch == '/')
+                    .filter(|v| !v.is_empty());
+                Some((row, (as_code(fields.next()?)?, as_code(fields.next()?)?)))
+            })
+            .collect::<Vec<_>>();
+        ensure!(
+            !rows.is_empty(),
+            "V tabuľke {tech} chýbajú riadky s MCC a MNC."
+        );
+        let mut seen = HashSet::new();
+        for &(row, op) in &rows {
+            ensure!(
+                seen.insert(op),
+                "Duplicitná sieť {}/{} v tabuľke {tech} na riadku {row}.",
+                op.0,
+                op.1
+            );
+        }
+        form.check_area_headings(x, y, rows[0].0, opt.db)?;
+        tables.push(AreaTable {
+            tech,
+            x,
+            total,
+            rows,
+        });
+    }
+    Ok(tables)
+}
+
 fn area_form(
     form: &mut Form,
     c: &Config,
     surveys: &[&Survey],
     data: &[CoverageStats],
+    preview: &mut Vec<WorkbookRow>,
     warnings: &mut Vec<String>,
 ) -> Result<()> {
     let opt = &c.coverage;
@@ -317,21 +421,13 @@ fn area_form(
         "Korekcia vnútorného prostredia (dB)",
         &format!("{} dB", opt.building_db),
     )?;
-    let nr = if opt.technology == Technology::Lte {
-        INDICATION
-    } else {
-        opt.technology.label()
-    };
-    let mut sections = Vec::new();
-    for (key, tech) in [("GSM", "GSM"), ("LTE", "LTE"), ("5G NR", nr)] {
-        let (x, y) = form.label(key, 1, u32::MAX)?;
-        sections.push((y, x, tech));
-    }
-    sections.sort_unstable();
-    for (i, &(y, x, tech)) in sections.iter().enumerate() {
-        let end = sections.get(i + 1).map_or(u32::MAX, |s| s.0);
-        ensure!(end > y, "Tabuľky protokolu sa prekrývajú.");
-        let total = form.label(TOTAL, y + 1, end)?;
+    for AreaTable {
+        tech,
+        x,
+        total,
+        rows,
+    } in area_layout(form, opt)?
+    {
         let stats: BTreeMap<_, _> = data
             .iter()
             .filter(|s| s.technology == tech)
@@ -342,32 +438,8 @@ fn area_form(
             .next()
             .context("Chýbajú výsledky pre tabuľku.")?;
         form.beside(total, &format!("{}/{}", first.zones, first.residents))?;
-        let mut seen = HashSet::new();
-        let rows = form
-            .fields
-            .range((y + 1, 0)..(end, 0))
-            .filter_map(|(&(row, col), raw)| {
-                if col != x {
-                    return None;
-                }
-                let mut fields = raw
-                    .split(|ch: char| ch.is_whitespace() || ch == '/')
-                    .filter(|v| !v.is_empty());
-                Some((row, (as_code(fields.next()?)?, as_code(fields.next()?)?)))
-            })
-            .collect::<Vec<_>>();
-        ensure!(
-            !rows.is_empty(),
-            "V tabuľke {tech} chýbajú riadky s MCC a MNC."
-        );
-        form.check_area_headings(x, y, rows[0].0, opt.db)?;
+        let seen = rows.iter().map(|&(_, op)| op).collect();
         for (row, op) in rows {
-            ensure!(
-                seen.insert(op),
-                "Duplicitná sieť {}/{} v tabuľke {tech}.",
-                op.0,
-                op.1
-            );
             let s = stats.get(&op).with_context(|| {
                 format!(
                     "Sieť {}/{} z tabuľky {tech} chýba vo výsledkoch.",
@@ -399,6 +471,10 @@ fn area_form(
             for (offset, value) in values.into_iter().enumerate() {
                 form.number((x + 1 + offset as u32, row), Some(value))?;
             }
+            preview.push(WorkbookRow::Area {
+                row,
+                stats: (**s).clone(),
+            });
         }
         missing_operators(tech, stats.keys().copied(), &seen, warnings);
     }
@@ -409,6 +485,86 @@ fn area_form(
     }
     Ok(())
 }
+/// Check the same first-sheet layout and destination cells as the writer.
+/// No worksheet cells are created and no export is staged during review.
+pub(super) fn check(c: &Config, stations: usize, stop: &Cancellation) -> Result<()> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut book = template::open(&c.coverage.template_path, stop)
+            .context("Nedá sa načítať šablóna XLSX.")?;
+        stop.check()?;
+        let mut form = Form::new(book.sheet_mut(0).context("V šablóne chýba prvý hárok.")?);
+        check_layout(
+            &mut form,
+            &c.coverage,
+            (c.task() == Mode::Points).then_some(stations),
+            stop,
+        )
+    }))
+    .map_err(|_| {
+        anyhow::anyhow!(
+            "Šablónu XLSX sa nepodarilo prečítať. Skontrolujte, či ju viete otvoriť v Exceli."
+        )
+    })?
+}
+
+fn check_layout(
+    form: &mut Form,
+    opt: &CoverageOptions,
+    stations: Option<usize>,
+    stop: &Cancellation,
+) -> Result<()> {
+    let area = form.label("Meraná obec", 1, u32::MAX).is_ok();
+    let points = form.label("Dátum", 1, u32::MAX).is_ok();
+    if let Some(count) = stations {
+        if area && !points {
+            bail!(
+                "Vybrali ste šablónu obce. Pre stanovištia vyberte XLSX s hlavičkou Dátum a kódmi MCC a MNC v riadku nad ňou."
+            );
+        }
+        let nsa = opt.technology == Technology::Nsa;
+        let layout = station_layout(form, nsa)?;
+        for i in 0..count {
+            if i.is_multiple_of(256) {
+                stop.check()?;
+            }
+            let y = layout.header + 1 + i as u32;
+            for x in layout.first..layout.first + 4 {
+                form.reserve((x, y))?;
+            }
+            for &x in layout.operators.values() {
+                for j in 0..if nsa { 4 } else { 3 } {
+                    form.reserve((x + j, y))?;
+                }
+            }
+        }
+    } else {
+        if points && !area {
+            bail!(
+                "Vybrali ste šablónu stanovíšť. Pre obec vyberte XLSX s tabuľkami GSM, LTE a 5G NR."
+            );
+        }
+        for label in [
+            "Meraná obec",
+            "Dátum merania",
+            "Korekcia výšky antény (dB)",
+            "Korekcia vnútorného prostredia (dB)",
+        ] {
+            let at = form.label(label, 1, u32::MAX)?;
+            form.reserve(form.next_column(at))?;
+        }
+        for table in area_layout(form, opt)? {
+            stop.check()?;
+            form.reserve(form.next_column(table.total))?;
+            for (row, _) in table.rows {
+                for j in 1..=if opt.db { 6 } else { 8 } {
+                    form.reserve((table.x + j, row))?;
+                }
+            }
+        }
+    }
+    stop.check()
+}
+
 pub(super) fn write(
     c: &Config,
     surveys: &[&Survey],
@@ -437,9 +593,22 @@ fn fill(
     let mut form = Form::new(book.sheet_mut(0).context("V šablóne chýba prvý hárok.")?);
     let warnings = &mut out.diagnostics.as_mut().unwrap().warnings;
     if c.task() == Mode::Points {
-        station_form(&mut form, surveys[0], warnings, stop)?;
+        station_form(
+            &mut form,
+            surveys[0],
+            &mut out.workbook_rows,
+            warnings,
+            stop,
+        )?;
     } else {
-        area_form(&mut form, c, surveys, &out.coverage_stats, warnings)?;
+        area_form(
+            &mut form,
+            c,
+            surveys,
+            &out.coverage_stats,
+            &mut out.workbook_rows,
+            warnings,
+        )?;
     }
     stop.check()?;
     umya_spreadsheet::writer::xlsx::write_writer(&book, file)

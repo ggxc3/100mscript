@@ -36,9 +36,14 @@ impl Desktop {
 impl Desktop {
     pub(super) fn output_page(&self, cx: &Cx) -> Div {
         let p = Palette::new(cx);
+        let report = self.reporting();
         let mut v = col()
             .gap_4()
-            .child(intro("Kam uložiť výsledky?", "Prázdna cesta znamená priečinok prvého merania. Výsledný zošit sa predvolene uloží vedľa prvého CSV.", p));
+            .child(if report {
+                intro("Kam uložiť protokol?", "Vyplnenú kópiu XLSX uložíme vedľa prvého merania. Môžete zmeniť názov aj priečinok. Pôvodná šablóna zostane zachovaná.", p)
+            } else {
+                intro("Kam uložiť výsledky?", "Oba súbory CSV uložíme vedľa prvého merania. Môžete zmeniť priečinok aj názvy súborov.", p)
+            });
         if !self.collisions.is_empty() {
             v = v.child(notice(
                 format!("Tieto súbory už existujú. Pred prepísaním overte ich názvy alebo zmeňte priečinok.\n{}", self.collisions.join("\n")),
@@ -76,28 +81,65 @@ impl Desktop {
                     action(
                         "output-folder",
                         Glyph::FolderOpen,
-                        "Vybrať priečinok pre všetky",
+                        if report {
+                            "Vybrať priečinok"
+                        } else {
+                            "Vybrať priečinok pre všetky"
+                        },
                     )
                     .outline()
                     .disabled(self.locked())
                     .on_click(cx.listener(|a, _, w, cx| a.choose_folder(w, cx))),
                 )
                 .child(
-                    action("reset-paths", Glyph::RotateCcw, "Obnoviť cesty")
-                        .outline()
-                        .disabled(self.locked())
-                        .on_click(cx.listener(|a, _, w, cx| {
+                    action(
+                        "reset-paths",
+                        Glyph::RotateCcw,
+                        if report {
+                            "Obnoviť cestu"
+                        } else {
+                            "Obnoviť cesty"
+                        },
+                    )
+                    .outline()
+                    .disabled(self.locked())
+                    .on_click(cx.listener(|a, _, w, cx| {
+                        if a.reporting() {
+                            a.coverage_field(coverage::File::Workbook)
+                                .update(cx, |v, cx| v.set_value("", w, cx));
+                        } else {
                             for field in a.current_outputs() {
                                 field.update(cx, |v, cx| v.set_value("", w, cx));
                             }
-                            if a.export_paths(cx).len() > 2 {
-                                a.coverage_field(coverage::File::Workbook)
-                                    .update(cx, |v, cx| v.set_value("", w, cx));
-                            }
-                            a.change(cx);
-                        })),
+                        }
+                        a.change(cx);
+                    })),
                 ),
         );
+        if report {
+            return v.child(
+                panel(p)
+                    .p_4()
+                    .gap_3()
+                    .child(self.workbook_destination(cx))
+                    .child(
+                        row()
+                            .gap_2()
+                            .child(icon(Glyph::FileSpreadsheet, 20., p.accent))
+                            .child(
+                                label(filename(&paths[0]))
+                                    .truncate()
+                                    .text_ellipsis_middle()
+                                    .flex_1(),
+                            )
+                            .child(
+                                self.copy_button(("copy-output", 0usize), paths[0].clone(), cx)
+                                    .small(),
+                            ),
+                    )
+                    .child(note(paths[0].clone(), p).truncate().text_ellipsis_middle()),
+            );
+        }
         for (i, title) in self.output_labels().into_iter().enumerate() {
             v = v.child(
                 col()
@@ -147,11 +189,6 @@ impl Desktop {
                             ),
                     ),
             );
-        }
-        if let Some(path) = paths.get(2) {
-            v = v
-                .child(self.coverage_file(coverage::File::Workbook, cx))
-                .child(note(path.clone(), p).truncate().text_ellipsis_middle());
         }
         v
     }
@@ -230,7 +267,7 @@ impl Desktop {
             )
             .child(page_title("Pokrytie", "Vyberte GSM, LTE, 5G NSA alebo 5G SA. Každá sieť má vlastný výsledok vonku aj vnútri. Chýbajúce merania sa počítajú ako nepokryté. V QGIS použite X_SJTSK a Y_SJTSK s EPSG 5514.", p))
             .child(page_title("Trasa a štvorce", "Samostatné prejazdy sa zarovnajú podľa GPS. Rozdelený záznam môžete spojiť v poradí súborov. Na mape vyberte rozsah úsekov alebo časový výrez pre ďalší výpočet.", p))
-            .child(page_title("Územie a stanovištia", "Pre obec pridajte mriežku UTM 34N s počtom obyvateľov. Každá navštívená zóna sa započíta raz. Na stanovištiach patrí každému miestu samostatný súbor. Výsledky môžete zapísať aj do kópie šablóny XLSX.", p))
+            .child(page_title("Územie a stanovištia", "Pre obec pridajte mriežku UTM 34N s počtom obyvateľov. Každá navštívená zóna sa započíta raz. Na stanovištiach patrí každému miestu samostatný súbor. Na vyplnenie Excelu vyberte na úvodnej obrazovke Protokoly.", p))
             .child(page_title("Pôvodné zóny", "Zachovávajú pôvodný formát CSV, výber podľa kanála a PCI, voliteľné dopĺňanie prázdnych úsekov aj časovú synchronizáciu NSA.", p))
             .child(page_title("Frekvencie LTE + 5G", "Vyberie najsilnejšie meranie pre každú fyzickú frekvenciu v Hz. BW určuje odchýlku na každú stranu v MHz. Výsledky uloží osobitne pre LTE a 5G.", p))
             .child(rule(p))
@@ -240,6 +277,62 @@ impl Desktop {
 }
 
 impl Desktop {
+    pub(super) fn guide_link(&self, cx: &Cx) -> Button {
+        self.jump(
+            "input-guide",
+            Glyph::CircleQuestionMark,
+            "Čo má byť v súboroch?",
+            Page::Help,
+            cx,
+        )
+        .small()
+    }
+
+    fn input_guide(&self, p: Palette) -> Div {
+        let mut v = panel(p)
+            .gap_2()
+            .p_4()
+            .child(section(format!("Podklady · {}", self.task_name())));
+        if self.frequency() {
+            return v.child(note("Na každý vstup vyberte LTE alebo 5G. CSV musí mať polohu, údaje o sieti a bunke, výkon a fyzickú frekvenciu v Hz. Pre LTE je to zvyčajne Frequency, pre 5G SSRef. Číslo kanála nestačí. Môžete pridať obidve technológie naraz.",p));
+        }
+        if self.task == Mode::Zones {
+            return v.child(note("Pridajte pôvodné CSV s polohou, MCC, MNC, PCI, frekvenciou alebo kanálom, RSRP a SINR. Pri synchronizácii 5G pridajte aj LTE CSV s časom, kódmi siete a príznakom NR.",p));
+        }
+        v=v.child(note("Použite pôvodný export z prístroja. Každé CSV potrebuje polohu (Latitude, Longitude), stĺpce siete (MCC, MNC), frekvenciu alebo kanál a výkon signálu. Pri 5G a LTE treba aj PCI. Ak hodnotíte kvalitu, pridajte SINR.",p));
+        let f = &self.coverage;
+        if !self.reporting() || f.technology != Technology::Lte {
+            v=v.child(note("5G · Napríklad SSRef, SSS-RSRP a SSS-SINR. Výkon a kvalita musia byť z rovnakého signálu. SA hodnotí 5G samostatne. Pri NSA ho potvrdzuje ďalší súbor LTE s príznakom 5G NR alebo NR.",p));
+        }
+        if !self.reporting() || self.needs_lte() || f.technology == Technology::Lte {
+            v=v.child(note("LTE · Napríklad Frequency, RSRP a SINR. Na priradenie sietí pomocou filtrov v Hz je potrebná fyzická frekvencia.",p));
+        }
+        if !self.reporting() || self.task == Mode::Area {
+            v=v.child(note("GSM · Frekvencia alebo ARFCN a výkony TotalPower aj SCHPower. Pri kontrole jedného výkonu stačí vybraný stĺpec.",p));
+        }
+        let role = match self.task {
+            Mode::Area => {
+                "Mriežka · Samostatné CSV so zónami 100 × 100 m. Obsahuje ID, POCET_OBYV, X_UTM a Y_UTM v UTM 34N. Ak vyberáte len jednu obec, treba aj stĺpec KOD_OBEC."
+            }
+            Mode::Points => {
+                "Stanovištia · Jedno CSV za každé miesto. Pri NSA patrí prvé LTE k prvému 5G, druhé k druhému a tak ďalej. Skontrolujte poradie podľa názvov."
+            }
+            _ => {
+                "Trasa · Pri častiach jednej jazdy zachovajte ich poradie. Pre NSA musia byť v oboch technológiách porovnateľné časy."
+            }
+        };
+        v = v.child(note(role, p));
+        if self.reporting() {
+            let template = if self.task == Mode::Area {
+                "Vzor obce XLSX · Na prvom hárku majú byť Meraná obec, Dátum merania, obe korekcie a tabuľky GSM, LTE a 5G NR s kódmi sietí a súčtami. Pri LTE sa tabuľka 5G vyplní z príznaku NR. Režim DB vyžaduje vzor nepokrytia vnútri a priame meranie 5G."
+            } else {
+                "Vzor stanovíšť XLSX · Na prvom hárku hľadajte hlavičku Dátum a nad ňou kódy MCC a MNC. Na každú sieť treba tri stĺpce, pri NSA aj štvrtý pre NR. Merania musia mať frekvenciu v Hz. Date a Time vyplnia dátum a čas."
+            };
+            v = v.child(rule(p)).child(note(template, p));
+        }
+        v
+    }
+
     pub(super) fn help_page(&self, cx: &Cx) -> Div {
         let p = Palette::new(cx);
         let mut v = col().gap_4().child(intro(
@@ -247,10 +340,13 @@ impl Desktop {
             "Po návrate budú súbory aj rozpracované nastavenia na svojom mieste.",
             p,
         ));
+        if self.current_step() > 1 {
+            v = v.child(self.input_guide(p));
+        }
         let guides = [
             (
                 "Čo vybrať na začiatku?",
-                "Pre obec použite meranie aj definičnú mriežku. Na jazdu stačí záznam s polohou. Pre stanovištia pripravte jeden súbor za každé miesto. Pôvodné zóny zachovávajú starý výpočet aj formát CSV.",
+                "Pre mapu a dve CSV zvoľte Zóny a merania. Na vyplnenie Excelu zvoľte priamo Protokoly. Vždy začnite pôvodnými meraniami z prístroja. Cez Výber úlohy môžete prepnúť postup a vrátiť sa k rozpracovaným vstupom.",
             ),
             (
                 "Ako vyzerá mriežka územia?",
@@ -272,6 +368,13 @@ impl Desktop {
         let first = self.current_step() - 1;
         for i in std::iter::once(first).chain((0..guides.len()).filter(|&i| i != first)) {
             let (title, details) = guides[i];
+            if i == 1 && first != 0 {
+                continue;
+            }
+            if i == 4 && self.reporting() {
+                v=v.child(section("Ako uložiť Excel?")).child(note("V nastaveniach vyberte Pripraviť protokol. V náhľade skontrolujte riadky šablóny a upozornenia. Vyberte Uložiť protokol, nastavte cieľ a potvrďte Uložiť XLSX.",p));
+                continue;
+            }
             v = v.child(col().gap_1().child(section(title)).child(note(details, p)));
         }
         v.child(rule(p))
@@ -280,7 +383,7 @@ impl Desktop {
             .child(note("5G SA hodnotí samotné 5G. Pri 5G NSA musí dostupnosť 5G potvrdiť aj LTE s príznakom NR. Konkrétny spôsob závisí od zvolenej úlohy.", p))
             .child(note("Pri kontrole frekvencií zadajte frekvenciu v Hz. Číslo kanála EARFCN alebo NR-ARFCN sa za frekvenciu v Hz nepovažuje.", p))
             .child(section("Ďalšie meranie s rovnakými parametrami"))
-            .child(note("V otvorenej aplikácii vyberte Nové meranie a Použiť nastavenia. Ak ich chcete mať aj po zatvorení, vo výsledkoch otvorte Podrobnosti výpočtu a vyberte Zapamätať parametre. Na úvode potom nájdete skratku. Filtre a výber stĺpcov skontrolujte pri každom meraní.", p))
+            .child(note("V otvorenej aplikácii vyberte Nové meranie alebo Nový protokol a potom Použiť nastavenia. Ak ich chcete mať aj po zatvorení, vo výsledkoch otvorte Podrobnosti výpočtu a vyberte Zapamätať parametre. Na úvode potom nájdete skratku. Filtre a výber stĺpcov skontrolujte pri každom meraní.", p))
             .child(
                 row()
                     .gap_2()

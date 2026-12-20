@@ -31,6 +31,7 @@ mod job;
 mod map;
 mod pages;
 mod preset;
+mod protocol;
 mod render;
 mod results;
 mod review;
@@ -38,6 +39,7 @@ mod rules;
 mod settings;
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests;
+mod welcome;
 use controls::*;
 pub use render::setup;
 
@@ -173,52 +175,160 @@ impl Finished {
         self.config().zone_mode == "segments" && !matches!(self.task(), Mode::Area | Mode::Points)
     }
 }
+/// A mode specifies geometry. A flow specifies the user's goal and owns
+/// its inputs, choices and pending result independently of other flows.
+#[derive(
+    Clone, Copy, PartialEq, Eq, Hash, Debug, Default, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+enum Flow {
+    #[default]
+    Measurements,
+    AreaReport,
+    StationReport,
+}
+
+impl Flow {
+    fn default_task(self) -> Mode {
+        match self {
+            Self::Measurements => Mode::Coverage,
+            Self::AreaReport => Mode::Area,
+            Self::StationReport => Mode::Points,
+        }
+    }
+
+    fn from_config(c: &Config) -> Self {
+        match c.task() {
+            Mode::Area if !c.coverage.template_path.is_empty() => Self::AreaReport,
+            Mode::Points if !c.coverage.template_path.is_empty() => Self::StationReport,
+            _ => Self::Measurements,
+        }
+    }
+
+    fn label(self, task: Mode) -> &'static str {
+        match self {
+            Self::Measurements => task_label(task),
+            Self::AreaReport => "Protokol obce",
+            Self::StationReport => "Protokol stanovíšť",
+        }
+    }
+}
+
+pub struct Workspace {
+    flow: Flow,
+    expanded_input: Option<protocol::Part>,
+    checked: Option<Checked>,
+    repair: Option<Repair>,
+    advanced: bool,
+    indoor: bool,
+    result_details: bool,
+    grid_error: Option<String>,
+    task: Mode,
+    coverage: coverage::CoverageForm,
+    zone: usize,
+    sources: Vec<Source>,
+    nsa: Vec<String>,
+    filters: [FilterSelection; 5],
+    selection: HashSet<(List, String)>,
+    columns: [Columns; 4],
+    timings: Vec<Interval>,
+    pause_intervals: bool,
+    mobile: bool,
+    empty: bool,
+    custom: bool,
+    originals: bool,
+    form: Editors,
+    result: Option<Finished>,
+}
+
+impl Workspace {
+    fn new(flow: Flow, window: &mut Window, cx: &mut Cx) -> Self {
+        let form = Editors {
+            size: field("100", "100", window, cx),
+            rsrp: field("-110", "-110", window, cx),
+            sinr: field("-5", "-5", window, cx),
+            tolerance: field("1000", "1000", window, cx),
+            bandwidth: std::array::from_fn(|_| field("0", "0", window, cx)),
+            operators: field("", "231:01 231:02:10", window, cx),
+            output: std::array::from_fn(|_| {
+                std::array::from_fn(|_| field("", "Automatická cesta", window, cx))
+            }),
+        };
+        Self {
+            flow,
+            expanded_input: None,
+            checked: None,
+            repair: None,
+            advanced: false,
+            indoor: false,
+            result_details: false,
+            grid_error: None,
+            task: flow.default_task(),
+            coverage: coverage::CoverageForm::new(window, cx),
+            zone: 0,
+            sources: vec![],
+            nsa: vec![],
+            filters: Default::default(),
+            selection: HashSet::new(),
+            columns: Default::default(),
+            timings: vec![],
+            pause_intervals: false,
+            mobile: false,
+            empty: false,
+            custom: false,
+            originals: false,
+            form,
+            result: None,
+        }
+    }
+
+    fn unsaved(&self) -> bool {
+        self.result.as_ref().is_some_and(|r| r.saved.is_empty())
+    }
+    fn reporting(&self) -> bool {
+        self.flow != Flow::Measurements
+    }
+}
+
 pub struct Desktop {
+    active: Workspace,
+    parked: HashMap<Flow, Workspace>,
     focus: FocusHandle,
     focus_page: bool,
     page: Page,
     parents: Vec<Page>,
     closing: bool,
     preset: preset::Store,
-    checked: Option<Checked>,
-    repair: Option<Repair>,
     rule_preview: Option<RulePreview>,
-    advanced: bool,
-    indoor: bool,
-    result_details: bool,
     collisions: Vec<String>,
     zone_search: Field,
-    grid_error: Option<String>,
     grid_version: u64,
     grid_loading: bool,
-    task: Mode,
-    coverage: coverage::CoverageForm,
-    zone: usize,
     compact: bool,
-    sources: Vec<Source>,
-    nsa: Vec<String>,
     auto_filters: Vec<String>,
-    filters: [FilterSelection; 5],
-    selection: HashSet<(List, String)>,
-    columns: [Columns; 4],
-    timings: Vec<Interval>,
-    pause_intervals: bool,
     calendar: Option<(usize, jiff::civil::Date)>,
-    mobile: bool,
-    empty: bool,
-    custom: bool,
-    originals: bool,
-    form: Editors,
     cache: files::Cache,
     generation: Arc<AtomicU64>,
     loading: bool,
     busy_dialog: bool,
     job: Option<Job>,
-    result: Option<Finished>,
     map: map::MapState,
     error: Option<String>,
+    error_part: Option<protocol::Part>,
     logs: Vec<String>,
     message: Option<(String, Instant)>,
+}
+
+impl std::ops::Deref for Desktop {
+    type Target = Workspace;
+    fn deref(&self) -> &Workspace {
+        &self.active
+    }
+}
+impl std::ops::DerefMut for Desktop {
+    fn deref_mut(&mut self) -> &mut Workspace {
+        &mut self.active
+    }
 }
 impl Desktop {
     pub fn new(inputs: Vec<PathBuf>, window: &mut Window, cx: &mut Cx) -> Self {
@@ -236,7 +346,7 @@ impl Desktop {
                 if app.locked() {
                     app.flash("Počkajte na dokončenie spracovania.", cx);
                     false
-                } else if app.unsaved() {
+                } else if app.any_unsaved() {
                     app.ask_reset(true, cx);
                     false
                 } else {
@@ -248,18 +358,9 @@ impl Desktop {
         this
     }
     fn fresh(inputs: Vec<PathBuf>, focus: FocusHandle, window: &mut Window, cx: &mut Cx) -> Self {
-        let form = Editors {
-            size: field("100", "100", window, cx),
-            rsrp: field("-110", "-110", window, cx),
-            sinr: field("-5", "-5", window, cx),
-            tolerance: field("1000", "1000", window, cx),
-            bandwidth: std::array::from_fn(|_| field("0", "0", window, cx)),
-            operators: field("", "231:01 231:02:10", window, cx),
-            output: std::array::from_fn(|_| {
-                std::array::from_fn(|_| field("", "Automatická cesta", window, cx))
-            }),
-        };
         let mut this = Self {
+            active: Workspace::new(Flow::Measurements, window, cx),
+            parked: HashMap::new(),
             focus,
             focus_page: false,
             page: if inputs.is_empty() {
@@ -270,43 +371,22 @@ impl Desktop {
             parents: vec![],
             closing: false,
             preset: Default::default(),
-            checked: None,
-            repair: None,
             rule_preview: None,
-            advanced: false,
-            indoor: false,
-            result_details: false,
             collisions: vec![],
             zone_search: field("", "Zadajte číslo", window, cx),
-            grid_error: None,
             grid_version: 0,
             grid_loading: false,
-            task: Mode::Coverage,
-            coverage: coverage::CoverageForm::new(window, cx),
-            zone: 0,
             compact: false,
-            sources: vec![],
-            nsa: vec![],
             auto_filters: vec![],
-            filters: Default::default(),
-            selection: HashSet::new(),
-            columns: Default::default(),
-            timings: vec![],
-            pause_intervals: false,
             calendar: None,
-            mobile: false,
-            empty: false,
-            custom: false,
-            originals: false,
-            form,
             cache: Default::default(),
             generation: Default::default(),
             loading: false,
             busy_dialog: false,
             job: None,
-            result: None,
             map: Default::default(),
             error: None,
+            error_part: None,
             logs: vec![],
             message: None,
         };
@@ -341,6 +421,7 @@ impl Desktop {
     fn fail(&mut self, e: impl std::fmt::Display) {
         let s = format!("{e:#}");
         self.log(format!("Chyba · {s}"));
+        self.error_part = None;
         self.error = Some(s);
     }
     fn flash(&mut self, s: &str, cx: &mut Cx) {
@@ -429,6 +510,9 @@ impl Desktop {
         fresh.generation = self.generation.clone();
         fresh.grid_version = self.grid_version.wrapping_add(1);
         fresh.preset = std::mem::take(&mut self.preset);
+        fresh.parked = std::mem::take(&mut self.parked);
+        fresh.flow = self.flow;
+        fresh.task = self.flow.default_task();
         if reuse {
             fresh.task = self.task;
             fresh.zone = self.zone;
@@ -444,8 +528,44 @@ impl Desktop {
         self.focus.focus(w, cx);
         cx.notify();
     }
-    fn unsaved(&self) -> bool {
-        self.result.as_ref().is_some_and(|r| r.saved.is_empty())
+    fn workspaces(&self) -> impl Iterator<Item = &Workspace> {
+        std::iter::once(&self.active).chain(self.parked.values())
+    }
+    fn any_unsaved(&self) -> bool {
+        self.workspaces().any(Workspace::unsaved)
+    }
+    fn activate(&mut self, flow: Flow, w: &mut Window, cx: &mut Cx) {
+        if self.flow == flow || self.locked() {
+            return;
+        }
+        let next = self
+            .parked
+            .remove(&flow)
+            .unwrap_or_else(|| Workspace::new(flow, w, cx));
+        let old = std::mem::replace(&mut self.active, next);
+        self.parked.insert(old.flow, old);
+        self.rule_preview = None;
+        self.collisions.clear();
+        self.message = None;
+        self.error = None;
+        self.parents.clear();
+        self.closing = false;
+        self.clear_map_inputs();
+        self.map = Default::default();
+        self.zone_search.update(cx, |v, cx| v.set_value("", w, cx));
+        // A pending header read from the previous workspace is never safe
+        // to apply to the currently visible file list.
+        let grid = value(&self.coverage.grid, cx);
+        self.set_grid(grid, w, cx);
+        self.reload(false, w, cx);
+    }
+
+    fn choose_report(&mut self, flow: Flow, w: &mut Window, cx: &mut Cx) {
+        if self.locked() {
+            return;
+        }
+        self.activate(flow, w, cx);
+        self.navigate(Page::Files, cx);
     }
     fn current_step(&self) -> usize {
         self.page
@@ -453,10 +573,11 @@ impl Desktop {
             .or_else(|| self.parents.first().and_then(|p| p.step()))
             .unwrap_or(1)
     }
-    fn choose(&mut self, task: Mode, cx: &mut Cx) {
+    fn choose(&mut self, task: Mode, w: &mut Window, cx: &mut Cx) {
         if self.locked() {
             return;
         }
+        self.activate(Flow::Measurements, w, cx);
         if self.task != task {
             self.task = task;
             self.repair = None;
@@ -513,6 +634,10 @@ impl Desktop {
     // other wizard pages may already describe a different measurement.
     fn export_config(&self, done: &Finished, cx: &App) -> Config {
         let mut cfg = done.config().clone();
+        if done.draft.protocol_only() {
+            cfg.coverage.workbook_path = value(self.coverage_field(coverage::File::Workbook), cx);
+            return cfg;
+        }
         let [a, b] = self
             .current_outputs()
             .each_ref()
@@ -524,28 +649,29 @@ impl Desktop {
             cfg.output_zones_file_path = a;
             cfg.output_stats_file_path = b;
         }
-        if !cfg.coverage.template_path.is_empty() {
-            cfg.coverage.workbook_path = value(self.coverage_field(coverage::File::Workbook), cx);
-        }
         cfg
     }
 
     fn export_paths(&self, cx: &App) -> Vec<String> {
         self.result
             .as_ref()
-            .map(|done| engine::destinations(&self.export_config(done, cx)))
+            .map(|done| done.draft.destinations(&self.export_config(done, cx)))
             .unwrap_or_default()
     }
 
     fn protected_inputs(&self, cx: &App) -> Vec<String> {
-        self.filters
+        self.auto_filters
             .iter()
-            .flat_map(|f| f.manual.iter())
-            .chain(&self.auto_filters)
-            .chain(&self.nsa)
-            .chain(self.sources.iter().map(|s| &s.path))
             .cloned()
-            .chain(self.coverage.protected(cx))
+            .chain(self.workspaces().flat_map(|set| {
+                set.filters
+                    .iter()
+                    .flat_map(|f| f.manual.iter())
+                    .chain(&set.nsa)
+                    .chain(set.sources.iter().map(|s| &s.path))
+                    .cloned()
+                    .chain(set.coverage.protected(cx))
+            }))
             .collect()
     }
 }

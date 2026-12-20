@@ -9,7 +9,7 @@ pub struct InputVersion(Vec<(String, u64, SystemTime)>);
 
 impl InputVersion {
     pub fn read(c: &Config) -> Result<Self> {
-        let p = plan(c, true)?;
+        let p = plan(c, Target::Preview)?;
         Self::from_plan(&p)
     }
 
@@ -201,7 +201,7 @@ pub fn inspect(
     stop: &Cancellation,
 ) -> Result<(Review, InputVersion)> {
     stop.check()?;
-    let p = plan(config, true)?;
+    let p = plan(config, Target::Preview)?;
     let before = InputVersion::from_plan(&p)?;
     let progress = Reporter::new(progress, stop);
     let mut review = if p.config.task().is_coverage() {

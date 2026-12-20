@@ -397,6 +397,16 @@ impl Desktop {
         .child(self.signal_pair(cx))
     }
 
+    pub(super) fn lte_validation(&self, cx: &Cx) -> Div {
+        self.toggle(
+            "Vyžadovať SINR v LTE",
+            "Pri zapnutí vyradíme neúplné riadky LTE.",
+            self.coverage.lte_quality,
+            cx,
+            |a, b| a.coverage.lte_quality = b,
+        )
+    }
+
     fn more_limits(&self, mut v: Div, cx: &Cx) -> Div {
         let f = &self.coverage;
         if self.task == Mode::Coverage && self.needs_lte()
@@ -437,13 +447,7 @@ impl Desktop {
                         div()
                     },
                 ))
-                .child(self.toggle(
-                    "Vyžadovať SINR v LTE",
-                    "Pri zapnutí vyradíme neúplné riadky LTE.",
-                    f.lte_quality,
-                    cx,
-                    |a, b| a.coverage.lte_quality = b,
-                ));
+                .child(self.lte_validation(cx));
         }
         if self.task == Mode::Area && self.reporting() {
             v = v
@@ -550,6 +554,12 @@ impl Desktop {
             v = v.child(self.point_radius(cx));
         }
         if self.task.is_coverage() {
+            if self.reporting() {
+                v = v.child(section(format!(
+                    "Hlavné meranie · {}",
+                    self.coverage.technology.label()
+                )));
+            }
             v = v.child(self.limits(cx));
         } else if self.frequency() {
             v = v

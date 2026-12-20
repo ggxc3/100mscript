@@ -159,7 +159,8 @@ impl Desktop {
     }
     pub(super) fn rebuild(&mut self, reset: bool, window: &mut Window, cx: &mut Cx) {
         let old = self.coverage.technology;
-        if !self.coverage.manual_tech
+        if !self.reporting()
+            && !self.coverage.manual_tech
             && let Some(s) = self.sources.first().and_then(|s| s.schema.as_ref())
         {
             self.coverage.technology = match s.technology.as_str() {
@@ -183,11 +184,11 @@ impl Desktop {
                     }
                 }
             }
-            self.columns[i].refresh(
+            self.active.columns[i].refresh(
                 items,
                 i,
-                self.coverage.technology,
-                reset || i == 3 && old != self.coverage.technology,
+                self.active.coverage.technology,
+                reset || i == 3 && old != self.active.coverage.technology,
                 window,
                 cx,
             );
@@ -300,6 +301,10 @@ impl Desktop {
             return;
         }
         let (title, ext) = match kind {
+            List::Main if self.reporting() && self.coverage.technology == Technology::Lte => {
+                ("Vyberte pôvodné merania LTE", "csv")
+            }
+            List::Main if self.reporting() => ("Vyberte pôvodné merania 5G", "csv"),
             List::Main => ("Vyberte merania", "csv"),
             List::Rules => ("Vyberte filtre", "txt"),
             List::Nsa => ("Vyberte súbory NSA LTE", "csv"),
@@ -346,6 +351,7 @@ impl Desktop {
         if self.locked() {
             return;
         }
+        let work = &mut self.active;
         let mut count = 0;
         let mut invalid = 0;
         for file in files {
@@ -358,16 +364,16 @@ impl Desktop {
                 continue;
             }
             let path = file.to_string_lossy().into_owned();
-            let filters = &mut self.filters[self.task as usize];
+            let filters = &mut work.filters[work.task as usize];
             match kind {
-                List::Main if !self.sources.iter().any(|s| s.path == path) => {
-                    self.sources.push(Source::new(path, window, cx))
+                List::Main if !work.sources.iter().any(|s| s.path == path) => {
+                    work.sources.push(Source::new(path, window, cx))
                 }
-                List::Nsa if !self.nsa.contains(&path) => self.nsa.push(path),
-                List::Lte if !self.coverage.lte.contains(&path) => self.coverage.lte.push(path),
-                List::Gsm if !self.coverage.gsm.contains(&path) => self.coverage.gsm.push(path),
+                List::Nsa if !work.nsa.contains(&path) => work.nsa.push(path),
+                List::Lte if !work.coverage.lte.contains(&path) => work.coverage.lte.push(path),
+                List::Gsm if !work.coverage.gsm.contains(&path) => work.coverage.gsm.push(path),
                 List::Rules if !filters.manual.contains(&path) => {
-                    self.repair = None;
+                    work.repair = None;
                     filters.manual.push(path);
                     filters.manual_off = false;
                 }
@@ -386,9 +392,16 @@ impl Desktop {
             self.flash("Súbory už sú v zozname.", cx)
         }
         if invalid > 0 {
-            self.fail(format!(
-                "Vynechané súbory s nesprávnou príponou · {invalid}"
-            ));
+            let need = match kind {
+                List::Rules => "Pravidlá sietí musia byť v súbore TXT.",
+                List::Lte | List::Nsa => "Sem patria pôvodné merania LTE v súbore CSV.",
+                List::Gsm => "Sem patria pôvodné merania GSM v súbore CSV.",
+                List::Main if self.reporting() => {
+                    "Sem patrí pôvodné meranie CSV. Excel vložte do riadka Šablóna protokolu."
+                }
+                List::Main => "Sem patria merania z prístroja v súbore CSV.",
+            };
+            self.fail(format!("{need} Počet vynechaných súborov · {invalid}"));
             cx.notify();
         }
     }
@@ -396,19 +409,20 @@ impl Desktop {
         if self.locked() {
             return;
         }
-        let keep = |p: &String| !all && !self.selection.contains(&(kind, p.clone()));
+        let work = &mut self.active;
+        let keep = |p: &String| !all && !work.selection.contains(&(kind, p.clone()));
         match kind {
-            List::Main => self.sources.retain(|s| keep(&s.path)),
-            List::Nsa => self.nsa.retain(keep),
-            List::Lte => self.coverage.lte.retain(keep),
-            List::Gsm => self.coverage.gsm.retain(keep),
+            List::Main => work.sources.retain(|s| keep(&s.path)),
+            List::Nsa => work.nsa.retain(keep),
+            List::Lte => work.coverage.lte.retain(keep),
+            List::Gsm => work.coverage.gsm.retain(keep),
             List::Rules => {
-                let f = &mut self.filters[self.task as usize];
+                let f = &mut work.filters[work.task as usize];
                 f.manual.retain(keep);
                 f.overrides.retain(|(path, _)| {
                     self.auto_filters.contains(path) || f.manual.contains(path)
                 });
-                self.repair = None;
+                work.repair = None;
             }
         }
         self.selection.retain(|(k, _)| *k != kind);
@@ -417,15 +431,17 @@ impl Desktop {
             self.reload(false, window, cx);
             if self.sources.is_empty() {
                 self.coverage.contiguous = false;
-                self.coverage.lte.clear();
-                self.coverage.gsm.clear();
-                self.selection
-                    .retain(|(kind, _)| !matches!(kind, List::Lte | List::Gsm));
+                if !self.reporting() {
+                    self.coverage.manual_tech = false;
+                    self.coverage.lte.clear();
+                    self.coverage.gsm.clear();
+                    self.selection
+                        .retain(|(kind, _)| !matches!(kind, List::Lte | List::Gsm));
+                }
                 for f in self.form.output.iter().flatten() {
                     f.update(cx, |e, cx| e.set_value("", window, cx));
                 }
                 self.timings.clear();
-                self.coverage.manual_tech = false;
                 self.pause_intervals = false;
             }
         }
@@ -593,11 +609,17 @@ impl Desktop {
                             .into_owned();
                         field.update(cx, |v, cx| v.set_value(target, w, cx));
                     };
-                    for (field, path) in app.current_outputs().iter().zip(&paths) {
-                        set(field, path, w, cx);
-                    }
-                    if let Some(path) = paths.get(2) {
-                        set(app.coverage_field(coverage::File::Workbook), path, w, cx);
+                    if app.reporting() {
+                        set(
+                            app.coverage_field(coverage::File::Workbook),
+                            &paths[0],
+                            w,
+                            cx,
+                        );
+                    } else {
+                        for (field, path) in app.current_outputs().iter().zip(&paths) {
+                            set(field, path, w, cx);
+                        }
                     }
                     app.change(cx);
                 }

@@ -124,7 +124,7 @@ impl Desktop {
                 !filters.disable_auto,
                 cx,
                 |a, b| {
-                    let f = &mut a.filters[a.task as usize];
+                    let f = &mut a.active.filters[a.active.task as usize];
                     f.disable_auto = !b;
                     f.overrides
                         .retain(|(path, _)| !a.auto_filters.contains(path));
@@ -254,7 +254,7 @@ impl Desktop {
                 !filters.manual_off,
                 cx,
                 |a, b| {
-                    let f = &mut a.filters[a.task as usize];
+                    let f = &mut a.active.filters[a.active.task as usize];
                     f.manual_off = !b;
                     f.overrides.retain(|(path, _)| !f.manual.contains(path));
                     a.repair = None;

@@ -214,7 +214,7 @@ impl Desktop {
         paths
     }
     pub(super) fn override_rule(&mut self, path: String, enabled: bool, cx: &mut Cx) {
-        let f = &mut self.filters[self.task as usize];
+        let f = &mut self.active.filters[self.active.task as usize];
         f.overrides.retain(|(p, _)| *p != path);
         f.overrides.push((path, enabled));
         self.repair = None;
@@ -271,7 +271,7 @@ impl Desktop {
             return;
         }
         match self.page {
-            Page::Welcome => self.flash("Najprv vyberte typ merania.", cx),
+            Page::Welcome => self.flash("Najprv vyberte úlohu.", cx),
             Page::Settings => {
                 let Some(cfg) = self.ready(w, cx) else { return };
                 if self
@@ -375,16 +375,28 @@ impl Desktop {
         let cfg = self.export_config(done, cx);
         let protected = self.protected_inputs(cx);
         let approved = std::mem::take(&mut self.collisions);
-        let dest = engine::destinations(&cfg);
+        let dest = draft.destinations(&cfg);
+        let protocol = draft.protocol_only();
         self.work(
             Operation::Save,
-            "Ukladanie výsledkov",
+            if protocol {
+                "Ukladanie protokolu"
+            } else {
+                "Ukladanie výsledkov"
+            },
             move |progress, stop| {
                 let found = draft.existing_outputs(&cfg, &protected)?;
                 if !found.is_empty() && (!replace || found != approved) {
                     return Ok(Some(found));
                 }
-                progress(engine::Activity::Phase("Ukladám kópie", 35));
+                progress(engine::Activity::Phase(
+                    if protocol {
+                        "Ukladám kópiu XLSX"
+                    } else {
+                        "Ukladám kópie"
+                    },
+                    35,
+                ));
                 draft.save(&cfg, &found, &protected, stop)?;
                 Ok(None)
             },
@@ -397,21 +409,27 @@ impl Desktop {
                     app.log(format!("Uložené · {p}"));
                 }
                 if let Some(done) = &mut app.result {
-                    if done.task() == Mode::Frequencies {
+                    if protocol {
+                        done.summary.workbook_file.clone_from(&dest[0]);
+                    } else if done.task() == Mode::Frequencies {
                         done.summary.frequency_5g_file.clone_from(&dest[0]);
                         done.summary.frequency_lte_file.clone_from(&dest[1]);
                     } else {
                         done.summary.zones_file.clone_from(&dest[0]);
                         done.summary.stats_file.clone_from(&dest[1]);
-                        if let Some(path) = dest.get(2) {
-                            done.summary.workbook_file.clone_from(path);
-                        }
                     }
                     done.saved = dest;
                     app.result_details = true;
                 }
                 app.navigate(Page::Results, cx);
-                app.flash("Výsledky sú uložené.", cx);
+                app.flash(
+                    if protocol {
+                        "Protokol je uložený."
+                    } else {
+                        "Výsledky sú uložené."
+                    },
+                    cx,
+                );
             },
             cx,
         )
@@ -524,7 +542,13 @@ impl Desktop {
                                 app.checked = None;
                                 app.navigate(Page::Settings, cx);
                             }
+                            let part = e.downcast_ref::<engine::CoverageInput>().copied();
+                            if app.reporting() && part.is_some() && operation != Operation::Save {
+                                app.navigate(Page::Files, cx);
+                                app.expanded_input = None;
+                            }
                             app.fail(e);
+                            app.error_part = part;
                         }
                     }
                 }
@@ -580,23 +604,23 @@ impl Desktop {
             let opt = &cfg.coverage;
             let location = match task {
                 Mode::Area => "Mriežka UTM 34N · 100 m".into(),
-                Mode::Points => format!("Polomer {} m", opt.radius_m),
+                Mode::Points => format!("Polomer {} m", decimal(opt.radius_m)),
                 _ if opt.contiguous_files => {
                     format!("{geometry} · {} m · jedna jazda", cfg.zone_size_m)
                 }
                 _ => format!("{geometry} · {} m", cfg.zone_size_m),
             };
             let sinr = if opt.use_sinr && opt.technology != Technology::Gsm {
-                format!(" · SINR {} dB", cfg.sinr_threshold)
+                format!(" · SINR {} dB", decimal(cfg.sinr_threshold))
             } else {
                 String::new()
             };
             format!(
                 "{} · {location} · {} dBm{sinr} · korekcie {} a {} dB",
                 opt.technology.label(),
-                cfg.rsrp_threshold,
-                opt.antenna_db,
-                opt.building_db
+                decimal(cfg.rsrp_threshold),
+                decimal(opt.antenna_db),
+                decimal(opt.building_db)
             )
         } else {
             format!("{geometry}  ·  {} m  ·  {options}", cfg.zone_size_m)
@@ -632,17 +656,29 @@ impl Desktop {
                 self.log(format!("Šablóna · {}", opt.template_path));
             }
         }
+        let protocol = self.reporting();
         let map_inputs = self.map_inputs(cx);
         let snapshot = map_inputs.clone();
         self.work(
             Operation::Calculate,
-            "Výpočet",
+            if protocol {
+                "Príprava protokolu"
+            } else {
+                "Výpočet"
+            },
             move |progress, stop| {
                 verified.verify(&cfg)?;
-                let version = snapshot.version();
-                let (summary, layers, draft) = engine::calculate_with_map(&cfg, progress, stop)?;
+                let (summary, layers, draft, version) = if protocol {
+                    let (summary, draft) = engine::calculate_protocol(&cfg, progress, stop)?;
+                    (summary, Vec::new(), draft, None)
+                } else {
+                    let version = snapshot.version();
+                    let (summary, layers, draft) =
+                        engine::calculate_with_map(&cfg, progress, stop)?;
+                    let version = version.filter(|s| Some(s) == snapshot.version().as_ref());
+                    (summary, layers, draft, version)
+                };
                 verified.verify(&cfg)?;
-                let version = version.filter(|s| Some(s) == snapshot.version().as_ref());
                 Ok((summary, layers, draft, version, verified))
             },
             move |app, (summary, layers, draft, map_version, version), job, cx| {
@@ -661,7 +697,11 @@ impl Desktop {
                     saved: vec![],
                     warnings,
                     route,
-                    map: map::Plot::new(layers, task, segmented, zone_size, used_filters),
+                    map: if protocol {
+                        None
+                    } else {
+                        map::Plot::new(layers, task, segmented, zone_size, used_filters)
+                    },
                     map_inputs,
                     map_version,
                     settings,
@@ -676,10 +716,14 @@ impl Desktop {
     }
 
     fn log_summary(&mut self, summary: &Summary, seconds: f64) {
-        self.log(format!(
-            "Hotovo za {seconds:.2} s · zóny alebo úseky {} · riadky {} · z toho doplnené {}",
-            summary.exported_zones, summary.exported_rows, summary.generated_rows
-        ));
+        if self.reporting() {
+            self.log(format!("Protokol XLSX pripravený za {seconds:.2} s"));
+        } else {
+            self.log(format!(
+                "Hotovo za {seconds:.2} s · zóny alebo úseky {} · riadky {} · z toho doplnené {}",
+                summary.exported_zones, summary.exported_rows, summary.generated_rows
+            ));
+        }
         let Some(d) = &summary.diagnostics else {
             return;
         };

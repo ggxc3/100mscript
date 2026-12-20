@@ -326,7 +326,7 @@ impl Desktop {
                 a.map.reader = None;
                 if let Ok(Some(raw)) = raw {
                     a.map.raw = Some(raw);
-                    a.map.check_version(a.result.as_ref());
+                    a.map.check_version(a.active.result.as_ref());
                     a.show_target(cx);
                 } else {
                     a.map.failure = Some("Body sa nepodarilo načítať. Obnov vstupy.".into());

@@ -32,7 +32,9 @@ mod standard;
 mod timing;
 pub use config::*;
 pub use coverage::grid::{Cell as ReferenceCell, ReferenceGrid, check_grid_header};
-pub use coverage::{PAIRS, SignalLimits, suggest_coverage, validate_coverage_mapping};
+pub use coverage::{
+    CoverageInput, PAIRS, SignalLimits, suggest_coverage, validate_coverage_mapping,
+};
 pub use export::{Draft, destinations, outputs, save_log};
 use filters::Rule;
 pub use filters::{FilterCondition, Rule as FilterRule, default_filters, discover, inspect_filter};
@@ -115,17 +117,33 @@ struct Dataset {
     samples: Vec<Sample>,
     points: BTreeMap<Zone, Point>,
 }
+/// Direct and Preview keep the historical two CSVs plus optional workbook.
+/// The desktop's protocol wizard produces only the filled workbook.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Direct,
+    Preview,
+    Protocol,
+}
+impl Target {
+    fn destinations(self, config: &Config) -> Vec<String> {
+        match self {
+            Self::Protocol => vec![export::protocol_path(config)],
+            Self::Direct | Self::Preview => destinations(config),
+        }
+    }
+}
 struct Plan {
     config: Config,
     paths: Vec<String>,
     nsa: Vec<String>,
     filters: Vec<String>,
     dest: Vec<String>,
-    staged: bool,
+    target: Target,
 }
 impl Plan {
     fn files(&self) -> Result<export::Files> {
-        if self.staged {
+        if self.target != Target::Direct {
             export::Files::temporary(self.dest.len())
         } else {
             export::Files::new(&self.dest)
@@ -133,7 +151,7 @@ impl Plan {
     }
 }
 
-fn plan(cfg: &Config, staged: bool) -> Result<Plan> {
+fn plan(cfg: &Config, target: Target) -> Result<Plan> {
     let mut c = cfg.clone();
     ensure!(
         !c.frequency_mode_enabled || c.task() == Mode::Frequencies,
@@ -188,22 +206,37 @@ fn plan(cfg: &Config, staged: bool) -> Result<Plan> {
     timing::windows(&c.time_windows)?;
     let filters = filters::paths(&c)?;
     c.filter_paths = Some(filters.clone());
-    let dest = destinations(&c);
-    export::check(if staged { &[] } else { &dest }, &paths, &nsa, &filters)?;
+    if target == Target::Protocol {
+        ensure!(
+            matches!(c.task(), Mode::Area | Mode::Points) && !c.coverage.template_path.is_empty(),
+            "Pre protokol obce alebo stanovíšť vyberte šablónu XLSX."
+        );
+        ensure!(
+            c.coverage.technology != Technology::Nsa || !c.coverage.lte.input_file_paths.is_empty(),
+            "Pre protokol 5G NSA doplňte merania LTE."
+        );
+    }
+    let dest = target.destinations(&c);
+    export::check(
+        if target == Target::Direct { &dest } else { &[] },
+        &paths,
+        &nsa,
+        &filters,
+    )?;
     Ok(Plan {
         config: c,
         paths,
         nsa,
         filters,
         dest,
-        staged,
+        target,
     })
 }
 
 /// Check for collisions before a desktop user is asked to replace old exports.
 /// Run the same validation again when processing starts, even for CLI callers.
 pub fn existing_outputs(cfg: &Config) -> Result<Vec<String>> {
-    let output = plan(cfg, false)?.dest;
+    let output = plan(cfg, Target::Direct)?.dest;
     Ok(output
         .into_iter()
         .filter(|p| Path::new(p).exists())
@@ -241,11 +274,27 @@ pub fn calculate_with_map(
     stop.check()?;
     ensure!(!stop.is_committing(), "Výpočet už skončil.");
     let reporter = Reporter::new(progress, stop);
-    let plan = plan(cfg, true)?;
+    let plan = plan(cfg, Target::Preview)?;
     let mut map = overview::Collector::default();
     let (summary, files) = calculate(&plan, &reporter, Some(&mut map))?;
     reporter.step("Dokončené", 100)?;
     Ok((summary, map.finish(), Draft::new(cfg, &plan, files)))
+}
+
+/// Fill one XLSX from the source measurements without generating intermediate
+/// CSVs or map layers. Saving the draft remains an explicit, retryable step.
+pub fn calculate_protocol(
+    cfg: &Config,
+    progress: &ActivityListener,
+    stop: &Cancellation,
+) -> Result<(Summary, Draft)> {
+    stop.check()?;
+    ensure!(!stop.is_committing(), "Výpočet už skončil.");
+    let reporter = Reporter::new(progress, stop);
+    let plan = plan(cfg, Target::Protocol)?;
+    let (summary, files) = calculate(&plan, &reporter, None)?;
+    reporter.step("Dokončené", 100)?;
+    Ok((summary, Draft::new(cfg, &plan, files)))
 }
 
 fn execute(
@@ -265,7 +314,7 @@ fn execute(
         }
     };
     let progress = Reporter::new(&callback, stop);
-    let plan = plan(cfg, false)?;
+    let plan = plan(cfg, Target::Direct)?;
     let (summary, files) = calculate(&plan, &progress, map)?;
     progress.step("Uloženie výstupov", 99)?;
     stop.start_commit()?;

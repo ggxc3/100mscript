@@ -153,8 +153,10 @@ impl View {
         self.calculate(cx);
         self.frame(cx, |w, cx| {
             let app = self.desktop.read(cx);
+            let done = app.result.as_ref().unwrap();
             assert!(
-                engine::existing_outputs(&app.config(cx).unwrap())
+                done.draft
+                    .existing_outputs(&app.export_config(done, cx), &app.protected_inputs(cx))
                     .unwrap()
                     .is_empty()
             );
@@ -925,17 +927,10 @@ fn area_form_runs_through_qgis_results_and_switches_environment(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-fn nsa_station_pair_writes_csv_workbook_and_map_from_the_same_run(cx: &mut TestAppContext) {
+fn nsa_station_csv_and_map_work_without_a_template(cx: &mut TestAppContext) {
     let v = View::open(cx, (1320., 1480.), &["meranie_5g.csv"]);
     let aux = v.files.path().join("lte.csv");
     std::fs::write(&aux, include_str!("../../examples/meranie_lte.csv")).unwrap();
-    let template = v.files.path().join("stations.xlsx");
-    let mut book = umya_spreadsheet::new_file();
-    let sheet = book.sheet_mut(0).unwrap();
-    sheet.cell_mut("A2").set_value("Dátum");
-    sheet.cell_mut("E1").set_value("231");
-    sheet.cell_mut("F1").set_value("1");
-    umya_spreadsheet::writer::xlsx::write(&book, &template).unwrap();
     v.frame(cx, |w, cx| {
         w.click(("step", 0usize), cx);
         w.click(("coverage-mode", 2usize), cx);
@@ -944,24 +939,96 @@ fn nsa_station_pair_writes_csv_workbook_and_map_from_the_same_run(cx: &mut TestA
         v.desktop
             .update(cx, |a, cx| a.add(List::Lte, vec![aux], w, cx));
         w.render_frame(cx);
-        w.click("Vyplniť šablónu Excelu", cx);
-        assert!(v.desktop.read(cx).config(cx).is_err());
-        replace(w, cx, "Šablóna XLSX", template.to_str().unwrap());
-        let c = v.desktop.read(cx).config(cx).unwrap();
-        assert_eq!(c.coverage.lte.input_file_paths.len(), 1);
-        assert_eq!(engine::destinations(&c).len(), 3);
+        assert!(w.try_find("Vyplniť šablónu Excelu").is_none());
+        assert!(w.try_find("Šablóna XLSX").is_none());
+        assert!(
+            v.desktop
+                .read(cx)
+                .config(cx)
+                .unwrap()
+                .coverage
+                .template_path
+                .is_empty()
+        );
     });
     let s = v.finished(cx);
     assert_eq!((s.exported_zones, s.generated_rows), (1, 3));
     assert_eq!(s.operator_stats[0].good, 1);
-    let wb = umya_spreadsheet::reader::xlsx::read(s.workbook_file).unwrap();
-    assert_eq!(wb.sheet(0).unwrap().cell("H3").unwrap().value(), "yes");
+    assert!(s.workbook_file.is_empty());
     v.frame(cx, |w, cx| {
-        assert!(w.find(("copy-result", 2usize)).visible());
+        assert!(w.try_find(("copy-result", 2usize)).is_none());
         w.click("results-map", cx);
         let info = w.find("map-reading");
         let text = info.label().unwrap();
         assert!(text.contains("Stanovište 1") && text.contains("LTE áno"));
+    });
+}
+
+fn station_template(dir: &Path) -> PathBuf {
+    let template = dir.join("stations.xlsx");
+    let mut book = umya_spreadsheet::new_file();
+    let sheet = book.sheet_mut(0).unwrap();
+    sheet.cell_mut("A2").set_value("Dátum");
+    sheet.cell_mut("E1").set_value("231");
+    sheet.cell_mut("F1").set_value("1");
+    umya_spreadsheet::writer::xlsx::write(&book, &template).unwrap();
+    template
+}
+
+#[gpui_kit::test]
+fn nsa_station_protocol_requires_pairs_and_saves_only_an_xlsx(cx: &mut TestAppContext) {
+    use protocol::Part;
+    let v = View::open(cx, (1320., 1480.), &["meranie_5g.csv"]);
+    let aux = v.files.path().join("lte.csv");
+    std::fs::write(&aux, include_str!("../../examples/meranie_lte.csv")).unwrap();
+    let template = station_template(v.files.path());
+    v.frame(cx, |w, cx| {
+        w.click(("step", 0usize), cx);
+        w.click(("protocol", 1usize), cx);
+        w.click(("technology", Technology::Nsa as usize), cx);
+        assert!(v.desktop.read(cx).sources.is_empty());
+        w.click("reuse-sources", cx);
+    });
+    v.frame(cx, |w, cx| {
+        replace(w, cx, "Polomer stanovišťa", "600");
+        w.click(("part-detail", Part::Template as usize), cx);
+        replace(w, cx, "Šablóna XLSX", template.to_str().unwrap());
+        assert!(w.try_find("inspect").is_none());
+        assert!(v.desktop.read(cx).config(cx).is_err());
+        v.desktop
+            .update(cx, |a, cx| a.add_part(Part::Lte, &[aux], w, cx));
+        let c = v.desktop.read(cx).config(cx).unwrap();
+        assert_eq!(c.coverage.lte.input_file_paths.len(), 1);
+    });
+    let s = v.finished(cx);
+    assert_eq!(
+        (s.exported_zones, s.generated_rows, s.exported_rows),
+        (1, 0, 0)
+    );
+    assert!(s.zones_file.is_empty() && s.stats_file.is_empty());
+    assert!(matches!(
+        s.workbook_rows.as_slice(),
+        [engine::WorkbookRow::Station {
+            row: 3,
+            station: 1,
+            nr: Some(true),
+            ..
+        }]
+    ));
+    assert!(
+        s.workbook_file
+            .ends_with("_protokol_stanovistia_5g_nsa.xlsx")
+    );
+    let wb = umya_spreadsheet::reader::xlsx::read(s.workbook_file).unwrap();
+    assert_eq!(wb.sheet(0).unwrap().cell("H3").unwrap().value(), "yes");
+    v.frame(cx, |w, cx| {
+        assert_eq!(v.desktop.read(cx).result.as_ref().unwrap().saved.len(), 1);
+        assert!(w.try_find(("copy-result", 1usize)).is_none());
+        assert!(w.try_find("results-map").is_none());
+        assert!(w.try_find("Riadky v CSV").is_none());
+        w.click("paths", cx);
+        assert!(w.try_find(("output-path", 0usize)).is_none());
+        assert!(w.find("Výsledný zošit XLSX").visible());
     });
 }
 
@@ -1102,12 +1169,14 @@ fn area_nsa_protocol_from_three_technologies_and_companion_gsm_selection(cx: &mu
     umya_spreadsheet::writer::xlsx::write(&book, &template).unwrap();
     v.frame(cx, |w, cx| {
         w.click(("step", 0usize), cx);
-        w.click(("coverage-mode", 1usize), cx);
+        w.click(("protocol", 0usize), cx);
         w.click(("technology", Technology::Nsa as usize), cx);
         v.desktop
             .update(cx, |a, cx| a.set_grid(grid.to_str().unwrap().into(), w, cx));
         w.render_frame(cx);
-        w.click("Vyplniť šablónu Excelu", cx);
+        w.click("reuse-sources", cx);
+    });
+    v.frame(cx, |w, cx| {
         assert!(v.desktop.read(cx).config(cx).is_err());
         v.desktop.update(cx, |a, cx| {
             a.add(List::Lte, vec![lte], w, cx);
@@ -1115,7 +1184,9 @@ fn area_nsa_protocol_from_three_technologies_and_companion_gsm_selection(cx: &mu
         });
         w.render_frame(cx);
         replace(w, cx, "Meraná obec", "Test");
-        replace(w, cx, "Šablóna XLSX", template.to_str().unwrap());
+        v.desktop.update(cx, |a, cx| {
+            a.add_part(protocol::Part::Template, &[template], w, cx)
+        });
     });
     v.settings(cx);
     v.frame(cx, |w, cx| {
@@ -1127,7 +1198,13 @@ fn area_nsa_protocol_from_three_technologies_and_companion_gsm_selection(cx: &mu
     });
     let s = v.finished(cx);
     assert_eq!(s.coverage_stats.len(), 12);
-    assert_eq!(s.exported_rows, 24);
+    assert_eq!(s.exported_rows, 0);
+    assert!(s.stats_file.is_empty() && s.zones_file.is_empty());
+    assert_eq!(s.workbook_rows.len(), 3);
+    assert!(
+        matches!(s.workbook_rows.first(),Some(engine::WorkbookRow::Area{row:7,stats}) if stats.technology=="GSM" && stats.outside==1)
+    );
+    assert!(s.workbook_file.ends_with("_protokol_obec_5g_nsa.xlsx"));
     let wb = umya_spreadsheet::reader::xlsx::read(s.workbook_file).unwrap();
     let sh = wb.sheet(0).unwrap();
     assert_eq!(sh.cell("B1").unwrap().value(), "Test");
@@ -1695,5 +1772,318 @@ fn remembered_parameters_are_opt_in_and_never_restore_measurement_files(cx: &mut
     v.frame(cx, |w, _| {
         assert!(w.try_find("preset-apply").is_none());
         assert!(w.find(("coverage-mode", 1usize)).visible());
+    });
+}
+
+#[gpui_kit::test]
+fn compact_home_exposes_both_workflows_and_lists_required_inputs_before_import(
+    cx: &mut TestAppContext,
+) {
+    use protocol::Part::*;
+    let v = View::open(cx, (990., 640.), &[]);
+    v.frame(cx, |w, cx| {
+        for id in [
+            ("mode", 0usize),
+            ("mode", 1),
+            ("coverage-mode", 0),
+            ("coverage-mode", 1),
+            ("coverage-mode", 2),
+            ("protocol", 0),
+            ("protocol", 1),
+        ] {
+            let bounds = w.find(id).bounds();
+            assert!(
+                bounds.top() >= px(0.) && bounds.bottom() <= px(640.) && bounds.right() <= px(990.),
+                "{id:?} · {bounds:?}"
+            );
+        }
+        w.click(("protocol", 0usize), cx);
+        assert!(
+            w.try_find(("technology", Technology::Gsm as usize))
+                .is_none()
+        );
+        assert_eq!(
+            v.desktop.read(cx).report_parts(),
+            [Main, Gsm, Grid, Template]
+        );
+        assert!(w.try_find(("part-pick", Lte as usize)).is_none());
+        assert!(w.try_find("inspect").is_none());
+        for tech in [Technology::Sa, Technology::Nsa] {
+            w.click(("technology", tech as usize), cx);
+            assert_eq!(
+                v.desktop.read(cx).report_parts(),
+                [Main, Lte, Gsm, Grid, Template]
+            );
+            for part in [Main, Lte, Gsm, Grid, Template] {
+                let b = w.find(("part-pick", part as usize)).bounds();
+                assert!(
+                    b.right() <= px(990.) && b.bottom() <= px(589.),
+                    "{part:?} · {b:?}"
+                );
+            }
+            assert!(w.find("Protokol DB").visible());
+        }
+        w.click("Protokol DB", cx);
+        w.click("back", cx);
+        w.click(("protocol", 1usize), cx);
+        assert_eq!(v.desktop.read(cx).report_parts(), [Main, Template]);
+        assert!(w.try_find("Protokol DB").is_none());
+        assert!(w.try_find("Meraná obec").is_none());
+        w.click(("technology", Technology::Sa as usize), cx);
+        assert_eq!(v.desktop.read(cx).report_parts(), [Main, Template]);
+        w.click(("technology", Technology::Nsa as usize), cx);
+        assert_eq!(v.desktop.read(cx).report_parts(), [Main, Lte, Template]);
+        w.click("back", cx);
+        w.click(("protocol", 0usize), cx);
+        let app = v.desktop.read(cx);
+        assert_eq!(app.coverage.technology, Technology::Nsa);
+        assert!(app.coverage.db);
+        w.click("back", cx);
+        w.click(("coverage-mode", 1usize), cx);
+        assert!(w.try_find(("part-pick", Template as usize)).is_none());
+        assert!(w.try_find("Meraná obec").is_none());
+        assert!(
+            w.find(("coverage-file", coverage::File::Grid as usize))
+                .visible()
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn wrong_template_returns_to_correct_row_and_retains_the_other_files(cx: &mut TestAppContext) {
+    use protocol::Part;
+    let v = View::open(cx, (1240., 1050.), &["meranie_lte.csv"]);
+    let template = station_template(v.files.path());
+    let wrong = v.files.path().join("obec.xlsx");
+    let mut book = umya_spreadsheet::new_file();
+    book.sheet_mut(0)
+        .unwrap()
+        .cell_mut("A1")
+        .set_value("Meraná obec");
+    umya_spreadsheet::writer::xlsx::write(&book, &wrong).unwrap();
+    let main = v.files.path().join("meranie_lte.csv");
+    v.frame(cx, |w, cx| {
+        w.click(("step", 0usize), cx);
+        w.click(("protocol", 1usize), cx);
+        v.desktop.update(cx, |a, cx| {
+            a.add_part(Part::Template, std::slice::from_ref(&main), w, cx);
+            assert!(a.error.as_ref().unwrap().contains("XLSX"));
+            a.add_part(Part::Template, &[wrong], w, cx);
+            a.add_part(Part::Main, &[main], w, cx);
+        });
+    });
+    v.frame(cx, |w, cx| {
+        replace(w, cx, "Polomer stanovišťa", "600");
+        w.click("inspect", cx);
+    });
+    v.settle(cx);
+    v.frame(cx, |w, cx| {
+        let a = v.desktop.read(cx);
+        assert_eq!(a.page, Page::Files);
+        assert_eq!(a.error_part, Some(Part::Template));
+        assert!(a.error.as_ref().unwrap().contains("šablónu obce"));
+        assert!(a.result.is_none());
+        assert!(w.try_find("copy-error").is_some());
+        assert_eq!(a.sources.len(), 1);
+        v.desktop
+            .update(cx, |a, cx| a.add_part(Part::Template, &[template], w, cx));
+        assert!(v.desktop.read(cx).error.is_none());
+    });
+    v.settings(cx);
+    v.calculate(cx);
+    v.frame(cx, |w, cx| {
+        assert!(w.try_find("results-map").is_none());
+        w.click("paths", cx);
+        let input = v.files.path().join("stations.xlsx");
+        replace(w, cx, "Výsledný zošit XLSX", input.to_str().unwrap());
+        w.click("export", cx);
+    });
+    v.settle(cx);
+    v.frame(cx, |w, cx| {
+        let a = v.desktop.read(cx);
+        assert_eq!(a.page, Page::Output);
+        assert!(a.unsaved() && a.error.is_some() && a.collisions.is_empty());
+        w.click("reset-paths", cx);
+        let paths = v.desktop.read(cx).export_paths(cx);
+        assert_eq!(paths.len(), 1);
+        assert!(paths[0].ends_with("_protokol_stanovistia_lte.xlsx"));
+    });
+    let summary = v.export(cx);
+    assert!(Path::new(&summary.workbook_file).exists());
+    let orig = umya_spreadsheet::reader::xlsx::read(v.files.path().join("stations.xlsx")).unwrap();
+    assert!(orig.sheet(0).unwrap().cell("E3").is_none());
+}
+
+#[gpui_kit::test]
+fn parked_csv_and_protocol_drafts_survive_switching_closing_and_independent_save(
+    cx: &mut TestAppContext,
+) {
+    use protocol::Part;
+    let v = View::open(cx, (1300., 1300.), &["meranie_lte.csv"]);
+    let template = station_template(v.files.path());
+    v.settings(cx);
+    v.calculate(cx);
+    v.frame(cx, |w, cx| {
+        w.click(("step", 0usize), cx);
+        w.click(("protocol", 1usize), cx);
+        let a = v.desktop.read(cx);
+        assert!(a.sources.is_empty() && a.checked.is_none() && a.result.is_none());
+        assert!(a.any_unsaved());
+        w.click("reuse-sources", cx);
+        v.desktop.update(cx, |a, cx| {
+            a.add_part(Part::Template, std::slice::from_ref(&template), w, cx)
+        });
+    });
+    v.frame(cx, |w, cx| replace(w, cx, "Polomer stanovišťa", "600"));
+    v.settings(cx);
+    v.calculate(cx);
+    v.frame(cx, |w, cx| {
+        v.desktop.update(cx, |a, cx| a.ask_reset(true, cx));
+        w.render_frame(cx);
+        assert!(w.find(("resume", Flow::StationReport as usize)).visible());
+        w.click(("resume", Flow::Measurements as usize), cx);
+    });
+    v.frame(cx, |w, cx| {
+        let a = v.desktop.read(cx);
+        assert!(a.current_result(cx) && a.unsaved() && a.any_unsaved());
+        assert_eq!(a.flow, Flow::Measurements);
+        assert_eq!(a.export_paths(cx).len(), 2);
+        assert!(
+            a.protected_inputs(cx)
+                .contains(&template.to_string_lossy().to_string())
+        );
+        assert!(w.find("results-map").visible());
+        w.click("paths", cx);
+    });
+    let zone = v.export(cx);
+    assert!(!zone.zones_file.is_empty() && zone.workbook_file.is_empty());
+    v.frame(cx, |w, cx| {
+        let a = v.desktop.read(cx);
+        assert!(!a.unsaved() && a.any_unsaved());
+        w.click(("step", 0usize), cx);
+        assert!(
+            w.try_find(("resume", Flow::Measurements as usize))
+                .is_none()
+        );
+        w.click(("resume", Flow::StationReport as usize), cx);
+    });
+    v.frame(cx, |w, cx| {
+        let a = v.desktop.read(cx);
+        assert_eq!(a.flow, Flow::StationReport);
+        assert_eq!(a.export_paths(cx).len(), 1);
+        assert!(a.current_result(cx) && a.unsaved());
+        assert!(w.try_find("results-map").is_none());
+        w.click("paths", cx);
+    });
+    let xlsx = v.export(cx);
+    assert!(xlsx.zones_file.is_empty() && !xlsx.workbook_file.is_empty());
+    assert!(Path::new(&zone.zones_file).is_file());
+    v.frame(cx, |_, cx| assert!(!v.desktop.read(cx).any_unsaved()));
+}
+
+#[gpui_kit::test]
+fn report_profile_restores_only_the_form_and_loads_legacy_profiles_as_measurements(
+    cx: &mut TestAppContext,
+) {
+    use protocol::Part;
+    let v = View::open(cx, (1240., 1050.), &[]);
+    let path = v.files.path().join("parametre-v1.json");
+    let mut profile = serde_json::json!({
+        "flow": "area_report", "db": true, "task": "area", "technology": "5g_sa",
+        "zone": 0, "size_m": 100.0, "radius_m": 1.5, "power": -104.0, "quality": -4.0,
+        "antenna": 1.0, "building": 8.0, "bandwidth": [0.0,0.0]
+    });
+    let load = |profile: &serde_json::Value, cx: &mut TestAppContext| {
+        std::fs::write(&path, profile.to_string()).unwrap();
+        v.frame(cx, |_, cx| {
+            v.desktop
+                .update(cx, |a, _| a.preset = preset::Store::load(path.clone()));
+        });
+        v.frame(cx, |w, cx| w.click("preset-apply", cx));
+    };
+    load(&profile, cx);
+    v.frame(cx, |w, cx| {
+        let a = v.desktop.read(cx);
+        assert_eq!(a.flow, Flow::AreaReport);
+        assert_eq!(a.task, Mode::Area);
+        assert_eq!(a.coverage.technology, Technology::Sa);
+        assert!(a.coverage.db && a.sources.is_empty());
+        assert_eq!(value(&a.coverage.building, cx), "8");
+        assert!(a.coverage.protected(cx).is_empty());
+        assert!(w.find(("part-pick", Part::Template as usize)).visible());
+        w.click("back", cx);
+    });
+    for key in ["flow", "db"] {
+        profile.as_object_mut().unwrap().remove(key);
+    }
+    load(&profile, cx);
+    v.frame(cx, |w, cx| {
+        let a = v.desktop.read(cx);
+        assert_eq!(a.flow, Flow::Measurements);
+        assert_eq!(a.task, Mode::Area);
+        assert!(!a.coverage.db);
+        assert!(w.try_find(("part-pick", Part::Template as usize)).is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn changing_protocol_technology_detects_wrong_files_and_keeps_other_inputs(
+    cx: &mut TestAppContext,
+) {
+    use protocol::Part;
+    let v = View::open(cx, (1240., 1050.), &[]);
+    let input = |name: &str, data: &str| {
+        let path = v.files.path().join(name);
+        std::fs::write(&path, data).unwrap();
+        path
+    };
+    let nr = input("nr.csv", include_str!("../../examples/meranie_5g.csv"));
+    let lte = input("lte.csv", include_str!("../../examples/meranie_lte.csv"));
+    let gsm = input(
+        "gsm.csv",
+        "Latitude;Longitude;Frequency;TotalPower;SCHPower\n48.14;17.10;950000000;-90;-93",
+    );
+    let mixed = input(
+        "mixed.csv",
+        "Latitude;Longitude;MCC;MNC;PCI;EARFCN;Frequency;RSRP;SINR;SSRef;SSS-RSRP;SSS-SINR\n48.14;17.10;231;1;12;6300;806000000;-102;10;783000000;-90;8",
+    );
+    v.frame(cx, |w, cx| {
+        w.click(("protocol", 0usize), cx);
+        v.desktop
+            .update(cx, |a, cx| a.add_part(Part::Main, &[nr], w, cx));
+    });
+    v.frame(cx, |w, cx| {
+        let a = v.desktop.read(cx);
+        assert_eq!(a.coverage.technology, Technology::Lte);
+        assert_eq!(a.file_hint(cx), Some("Opravte označené hlavné meranie."));
+        w.click(("technology", Technology::Nsa as usize), cx);
+        assert_eq!(
+            v.desktop.read(cx).file_hint(cx),
+            Some("Pridajte doplnkové meranie LTE v CSV.")
+        );
+        v.desktop.update(cx, |a, cx| {
+            a.add_part(Part::Lte, std::slice::from_ref(&lte), w, cx);
+            a.add_part(Part::Gsm, std::slice::from_ref(&lte), w, cx);
+            assert_eq!(a.file_hint(cx), Some("Opravte výber merania GSM."));
+            a.remove(List::Gsm, true, w, cx);
+            a.add_part(Part::Gsm, &[gsm], w, cx);
+            a.remove(List::Main, true, w, cx);
+            assert!(a.sources.is_empty());
+            assert_eq!(a.coverage.lte.len(), 1);
+            assert_eq!(a.coverage.gsm.len(), 1);
+            a.add_part(Part::Main, &[mixed], w, cx);
+        });
+    });
+    v.frame(cx, |w, cx| {
+        w.click(("technology", Technology::Lte as usize), cx);
+        let a = v.desktop.read(cx);
+        assert_eq!(a.file_hint(cx), Some("Pridajte mriežku územia v CSV."));
+        assert_eq!(a.columns[3].names(cx)["rsrp"], "RSRP");
+        assert!(w.try_find(("part-pick", Part::Lte as usize)).is_none());
+        w.click(("technology", Technology::Nsa as usize), cx);
+        let a = v.desktop.read(cx);
+        assert_eq!(a.file_hint(cx), Some("Pridajte mriežku územia v CSV."));
+        assert_eq!(a.columns[3].names(cx)["rsrp"], "SSS-RSRP");
+        assert_eq!(a.coverage.lte, [lte.to_string_lossy()]);
     });
 }

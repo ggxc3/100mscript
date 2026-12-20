@@ -4,21 +4,36 @@
 
 100mscript spracúva exporty meraní GSM, LTE a 5G NR z CSV. Pracuje lokálne. Výpočty aj exporty sú v Ruste a desktopové rozhranie používa GPUI. Rovnaké jadro používa aj nástroj `measure` na dávkové spracovanie.
 
-| Režim | Čo vyberie | Čo uloží |
+## Čo chcete vytvoriť?
+
+Na úvode vyberte výstup. **Zóny a merania** zobrazia mapu a pripravia dva súbory CSV. **Protokoly** vyplnia jednu kópiu šablóny XLSX priamo z pôvodných meraní. Zóny vopred vytvárať nemusíte.
+
+| Úloha | Čo pripraviť | Výsledok |
 |---|---|---|
-| **Trasa alebo štvorce** | Výsledok za každú sieť na úseku alebo v štvorci S-JTSK vrátane chýbajúcich meraní | CSV pre QGIS, štatistiky vonku a vnútri, mapa s výberom úsekov |
-| **Obec alebo územie** | Navštívené zóny podľa definičnej mriežky UTM 34N a počet obyvateľov v nich | CSV pre QGIS, štatistiky zón a obyvateľov, voliteľný protokol XLSX |
-| **Stanovištia** | Merania v zadanom polomere okolo priemeru GPS každého súboru | CSV, súhrn stanovíšť a voliteľný protokol XLSX |
-| **Pôvodné zóny** | Najlepšiu kombináciu kanála a PCI pre operátora v zóne podľa priemerov RSRP a SINR | Pôvodný formát `*_zones.csv` a `*_stats.csv` |
-| **Kontrola frekvencií** | Najsilnejšie jednotlivé meranie na každej frekvencii pre operátora a technológiu v zóne | `*_frequencies_lte.csv` a `*_frequencies_5g.csv` |
+| **Obec alebo územie** | Meranie CSV a samostatná mriežka územia UTM 34N v CSV | Mapa, zóny a štatistiky vrátane obyvateľov |
+| **Trasa alebo štvorce** | Merania jednej technológie s polohou, pri jazde v poradí | Mapa, úseky alebo štvorce a štatistiky vonku a vnútri |
+| **Stanovištia** | Jeden súbor merania za každé miesto | Mapa, výsledky v zadanom polomere a súhrn |
+| **Protokol obce** | Merania LTE a GSM, mriežka CSV a šablóna obce XLSX. Pre priame 5G aj meranie 5G | Excel s tabuľkami GSM, LTE a 5G NR |
+| **Protokol stanovíšť** | Jedno meranie LTE alebo 5G za každé miesto a šablóna stanovíšť XLSX. Pri NSA aj zodpovedajúce LTE v rovnakom poradí | Excel s riadkom za každé miesto |
+| **Frekvencie LTE + 5G** | Meranie LTE alebo 5G, prípadne obe. Potrebné sú fyzické frekvencie v Hz | Dve CSV s najsilnejším meraním za každú frekvenciu |
+| **Pôvodné zóny** | Merania s kanálom, PCI a signálom | Pôvodný formát `*_zones.csv` a `*_stats.csv` |
+
+Pre **5G NSA** pridajte aj samostatný záznam LTE s príznakom NR. V kroku s podkladmi otvorí **Čo má byť v súboroch?** vysvetlenie stĺpcov pre vybranú úlohu.
 
 ## Prvé spustenie
 
 Rozbaľte celý ZIP pre Windows x64 a otvorte `100mscript.exe`. Prenosný balík obsahuje aj `measure.exe`, filtre a [krátke skúšky na ukážkových dátach](examples/AKO_ZACAT.txt). Samostatný súbor EXE potrebuje priečinky `filters` a `filtre_5G` vedľa aplikácie, ak chcete používať dodané pravidlá.
 
-### Prvé vyhodnotenie v piatich krokoch
+### Ako vytvoriť protokol
 
-1. **Typ merania.** Vyberte obec, trasu alebo stanovištia. Pod tromi voľbami sú aj nástroje **Kontrola frekvencií** a **Pôvodné zóny**. Pomoc pri aktuálnom kroku otvoríte cez **Potrebujem poradiť**.
+1. V časti **Protokoly** vyberte **Protokol obce** alebo **Protokol stanovíšť**. Vyberte hlavné meranie LTE, 5G SA alebo 5G NSA. Pri obci s priamym 5G zvoľte DB len pre vzor s nepokrytím vnútri budov.
+2. Vložte pôvodné exporty z prístroja, každý do svojho riadka. Každý riadok predstavuje jeden druh podkladu. Pridajte vzor XLSX. Pri obci môžete zadať názov do Excelu a obmedziť výpočet kódom obce. [Podklady a rozloženie šablón](docs/pokrytie.md#protokoly-v-exceli).
+3. Vyberte **Skontrolovať podklady**. Overte priradenie sietí a prípadné upozornenia. V nastaveniach skontrolujte prahy a korekcie a vyberte **Pripraviť protokol**.
+4. Porovnajte náhľad s riadkami šablóny. Pri stanovištiach náhľad zobrazí prvých päť miest. Cez **Uložiť protokol → Uložiť XLSX** uložíte celý zošit. Pôvodná šablóna ostane nezmenená.
+
+### Ako vytvoriť zóny a prezrieť merania na mape
+
+1. Vo **Výbere úlohy** vyberte obec, trasu alebo stanovištia v časti **Zóny a merania**. Pod oboma skupinami sú aj nástroje **Frekvencie LTE + 5G** a **Pôvodné zóny**.
 2. **Súbory.** Vyberte CSV alebo ho presuňte do poľa s meraním. Pri území pridajte samostatnú mriežku. Ak sú súbory naopak, použite **Zameniť súbory**. Pri meraní nájdete **Stĺpce**, **Filtre**, **Čas** a [mapu pôvodných meraní](docs/mapa.md). Pri kontrole frekvencií vyberte hodnoty v Hz, napríklad `Frequency` alebo `SSRef`.
 3. **Kontrola dát.** Stlačte **Skontrolovať dáta**. Pri chybách skontrolujte názov súboru, čísla riadkov a príčinu. Ak vypnuté pravidlo vie doplniť sieť, môžete ho zapnúť a porovnať počty po opakovanej kontrole. Pri pokračovaní s upozorneniami sa vyradené merania nepoužijú. Zdrojové CSV ostáva nezmenené.
 4. **Nastavenia.** Zvoľte prahy podľa metodiky. Pri pokrytí hneď vidíte požiadavku na výkon vonku a vnútri. Pri 5G skontrolujte dvojicu stĺpcov RSRP a SINR. Zmena stĺpcov, filtrov či rozsahu spôsobí novú kontrolu. Ďalšie možnosti vysvetľuje [návod pre merania, QGIS a Excel](docs/pokrytie.md).
@@ -26,11 +41,11 @@ Rozbaľte celý ZIP pre Windows x64 a otvorte `100mscript.exe`. Prenosný balík
 
 **Súbory sa v desktopovej aplikácii uložia až po potvrdení.** Vyberte **Uložiť výsledky**, skontrolujte názvy a priečinok a stlačte **Uložiť súbory**. Prázdne cesty znamenajú automatické názvy pri prvom meraní. Pri kolízii môžete zmeniť cestu alebo potvrdiť prepísanie uvedených výstupov. Ak je súbor zamknutý v Exceli, po jeho zatvorení stačí zopakovať uloženie.
 
-Cez kroky vľavo sa môžete vrátiť aj k skoršiemu výpočtu. Nový úspešný výpočet ho nahradí. Tlačidlo **Nové meranie** umožní začať odznova alebo použiť rovnaké prahy, korekcie a veľkosť zón či polomer s novými súbormi. Technický denník obsahuje priebeh aj podrobnosti chýb. Pred jeho odoslaním skontrolujte, či neobsahuje súkromné cesty a názvy súborov.
+Cez **Výber úlohy** môžete prepínať medzi meraniami, protokolom obce a protokolom stanovíšť. Každý z týchto troch postupov si počas práce drží vlastné podklady, nastavenia a posledný výsledok. Na úvode nájdete neuložené výsledky pri **Čaká na uloženie**. Ďalší úspešný výpočet nahradí výsledok v aktuálnom postupe. Tlačidlo **Nové meranie** alebo **Nový protokol** umožní začať odznova alebo použiť rovnaké prahy, korekcie a veľkosť zón či polomer s novými súbormi. Technický denník obsahuje priebeh aj podrobnosti chýb. Pred jeho odoslaním skontrolujte, či neobsahuje súkromné cesty a názvy súborov.
 
 Ak chcete použiť rovnaké parametre aj po zatvorení, otvorte **Výsledky → Podrobnosti výpočtu → Zapamätať parametre**. Na úvode ďalšieho spustenia vyberte **Použiť parametre**. Aplikácia si môže zapamätať jednu voľbu úlohy s hlavnými prahmi a geometriou, pri frekvenciách aj šírky pásma. Vstupy, cesty k súborom, filtre, časové výrezy a výber stĺpcov si pri novom meraní skontrolujte znova. Ikona koša pri skratke odstráni zapamätané parametre.
 
-Nástroj `measure` ukladá výstupy priamo pri výpočte. Starý JSON bez `mode` si ponecháva pôvodné správanie.
+Nástroj `measure` ukladá výstupy priamo pri výpočte. Existujúci JSON so šablónou naďalej vytvorí CSV aj zošit XLSX. Starý JSON bez `mode` si ponecháva pôvodné správanie.
 
 Podklad Slovenska funguje offline. Mapové údaje pochádzajú z [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright) pod licenciou ODbL 1.0. [Zdroj, dátum a formát podkladu](docs/mapa.md#podklad-slovenska).
 

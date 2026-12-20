@@ -244,6 +244,26 @@ impl Config {
     }
 }
 
+/// First-sheet preview, collected only for rows actually written. The
+/// desktop can display this even after the input drive is disconnected.
+#[derive(Debug, Clone)]
+pub enum WorkbookRow {
+    Area {
+        row: u32,
+        stats: CoverageStats,
+    },
+    Station {
+        row: u32,
+        station: usize,
+        network: (u16, u16),
+        measured: bool,
+        power: f64,
+        quality: Option<f64>,
+        mhz: f64,
+        nr: Option<bool>,
+    },
+}
+
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 pub struct CoverageStats {
     pub technology: String,
@@ -317,6 +337,8 @@ pub struct Summary {
     pub diagnostics: Option<Diagnostics>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub workbook_file: String,
+    #[serde(skip)]
+    pub workbook_rows: Vec<WorkbookRow>,
     #[serde(skip)]
     pub segment_times: BTreeMap<i64, BTreeMap<usize, (i64, i64)>>,
     pub frequency_5g_file: String,

@@ -2,7 +2,7 @@
 
 [Začiatok](../README.md) · [Pokrytie](pokrytie.md) · [Pôvodné zóny a frekvencie](spracovanie.md)
 
-V kroku **Súbory** použite **Ukázať na mape** (pri menšom okne **Mapa**). CSV môžete pretiahnuť aj priamo na mapu. Na základnú kontrolu stačia dva stĺpce GPS. Otvorenie mapy nič neexportuje.
+Pre mapu zvoľte na úvode **Zóny a merania**. Pri práci na protokole môžete prejsť cez **Výber úlohy** do meraní a potom sa vrátiť k pôvodným podkladom protokolu. V kroku **Súbory** použite **Ukázať na mape** (pri menšom okne **Mapa**). CSV môžete pretiahnuť aj priamo na mapu. Na základnú kontrolu stačia dva stĺpce GPS. Otvorenie mapy nič neexportuje.
 
 | Pohľad | Čo skontroluješ |
 |---|---|

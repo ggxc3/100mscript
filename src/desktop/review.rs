@@ -81,7 +81,11 @@ impl Desktop {
                 self.jump(
                     "fix-selection",
                     Glyph::Files,
-                    "Zmeniť súbory",
+                    if self.reporting() {
+                        "Zmeniť podklady"
+                    } else {
+                        "Zmeniť súbory"
+                    },
                     Page::Files,
                     cx,
                 )
@@ -406,21 +410,26 @@ impl Desktop {
         };
         let r = &v.report;
         let subtitle = format!(
-            "{} riadkov v hlavných dátach  ·  {} priradení  ·  {} {}  ·  zapnuté filtre {}",
+            "Riadky hlavného merania {}  ·  Priradenia {}  ·  Počet {} {}  ·  Zapnuté filtre {}",
             count(r.read),
             count(r.assignments),
-            count(r.sites),
             self.site_name(),
+            count(r.sites),
             r.active_filters
         );
         let title = if r.blocked.is_some() {
             "Výpočet zatiaľ nemôže pokračovať"
         } else if r.needs_confirmation() {
             "Skontrolujte vyradené merania a upozornenia"
+        } else if self.reporting() {
+            "Podklady na protokol sú pripravené"
         } else {
             "Údaje sú pripravené"
         };
         let mut page = col().gap_4().child(intro(title, subtitle, p));
+        if self.reporting() {
+            page = page.child(self.protocol_summary(cx));
+        }
         if let Some(block) = &r.blocked {
             page = page.child(notice(block.clone(), true, p));
         }
@@ -433,7 +442,11 @@ impl Desktop {
             let mut table = panel(p).px_4().py_2().child(
                 row()
                     .py_2()
-                    .child(section("Priradenie sietí"))
+                    .child(section(if self.reporting() {
+                        "Siete v hlavnom meraní"
+                    } else {
+                        "Priradenie sietí"
+                    }))
                     .child(spring())
                     .child(note(
                         if repair.is_some() {
@@ -508,16 +521,18 @@ impl Desktop {
         page.child(rule(p)).child(self.shortcuts(cx)).child(
             row()
                 .gap_3()
-                .child(
-                    self.jump(
-                        "review-map",
-                        Glyph::Map,
-                        "Pozrieť pôvodné merania",
-                        Page::Map,
-                        cx,
+                .when(!self.reporting(), |v| {
+                    v.child(
+                        self.jump(
+                            "review-map",
+                            Glyph::Map,
+                            "Pozrieť pôvodné merania",
+                            Page::Map,
+                            cx,
+                        )
+                        .outline(),
                     )
-                    .outline(),
-                )
+                })
                 .child(
                     action("recheck", Glyph::RefreshCw, "Zopakovať kontrolu")
                         .ghost()

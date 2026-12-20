@@ -272,7 +272,7 @@ pub(super) fn task_label(task: Mode) -> &'static str {
         Mode::Coverage => "Trasa alebo štvorce",
         Mode::Points => "Stanovištia",
         Mode::Zones => "Pôvodné zóny",
-        Mode::Frequencies => "Kontrola frekvencií",
+        Mode::Frequencies => "Frekvencie LTE + 5G",
     }
 }
 pub(super) fn decimal(v: f64) -> String {
@@ -354,7 +354,7 @@ impl Desktop {
         } else {
             self.task
         };
-        task_label(task)
+        self.flow.label(task)
     }
     pub(super) fn site_name(&self) -> &'static str {
         match self.task {

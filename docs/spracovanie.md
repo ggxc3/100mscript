@@ -2,7 +2,7 @@
 
 [Prvé spustenie](../README.md) · [Príklady](../examples/AKO_ZACAT.txt) · [Vývoj a testy](rust-gpui.md)
 
-Tento dokument opisuje **Pôvodné zóny** a **Kontrola frekvencií**. Prvý režim používa priemery za kanál a PCI, druhý najsilnejšie jednotlivé RSRP na fyzickej frekvencii. Pre **Pokrytie** platí [samostatný návod pre trasu, územie a stanovištia](pokrytie.md). Zahŕňa rozdiely pri dopĺňaní sietí, filtrovaní a overení NSA.
+Tento dokument opisuje **Pôvodné zóny** a **Frekvencie LTE + 5G**. Prvý režim používa priemery za kanál a PCI, druhý najsilnejšie jednotlivé RSRP na fyzickej frekvencii. Pre **Pokrytie** platí [samostatný návod pre trasu, územie a stanovištia](pokrytie.md). Zahŕňa rozdiely pri dopĺňaní sietí, filtrovaní a overení NSA.
 
 ## Vstupy a mapovanie
 

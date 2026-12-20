@@ -69,6 +69,38 @@ pub fn destinations(c: &Config) -> Vec<String> {
     }
     files
 }
+
+pub(super) fn protocol_path(c: &Config) -> String {
+    let name = c.coverage.workbook_path.trim();
+    if !name.is_empty() {
+        return name.to_owned();
+    }
+    let first = c
+        .input_file_paths
+        .iter()
+        .map(|p| p.trim())
+        .find(|p| !p.is_empty())
+        .unwrap_or(c.file_path.trim());
+    let source = Path::new(first);
+    let stem = source.file_stem().unwrap_or_default().to_string_lossy();
+    let kind = if c.task() == Mode::Points {
+        "stanovistia"
+    } else if c.coverage.db {
+        "obec_db"
+    } else {
+        "obec"
+    };
+    let technology = c
+        .coverage
+        .technology
+        .label()
+        .to_lowercase()
+        .replace(' ', "_");
+    source
+        .with_file_name(format!("{stem}_protokol_{kind}_{technology}.xlsx"))
+        .to_string_lossy()
+        .into_owned()
+}
 fn parent(p: &str) -> &Path {
     Path::new(p)
         .parent()
@@ -175,6 +207,7 @@ pub(super) struct Files(pub Vec<NamedTempFile>);
 /// appear in the report, and publishing a copy leaves the draft retryable.
 pub struct Draft {
     config: Config,
+    target: Target,
     files: Files,
     inputs: Vec<String>,
 }
@@ -182,6 +215,7 @@ impl Draft {
     pub(super) fn new(config: &Config, plan: &Plan, files: Files) -> Self {
         Self {
             config: config.clone(),
+            target: plan.target,
             inputs: plan
                 .paths
                 .iter()
@@ -197,6 +231,15 @@ impl Draft {
         &self.config
     }
 
+    pub fn protocol_only(&self) -> bool {
+        self.target == Target::Protocol
+    }
+
+    /// Path previews and the final write must use the exact same set of files.
+    pub fn destinations(&self, config: &Config) -> Vec<String> {
+        self.target.destinations(config)
+    }
+
     // A removable drive need not stay attached once all input data has
     // been processed. Still reserve the original paths as well as any
     // other inputs the user has since selected in the desktop app.
@@ -205,13 +248,17 @@ impl Draft {
             self.config.same_calculation(config),
             "Údaje sa zmenili. Zopakujte výpočet."
         );
-        let paths = destinations(config);
+        let paths = self.destinations(config);
         ensure!(
             self.files.0.len() == paths.len(),
             "Zmenil sa počet výstupov."
         );
         for (i, path) in paths.iter().enumerate() {
-            let ext = if i < 2 { "csv" } else { "xlsx" };
+            let ext = if self.protocol_only() || i >= 2 {
+                "xlsx"
+            } else {
+                "csv"
+            };
             ensure!(
                 Path::new(path)
                     .extension()

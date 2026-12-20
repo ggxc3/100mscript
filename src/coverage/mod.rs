@@ -11,6 +11,29 @@ use aggregate::Survey;
 pub use radio::{PAIRS, suggest_coverage, validate_coverage_mapping};
 type Network = (u16, u16);
 
+/// A typed context lets the desktop highlight the offending input without
+/// interpreting localized file names or matching error strings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoverageInput {
+    Main,
+    Lte,
+    Gsm,
+    Grid,
+    Template,
+}
+
+impl std::fmt::Display for CoverageInput {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(match self {
+            Self::Main => "Hlavné meranie",
+            Self::Lte => "Doplnkové meranie LTE",
+            Self::Gsm => "Meranie GSM",
+            Self::Grid => "Mriežka územia",
+            Self::Template => "Šablóna XLSX",
+        })
+    }
+}
+
 pub(super) fn prepare(c: &mut Config, paths: &[String]) -> Result<Vec<String>> {
     let task = c.task();
     let opt = &mut c.coverage;
@@ -183,12 +206,17 @@ fn read<'a>(
     let mut out = Summary {
         include_empty_zones: true,
         diagnostics: Some(Diagnostics::default()),
-        zones_file: dest[0].clone(),
-        stats_file: dest[1].clone(),
-        workbook_file: dest.get(2).cloned().unwrap_or_default(),
         ..Default::default()
     };
+    if plan.target != Target::Protocol {
+        out.zones_file.clone_from(&dest[0]);
+        out.stats_file.clone_from(&dest[1]);
+    }
     let opt = &c.coverage;
+    if !opt.template_path.is_empty() {
+        out.workbook_file
+            .clone_from(dest.last().context("Chýba cieľ protokolu.")?);
+    }
     progress.step("Príprava pokrytia", 0)?;
     let rules = filters::load(filters).context("Pravidlá sietí")?;
     let grid = if c.task() == Mode::Area {
@@ -196,7 +224,8 @@ fn read<'a>(
         progress.file(Some(&opt.grid_file_path))?;
         Some(
             grid::Grid::read(c, stop)
-                .with_context(|| format!("Mriežka územia · {}", opt.grid_file_path))?,
+                .with_context(|| opt.grid_file_path.clone())
+                .context(CoverageInput::Grid)?,
         )
     } else {
         None
@@ -207,7 +236,7 @@ fn read<'a>(
         rules: &rules,
         progress,
     };
-    let reporting = dest.len() == 3 && c.task() == Mode::Area;
+    let reporting = !opt.template_path.is_empty() && c.task() == Mode::Area;
     let auxiliary = |tech, paths: &[String], stage, out: &mut Summary| -> Result<_> {
         let profile = radio::Profile::new(c, tech);
         let mut batch = loader.read(
@@ -229,32 +258,36 @@ fn read<'a>(
     };
     let lte_paths = &opt.lte.input_file_paths;
     let lte = if !lte_paths.is_empty() && c.task() != Mode::Coverage {
-        let (p, b, s) = auxiliary(Technology::Lte, lte_paths, (3, 20), &mut out)?;
+        let (p, b, s) =
+            auxiliary(Technology::Lte, lte_paths, (3, 20), &mut out).context(CoverageInput::Lte)?;
         Some(Survey::from_batch(c, p, lte_paths, b, s, None, stop)?)
     } else {
         None
     };
     let gsm = if reporting {
         let files = &opt.gsm.input_file_paths;
-        let (p, b, s) = auxiliary(Technology::Gsm, files, (21, 35), &mut out)?;
+        let (p, b, s) =
+            auxiliary(Technology::Gsm, files, (21, 35), &mut out).context(CoverageInput::Gsm)?;
         Some(Survey::from_batch(c, p, files, b, s, None, stop)?)
     } else {
         None
     };
     let profile = radio::Profile::new(c, opt.technology);
-    let mut batch = loader.read(
-        paths,
-        profile,
-        if reporting {
-            (36, 60)
-        } else if lte.is_some() {
-            (21, 60)
-        } else {
-            (3, 40)
-        },
-        out.diagnostics.as_mut().unwrap(),
-        review,
-    )?;
+    let mut batch = loader
+        .read(
+            paths,
+            profile,
+            if reporting {
+                (36, 60)
+            } else if lte.is_some() {
+                (21, 60)
+            } else {
+                (3, 40)
+            },
+            out.diagnostics.as_mut().unwrap(),
+            review,
+        )
+        .context(CoverageInput::Main)?;
     if c.task() == Mode::Coverage && opt.technology == Technology::Nsa {
         geometry::synchronize(
             &loader,
@@ -305,6 +338,15 @@ fn check_sites(plan: &Plan, sites: &geometry::Sites, out: &Summary) -> Result<()
 
 pub(super) fn inspect(plan: &Plan, inactive: &[String], progress: &Reporter) -> Result<Review> {
     let mut review = Review::default();
+    let template = &plan.config.coverage.template_path;
+    if !template.is_empty() {
+        progress.step("Kontrola šablóny XLSX", 0)?;
+        progress.file(Some(template))?;
+        workbook::check(&plan.config, plan.paths.len(), progress.stop)
+            .with_context(|| template.clone())
+            .context(CoverageInput::Template)?;
+        progress.file(None)?;
+    }
     let Prepared {
         mut out,
         batch,
@@ -342,14 +384,11 @@ pub(super) fn execute(
     map: Option<&mut overview::Collector>,
 ) -> Result<(Summary, export::Files)> {
     let Plan {
-        config: c,
-        paths,
-        dest,
-        ..
+        config: c, paths, ..
     } = plan;
     let opt = &c.coverage;
     let stop = progress.stop;
-    let reporting = dest.len() == 3 && c.task() == Mode::Area;
+    let reporting = !opt.template_path.is_empty() && c.task() == Mode::Area;
     let lte_paths = &opt.lte.input_file_paths;
     let profile = radio::Profile::new(c, opt.technology);
     let Prepared {
@@ -399,20 +438,30 @@ pub(super) fn execute(
         })
         .collect();
     let mut files = plan.files()?;
-    progress.step("Export pre QGIS", 85)?;
-    output::write(
-        c,
-        &surveys,
-        grid.as_ref(),
-        &mut out,
-        &mut files,
-        progress,
-        map,
-    )?;
-    if dest.len() == 3 {
+    if plan.target != Target::Protocol {
+        progress.step("Export pre QGIS", 85)?;
+        output::write(
+            c,
+            &surveys,
+            grid.as_ref(),
+            &mut out,
+            &mut files,
+            progress,
+            map,
+        )?;
+    }
+    if !opt.template_path.is_empty() {
         progress.step("Vyplnenie Excelu", 94)?;
         progress.file(Some(&c.coverage.template_path))?;
-        workbook::write(c, &surveys, &mut out, &mut files.0[2], stop)?;
+        workbook::write(
+            c,
+            &surveys,
+            &mut out,
+            files.0.last_mut().context("Chýba výstupný zošit.")?,
+            stop,
+        )
+        .with_context(|| opt.template_path.clone())
+        .context(CoverageInput::Template)?;
         progress.file(None)?;
     }
     Ok((out, files))

@@ -8,6 +8,10 @@ use std::fs;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Preset {
+    #[serde(default)]
+    flow: Flow,
+    #[serde(default)]
+    db: bool,
     task: Mode,
     technology: Technology,
     zone: usize,
@@ -24,6 +28,8 @@ impl Preset {
     fn new(c: &Config) -> Self {
         let o = &c.coverage;
         Self {
+            flow: Flow::from_config(c),
+            db: o.db,
             task: c.task(),
             technology: o.technology,
             zone: match c.zone_mode.as_str() {
@@ -42,7 +48,7 @@ impl Preset {
     }
 
     fn caption(&self) -> String {
-        let name = task_label(self.task);
+        let name = self.flow.label(self.task);
         if self.task == Mode::Frequencies {
             return format!(
                 "{name} · BW LTE {} MHz a 5G {} MHz",
@@ -51,6 +57,9 @@ impl Preset {
             );
         }
         let mut text = name.to_string();
+        if self.db {
+            text.push_str(" DB");
+        }
         if self.task.is_coverage() {
             text.push_str(&format!(" · {}", self.technology.label()));
         }
@@ -64,6 +73,7 @@ impl Preset {
     }
 
     fn apply(&self, app: &mut Desktop, w: &mut Window, cx: &mut Cx) {
+        app.activate(self.flow, w, cx);
         let mut set = |f: &Field, n: f64| {
             f.update(cx, |v, cx| {
                 v.set_value(n.to_string().replace('.', ","), w, cx)
@@ -87,6 +97,7 @@ impl Preset {
             }
             _ => {
                 let f = &mut app.coverage;
+                f.db = self.db;
                 f.technology = self.technology;
                 f.manual_tech = true;
                 f.use_sinr = self.quality.is_some() || self.technology == Technology::Gsm;
@@ -101,7 +112,11 @@ impl Preset {
                 }
             }
         }
-        app.choose(self.task, cx);
+        if self.flow == Flow::Measurements {
+            app.choose(self.task, w, cx);
+        } else {
+            app.choose_report(self.flow, w, cx);
+        }
         app.flash(
             "Parametre sú načítané. Pri nových meraniach overte stĺpce a filtre.",
             cx,
@@ -141,7 +156,9 @@ impl Store {
             .and_then(|_| fs::read(&path).ok())
             .and_then(|bytes| serde_json::from_slice::<Preset>(&bytes).ok())
             .filter(|s| {
-                s.zone < 3
+                (s.flow == Flow::Measurements
+                    || (s.flow.default_task() == s.task && s.technology != Technology::Gsm))
+                    && s.zone < 3
                     && s.size_m > 0.
                     && (s.task != Mode::Points || s.radius_m > 0.)
                     && s.bandwidth.iter().all(|n| *n >= 0.)
@@ -192,7 +209,12 @@ impl Desktop {
         let Some(preset) = self.preset.saved.clone() else {
             return page;
         };
-        if !self.sources.is_empty() || self.checked.is_some() || self.result.is_some() {
+        if self.workspaces().any(|a| {
+            !a.sources.is_empty()
+                || !a.coverage.protected(cx).is_empty()
+                || a.checked.is_some()
+                || a.result.is_some()
+        }) {
             return page;
         }
         let p = Palette::new(cx);
@@ -235,6 +257,9 @@ impl Desktop {
         let details = match c.task() {
             Mode::Frequencies => "Typ zón, veľkosť a obe šírky pásma.",
             Mode::Zones => "Typ zón, veľkosť a prahy signálu.",
+            Mode::Area if preset.flow == Flow::AreaReport => {
+                "Typ protokolu, technológia, hlavné prahy a obe korekcie."
+            }
             Mode::Area => "Technológia, hlavné prahy a obe korekcie.",
             Mode::Coverage => "Technológia, hlavné prahy, korekcie, typ a veľkosť zón.",
             Mode::Points => "Technológia, hlavné prahy, korekcie a polomer.",

@@ -881,6 +881,12 @@ fn invalid_template_or_cancel_before_commit_preserves_all_existing_files() {
         .cell_mut("D25")
         .set_formula("1+1");
     umya_spreadsheet::writer::xlsx::write(&book, &c.coverage.template_path).unwrap();
+    let error = measurements::inspect(&c, &[], &|_| {}, &Cancellation::default()).unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<measurements::CoverageInput>(),
+        Some(measurements::CoverageInput::Template)
+    ));
+    assert!(format!("{error:#}").contains("vzorec na riadku 25"));
     failure(&c, "vzorec");
     c.coverage.template_path = template(&dir, true);
     failure(&c, "Meraná obec");
@@ -1300,4 +1306,170 @@ fn inspection_separates_unresolved_rows_and_cancels_while_opening_the_input() {
     );
     assert!(result.is_err() && stop.is_cancelled());
     assert!(existing_outputs(&c).unwrap().is_empty());
+}
+
+#[test]
+fn separate_protocol_writes_only_the_workbook_and_keeps_cli_tables_unchanged() {
+    let dir = tempdir().unwrap();
+    let mut c = protocol(&dir);
+    let source = fs::read(&c.coverage.template_path).unwrap();
+    for db in [false, true] {
+        c.coverage.db = db;
+        let cli = process(&c);
+        let reference = workbook(&c);
+        let paths = destinations(&c);
+        for path in &paths[..2] {
+            fs::write(path, "predošlý výpočet").unwrap();
+        }
+        let phases = std::sync::Mutex::new(Vec::new());
+        let (s, draft) = measurements::calculate_protocol(
+            &c,
+            &|a| {
+                if let measurements::Activity::Phase(name, _) = a {
+                    phases.lock().unwrap().push(name);
+                }
+            },
+            &Cancellation::default(),
+        )
+        .unwrap();
+        assert!(draft.protocol_only());
+        assert_eq!(s.workbook_rows.len(), 12);
+        for line in &s.workbook_rows {
+            let measurements::WorkbookRow::Area { row, stats } = line else {
+                panic!("expected municipality")
+            };
+            let share = if db {
+                stats.zones - stats.inside
+            } else {
+                stats.outside
+            } as f64
+                / stats.zones as f64;
+            let share_people = if db {
+                stats.residents - stats.residents_inside
+            } else {
+                stats.residents_outside
+            } as f64
+                / stats.residents as f64;
+            let cell = |col| reference.get_value((*row - 1, col)).unwrap();
+            assert_eq!(cell(3), &calamine::Data::Float(share));
+            assert_eq!(
+                cell(if db { 6 } else { 7 }),
+                &calamine::Data::Float(share_people)
+            );
+        }
+        assert!(
+            serde_json::to_value(&s)
+                .unwrap()
+                .get("workbook_rows")
+                .is_none()
+        );
+        assert_eq!(s.coverage_stats, cli.coverage_stats);
+        assert!(s.zones_file.is_empty() && s.stats_file.is_empty());
+        assert_eq!(s.exported_rows, 0);
+        assert!(!phases.lock().unwrap().contains(&"Export pre QGIS"));
+        let target = draft.destinations(&c);
+        assert_eq!(target, std::slice::from_ref(&s.workbook_file));
+        assert!(target[0].ends_with(".xlsx") && !paths.contains(&target[0]));
+        assert!(!Path::new(&target[0]).exists());
+        assert!(draft.existing_outputs(&c, &[]).unwrap().is_empty());
+        let mut other = c.clone();
+        other.coverage.workbook_path = c.coverage.template_path.clone();
+        assert!(
+            draft
+                .save(
+                    &other,
+                    std::slice::from_ref(&other.coverage.workbook_path),
+                    &[],
+                    &Cancellation::default()
+                )
+                .is_err()
+        );
+        other.coverage.workbook_path = paths[0].clone();
+        assert!(
+            draft
+                .save(&other, &[], &[], &Cancellation::default())
+                .is_err()
+        );
+        let cancelled = Cancellation::default();
+        cancelled.cancel();
+        assert!(draft.save(&c, &[], &[], &cancelled).is_err());
+        assert!(!Path::new(&target[0]).exists());
+        draft.save(&c, &[], &[], &Cancellation::default()).unwrap();
+        assert_eq!(draft.existing_outputs(&c, &[]).unwrap(), target);
+        assert!(draft.save(&c, &[], &[], &Cancellation::default()).is_err());
+        other.coverage.workbook_path = target[0].clone();
+        assert_eq!(workbook(&other), reference);
+        for path in &paths[..2] {
+            assert_eq!(fs::read_to_string(path).unwrap(), "predošlý výpočet");
+        }
+        assert_eq!(fs::read(&c.coverage.template_path).unwrap(), source);
+    }
+}
+
+#[test]
+fn protocol_review_rejects_mixed_templates_and_requires_nsa_partners() {
+    let dir = tempdir().unwrap();
+    let mut c = protocol(&dir);
+    let wrong = template(&dir, true);
+    let area = std::mem::replace(&mut c.coverage.template_path, wrong.clone());
+    let check = |c: &Config| measurements::inspect(c, &[], &|_| {}, &Cancellation::default());
+    let err = check(&c).unwrap_err();
+    assert!(format!("{err:#}").contains("šablónu stanovíšť"));
+    let mut station = config(&dir, FIVE);
+    station.mode = Some(Mode::Points);
+    station.coverage.radius_m = 15.;
+    station.coverage.technology = Technology::Nsa;
+    station.coverage.template_path = area;
+    let err = check(&station).unwrap_err();
+    assert!(format!("{err:#}").contains("šablónu obce"));
+    station.coverage.template_path = wrong;
+    let run =
+        |cfg: &Config| measurements::calculate_protocol(cfg, &|_| {}, &Cancellation::default());
+    assert!(run(&station).err().unwrap().to_string().contains("LTE"));
+    station
+        .coverage
+        .lte
+        .input_file_paths
+        .push(put(&dir, "pair.csv", format!("{HEAD}\n{NEXT}")));
+    check(&station).unwrap();
+    let (summary, draft) = run(&station).unwrap();
+    assert_eq!(
+        draft.destinations(&station),
+        std::slice::from_ref(&summary.workbook_file)
+    );
+    assert!(!Path::new(&summary.workbook_file).exists());
+    station.coverage.template_path.clear();
+    assert!(run(&station).is_err());
+    assert!(!Path::new(&summary.workbook_file).exists());
+}
+
+#[test]
+fn report_review_rejects_duplicate_area_operators_and_occupied_station_cells() {
+    let dir = tempdir().unwrap();
+    let mut c = protocol(&dir);
+    let check = |c: &Config, expected: &str| {
+        let e = measurements::inspect(c, &[], &|_| {}, &Cancellation::default()).unwrap_err();
+        assert_eq!(
+            e.downcast_ref::<measurements::CoverageInput>(),
+            Some(&measurements::CoverageInput::Template)
+        );
+        assert!(format!("{e:#}").contains(expected), "{e:#}");
+    };
+    let mut book = umya_spreadsheet::reader::xlsx::read(&c.coverage.template_path).unwrap();
+    book.sheet_mut(0)
+        .unwrap()
+        .cell_mut("C18")
+        .set_value("231/1");
+    umya_spreadsheet::writer::xlsx::write(&book, &c.coverage.template_path).unwrap();
+    check(&c, "Duplicitná sieť 231/1 v tabuľke LTE na riadku 18");
+    c = config(&dir, FIVE);
+    c.mode = Some(Mode::Points);
+    c.coverage.technology = Technology::Sa;
+    c.input_file_paths = vec![c.file_path.clone(), put(&dir, "more.csv", FIVE)];
+    c.coverage.template_path = template(&dir, true);
+    let mut book = umya_spreadsheet::reader::xlsx::read(&c.coverage.template_path).unwrap();
+    book.sheet_mut(0).unwrap().cell_mut("G6").set_formula("1+1");
+    umya_spreadsheet::writer::xlsx::write(&book, &c.coverage.template_path).unwrap();
+    check(&c, "vzorec na riadku 6");
+    assert!(destinations(&c).iter().all(|p| !Path::new(p).exists()));
 }

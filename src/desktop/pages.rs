@@ -1,6 +1,6 @@
 use super::*;
 
-fn grid_like(s: &Source) -> bool {
+pub(super) fn grid_like(s: &Source) -> bool {
     s.schema.as_ref().is_some_and(|s| {
         ["id", "pocetobyv", "xutm", "yutm"]
             .iter()
@@ -214,6 +214,9 @@ impl Desktop {
     }
 
     pub(super) fn file_hint(&self, cx: &App) -> Option<&'static str> {
+        if self.reporting() {
+            return self.protocol_hint(cx);
+        }
         if self.sources.is_empty() {
             return Some("Najprv pridajte meranie CSV.");
         }
@@ -232,17 +235,6 @@ impl Desktop {
                 || self.sources.iter().any(|s| s.path == path || grid_like(s))
             {
                 return Some("Opravte výber merania alebo mriežky.");
-            }
-        }
-        if self.reporting() {
-            if value(self.coverage_field(coverage::File::Template), cx).is_empty() {
-                return Some("Pridajte šablónu XLSX alebo vypnite protokol.");
-            }
-            if self.task == Mode::Area && self.coverage.gsm.is_empty() {
-                return Some("Pridajte GSM alebo vypnite protokol.");
-            }
-            if self.task == Mode::Area && self.needs_lte() && self.coverage.lte.is_empty() {
-                return Some("Pridajte LTE alebo vypnite protokol.");
             }
         }
         if self.task == Mode::Points
@@ -554,22 +546,25 @@ impl Desktop {
     }
 
     pub(super) fn files_page(&self, cx: &Cx) -> Div {
+        if self.reporting() {
+            return self.protocol_inputs(cx);
+        }
         let p = Palette::new(cx);
         let (title, details, sub) = match self.task {
             Mode::Area => (
-                "Pridajte dva druhy súborov",
-                "Merania určia silu signálu. Mriežka určí, do ktorých zón patria.",
-                "CSV s polohou a silou signálu. Môžete pridať viac súborov rovnakej technológie.",
+                "Pridajte meranie a mriežku",
+                "Meranie určí silu signálu. Mriežka priradí body k zónam a doplní počet obyvateľov.",
+                "Pôvodné CSV z prístroja s polohou, sieťou a signálom. Vyberte jednu technológiu. Pri 5G NSA doplňte aj samostatný súbor LTE.",
             ),
             Mode::Coverage => (
                 "Pridajte merania z jazdy",
-                "Na vyhodnotenie trasy alebo štvorcov stačí meranie s polohou.",
-                "Vyberte jeden alebo viac súborov rovnakej technológie. Pri častiach jednej jazdy záleží na poradí.",
+                "Úseky alebo štvorce vytvoríme z polôh v meraní. Mriežku netreba.",
+                "Pôvodné CSV s polohou, sieťou a signálom rovnakej technológie. Časti jazdy pridajte v poradí. Pri 5G NSA treba aj časy a samostatný súbor LTE.",
             ),
             Mode::Points => (
                 "Pridajte súbor pre každé stanovište",
-                "Každé miesto sa vyhodnotí samostatne.",
-                "Z prijatých polôh určíme stred stanovišťa. Započítame body v zadanom polomere.",
+                "Z polôh v každom súbore určíme stred a vyhodnotíme body v zadanom polomere.",
+                "Jeden pôvodný súbor CSV s polohou, sieťou a signálom za každé miesto. Pri 5G NSA pridajte aj dvojice LTE v rovnakom poradí.",
             ),
             Mode::Frequencies => (
                 "Pridajte merania LTE alebo 5G",
@@ -642,10 +637,14 @@ impl Desktop {
             }
         }
         v.when(self.sources.is_empty(), |v| {
-            v.child(note(
-                "Súbory môžete aj presunúť z priečinka priamo do príslušného poľa.",
-                p,
-            ))
+            v.child(
+                row()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(note("Súbory môžete aj presunúť do príslušného poľa.", p))
+                    .child(spring())
+                    .child(self.guide_link(cx)),
+            )
         })
     }
 

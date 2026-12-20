@@ -1,8 +1,28 @@
 100mscript  ·  Skúšky na vymyslených dátach
 
 Rozbaľte celý ZIP do priečinka, do ktorého môžete zapisovať.
-Otvorte 100mscript. Všetky tri skúšky používajú úseky po trase po 100 m.
-Ukážkové CSV sú v priečinku examples.
+Otvorte 100mscript. Všetky tri skúšky nižšie používajú úseky po trase
+po 100 m. Ukážkové CSV sú v priečinku examples.
+
+Čo vybrať na úvode
+
+Zóny a merania zobrazia mapu a pripravia dve CSV. Na obec potrebujete
+meranie a samostatnú mriežku CSV. Na trasu stačí meranie. Pri stanovištiach
+vložte jeden súbor za každé miesto. Pre 5G NSA doplňte aj merania LTE.
+
+Protokoly vyplnia jednu kópiu vzoru Excelu. Začnite priamo pôvodnými
+meraniami z prístroja. Zóny vopred vytvárať nemusíte.
+
+  Obec s LTE      LTE + GSM + mriežka + vzor obce XLSX.
+  Obec s 5G       5G + LTE + GSM + mriežka + vzor obce XLSX.
+  Stanovištia     Jedno LTE alebo 5G za miesto + vzor stanovíšť XLSX.
+  Stanovištia NSA Ku každému 5G patrí jedno LTE v rovnakom poradí.
+                  Vo vzore XLSX má každá sieť aj stĺpec NR.
+
+Vlastnú šablónu a merania pridajte podľa zoznamu na obrazovke.
+Čo má byť v súboroch? vysvetlí potrebné stĺpce. Po kontrole a nastavení
+prahov vyberte Pripraviť protokol. Prezrite náhľad a vyberte Uložiť
+protokol a potom Uložiť XLSX. Pôvodná šablóna ostane nezmenená.
 
 Prvé meranie
 
@@ -40,9 +60,9 @@ Pôvodné zóny
 5. Spustite výpočet. Vznikne päť úsekov, z toho dva doplnené.
    V štatistike budú pre 231/1 dva dobré a tri nevyhovujúce úseky.
 
-Kontrola frekvencií
+Frekvencie LTE + 5G
 
-1. Vyberte Kontrola frekvencií a pridajte oba súbory k meraniam.
+1. Vyberte Frekvencie LTE + 5G a pridajte oba súbory k meraniam.
 2. Pri meranie_lte.csv vyberte LTE, Frequency a PLMN.
    Pri meranie_5g.csv vyberte 5G, SSRef a automatický výber PLMN.
 3. Použite dodané filtre. Skontrolujte dáta. V nastaveniach zadajte

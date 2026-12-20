@@ -67,7 +67,7 @@ fn brand(p: Palette) -> Div {
 use gpui_kit::{Image, ImageFormat, img};
 use std::sync::LazyLock;
 
-static SCENES: LazyLock<[Arc<Image>; 4]> = LazyLock::new(|| {
+pub(super) static SCENES: LazyLock<[Arc<Image>; 4]> = LazyLock::new(|| {
     [
         include_bytes!("../../assets/area.svg").as_slice(),
         include_bytes!("../../assets/route.svg"),
@@ -107,14 +107,27 @@ impl Desktop {
         let mut steps = col().px(px(pad - 6.)).gap_0();
         for (i, (title, sub)) in [
             (
-                "Typ merania",
-                if step == 1 && self.sources.is_empty() {
-                    "Čo ste merali?"
+                "Výber úlohy",
+                if step == 1 {
+                    "Čo chcete vytvoriť?"
                 } else {
                     self.task_name()
                 },
             ),
-            ("Súbory", "Merania a podklady"),
+            (
+                if step == 1 || self.reporting() {
+                    "Podklady"
+                } else {
+                    "Súbory"
+                },
+                if step == 1 {
+                    "Podľa vybranej úlohy"
+                } else if self.reporting() {
+                    "Merania a šablóna"
+                } else {
+                    "Merania a podklady"
+                },
+            ),
             (
                 "Kontrola dát",
                 if warnings {
@@ -131,16 +144,32 @@ impl Desktop {
                 "Nastavenia",
                 if self.frequency() {
                     "Frekvencie a pásma"
+                } else if self.compact {
+                    "Prahy signálu"
                 } else {
                     "Podmienky pokrytia"
                 },
             ),
             (
-                "Výsledky",
-                if !current && self.result.is_some() {
+                if step == 1 {
+                    "Výstup"
+                } else if self.reporting() {
+                    "Protokol"
+                } else {
+                    "Výsledky"
+                },
+                if step == 1 {
+                    "CSV alebo XLSX"
+                } else if !current && self.result.is_some() {
                     "Predošlý výpočet"
                 } else if self.unsaved() {
-                    "Čakajú na uloženie"
+                    "Na uloženie"
+                } else if self.reporting() {
+                    if self.result.is_some() {
+                        "Uložené XLSX"
+                    } else {
+                        "Uloženie XLSX"
+                    }
                 } else {
                     "Mapa a výstupy"
                 },
@@ -226,7 +255,11 @@ impl Desktop {
                     .pt(px(if self.compact { 22. } else { 34. }))
                     .child(brand(p))
                     .child(
-                        label(if self.unsaved() {
+                        label(if step == 1 {
+                            "VÝBER ÚLOHY"
+                        } else if self.reporting() {
+                            "PROTOKOL XLSX"
+                        } else if self.unsaved() {
                             "ROZPRACOVANÉ"
                         } else if self.result.is_some() {
                             "VYHODNOTENIE"
@@ -268,10 +301,18 @@ impl Desktop {
                 self.page != Page::Welcome || !self.sources.is_empty(),
                 |v| {
                     v.child(
-                        action("reset", Glyph::Plus, "Nové meranie")
-                            .ghost()
-                            .disabled(self.locked())
-                            .on_click(cx.listener(|a, _, _, cx| a.ask_reset(false, cx))),
+                        action(
+                            "reset",
+                            Glyph::Plus,
+                            if self.reporting() {
+                                "Nový protokol"
+                            } else {
+                                "Nové meranie"
+                            },
+                        )
+                        .ghost()
+                        .disabled(self.locked())
+                        .on_click(cx.listener(|a, _, _, cx| a.ask_reset(false, cx))),
                     )
                 },
             )
@@ -310,136 +351,21 @@ impl Desktop {
             )
     }
 
-    fn welcome(&self, cx: &Cx) -> Div {
-        let p = Palette::new(cx);
-        let small = self.compact;
-        let h = if small { 94. } else { 116. };
-        let mut page = col().gap(px(if small { 10. } else { 14. })).child(
-            intro(
-                "Čo chcete vyhodnotiť?",
-                if self.sources.is_empty() {
-                    "Vyberte, kde ste merali signál. Potom vám ukážeme, ktoré súbory potrebujete."
-                } else {
-                    "Pridané merania zostanú v zozname. Po výbere úlohy skontrolujte potrebné podklady."
-                },
-                p,
-            )
-            .mb_2(),
-        );
-        page = self.offer_preset(page, cx);
-        for (i, (mode, title, subtitle, bg, ink)) in [
-            (
-                Mode::Area,
-                "Obec alebo územie",
-                "Koľko zón a obyvateľov je pokrytých?",
-                0xe9f7ef,
-                0x00775a,
-            ),
-            (
-                Mode::Coverage,
-                "Trasa alebo štvorce",
-                "Ktoré úseky cesty alebo vlastné štvorce sú pokryté?",
-                0xebf4fb,
-                0x2165b4,
-            ),
-            (
-                Mode::Points,
-                "Stanovištia",
-                "Aký signál je na konkrétnych miestach?",
-                0xfff5e5,
-                0xc3531d,
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let shade = Hsla::from(rgb(bg));
-            let ink = Hsla::from(rgb(ink));
-            let tile = row()
-                .w_full()
-                .h(px(h))
-                .gap(px(if small { 20. } else { 28. }))
-                .rounded(px(16.))
-                .p_2()
-                .pr_5()
-                .border_1()
-                .border_color(p.line)
-                .hover(move |v| v.border_color(ink).bg(p.panel))
-                .child(
-                    row()
-                        .rounded(px(11.))
-                        .justify_center()
-                        .bg(shade)
-                        .w(px((h - 18.) * 1.65))
-                        .h(px(h - 18.))
-                        .flex_shrink_0()
-                        .child(img(SCENES[i].clone()).size_full()),
-                )
-                .child(
-                    col()
-                        .flex_1()
-                        .gap_1()
-                        .child(heading(title).text_color(p.ink).text_size(px(if small {
-                            17.
-                        } else {
-                            19.
-                        })))
-                        .child(note(subtitle, p).text_size(px(14.5))),
-                )
-                .child(
-                    row()
-                        .size(px(35.))
-                        .justify_center()
-                        .rounded_full()
-                        .bg(shade)
-                        .child(icon(Glyph::ArrowRight, 19., ink)),
-                );
-            page = page.child(
-                Button::new(("coverage-mode", mode as usize - 2))
-                    .ghost()
-                    .compact()
-                    .p_0()
-                    .w_full()
-                    .h(px(h))
-                    .rounded(px(16.))
-                    .accessibility_label(format!("{title} · {subtitle}"))
-                    .child(tile)
-                    .on_click(cx.listener(move |a, _, _, cx| a.choose(mode, cx))),
-            );
-        }
-        page.child(rule(p).mt(px(if small { 5. } else { 12. })))
-            .child(
-                col()
-                    .gap_1()
-                    .child(label("Ďalšie nástroje").text_color(p.subtle))
-                    .child(
-                        row()
-                            .gap_3()
-                            .child(
-                                action(("mode", 1usize), Glyph::Radio, "Kontrola frekvencií")
-                                    .ghost()
-                                    .text_color(p.accent)
-                                    .tooltip(
-                                        "Skontrolovať nosné frekvencie LTE a 5G zo stĺpca v Hz",
-                                    )
-                                    .on_click(
-                                        cx.listener(|a, _, _, cx| a.choose(Mode::Frequencies, cx)),
-                                    ),
-                            )
-                            .child(
-                                action(("mode", 0usize), Glyph::Grid2x2, "Pôvodné zóny")
-                                    .ghost()
-                                    .text_color(p.accent)
-                                    .tooltip("Zachovať pôvodný spôsob výpočtu aj výstupné CSV")
-                                    .on_click(cx.listener(|a, _, _, cx| a.choose(Mode::Zones, cx))),
-                            ),
-                    ),
-            )
-    }
-
     fn progress_page(&self, j: &Job, cx: &Cx) -> Div {
         let p = Palette::new(cx);
         let (heading, sub) = match j.operation {
+            Operation::Check if self.reporting() => (
+                "Kontrolujem podklady protokolu",
+                "Overujem šablónu Excelu, dáta a priradenie sietí.",
+            ),
+            Operation::Calculate if self.reporting() => (
+                "Pripravujem protokol",
+                "Po výpočte si prezriete hodnoty v kópii šablóny.",
+            ),
+            Operation::Save if self.reporting() => (
+                "Ukladám protokol",
+                "Ukladám vyplnenú kópiu XLSX. Vstupná šablóna zostane zachovaná.",
+            ),
             Operation::Check => (
                 "Kontrolujem údaje",
                 "Overujem súbory a priradenia bez zápisu výsledkov.",
@@ -503,24 +429,29 @@ impl Desktop {
         let p = Palette::new(cx);
         let title = if self.closing {
             "Ukončiť aplikáciu?"
+        } else if self.reporting() {
+            "Začať nový protokol?"
         } else {
             "Začať nové meranie?"
         };
         let sub = if self.closing {
             "Po zatvorení sa neuložené výsledky stratia."
+        } else if self.reporting() {
+            "Vymažú sa iba podklady a výsledok tohto protokolu. Ostatné úlohy a súbory na disku zostanú zachované."
         } else {
             "Zoznam súborov a výber na mape sa vyprázdnia. Súbory na disku zostanú nezmenené."
         };
         col()
             .gap_4()
             .child(intro(title, sub, p))
-            .when(self.unsaved(), |v| {
-                v.child(notice("Výsledky ste ešte neuložili. Ak si ich chcete ponechať, vráťte sa k nim a vyberte Uložiť výsledky.", true, p)).child(
+            .when(self.closing && self.any_unsaved(), |v| v.child(self.pending_links(cx)))
+            .when(!self.closing && self.unsaved(), |v| {
+                v.child(notice(if self.reporting() { "Protokol ste ešte neuložili. Ak si ho chcete ponechať, vráťte sa a vyberte Uložiť protokol." } else { "Výsledky ste ešte neuložili. Ak si ich chcete ponechať, vráťte sa k nim a vyberte Uložiť výsledky." }, true, p)).child(
                     row().child(
                         self.jump(
                             "reset-review",
                             Glyph::ChartColumn,
-                            "Vrátiť sa k výsledkom",
+                            if self.reporting() {"Vrátiť sa k protokolu"} else {"Vrátiť sa k výsledkom"},
                             Page::Results,
                             cx,
                         )
@@ -556,7 +487,26 @@ impl Desktop {
     fn problem(&self, message: &str, cx: &Cx) -> Div {
         let p = Palette::new(cx);
         let detail = message.to_string();
+        let display = if self.reporting() && self.page == Page::Files {
+            self.concise_input_error(message, cx)
+        } else {
+            detail.clone()
+        };
         let advice = match self.page {
+            Page::Files if self.reporting() && self.error_part.is_some() => match self.error_part {
+                Some(protocol::Part::Template) => {
+                    "V riadku Šablóna protokolu vyberte Vymeniť a zvoľte správny vzor XLSX."
+                }
+                Some(protocol::Part::Grid) => {
+                    "Skontrolujte kód obce alebo vymeňte mriežku za CSV so stredmi zón v UTM 34N."
+                }
+                _ => {
+                    "Pri označenom meraní vyberte Upraviť. Skontrolujte súbor, jeho stĺpce a nastavenia merania."
+                }
+            },
+            Page::Output if self.reporting() => {
+                "Zvoľte iný názov kópie XLSX alebo zatvorte otvorený výstup v Exceli. Protokol zostal v aplikácii."
+            }
             Page::Output => {
                 "Zatvorte otvorený výstup v Exceli alebo zvoľte iný názov a skúste znova. Výpočet zostal v aplikácii."
             }
@@ -577,7 +527,7 @@ impl Desktop {
                 col()
                     .flex_1()
                     .gap_1()
-                    .child(label(detail.clone()).text_color(p.error))
+                    .child(label(display).text_color(p.error))
                     .child(note(advice, p)),
             )
             .child(
@@ -629,11 +579,19 @@ impl Desktop {
                         .child(note(hint, p));
                 } else {
                     v = v.child(
-                        action("inspect", Glyph::ArrowRight, "Skontrolovať dáta")
-                            .large()
-                            .primary()
-                            .disabled(self.locked())
-                            .on_click(cx.listener(|a, _, w, cx| a.check(w, cx))),
+                        action(
+                            "inspect",
+                            Glyph::ArrowRight,
+                            if self.reporting() {
+                                "Skontrolovať podklady"
+                            } else {
+                                "Skontrolovať dáta"
+                            },
+                        )
+                        .large()
+                        .primary()
+                        .disabled(self.locked())
+                        .on_click(cx.listener(|a, _, w, cx| a.check(w, cx))),
                     );
                 }
             }
@@ -695,7 +653,15 @@ impl Desktop {
             Page::Settings => {
                 if self.unsaved() {
                     v = v.child(
-                        note("Nový výpočet nahradí neuložený výsledok.", p).text_color(p.warn),
+                        note(
+                            if self.reporting() {
+                                "Nahradíte neuložený protokol."
+                            } else {
+                                "Nový výpočet nahradí neuložený výsledok."
+                            },
+                            p,
+                        )
+                        .text_color(p.warn),
                     );
                 }
                 v = v.child(
@@ -703,7 +669,13 @@ impl Desktop {
                         "process",
                         Glyph::Play,
                         if self.checked_now(cx).is_some_and(|c| c.accepted) {
-                            "Vypočítať výsledky"
+                            if self.reporting() {
+                                "Pripraviť protokol"
+                            } else {
+                                "Vypočítať výsledky"
+                            }
+                        } else if self.reporting() {
+                            "Skontrolovať a pripraviť"
                         } else {
                             "Skontrolovať a vypočítať"
                         },
@@ -734,9 +706,17 @@ impl Desktop {
                             "paths",
                             Glyph::Download,
                             if !same {
-                                "Uložiť pôvodný výpočet"
+                                if self.reporting() {
+                                    "Uložiť pôvodný protokol"
+                                } else {
+                                    "Uložiť pôvodný výpočet"
+                                }
                             } else if done.saved.is_empty() {
-                                "Uložiť výsledky"
+                                if self.reporting() {
+                                    "Uložiť protokol"
+                                } else {
+                                    "Uložiť výsledky"
+                                }
                             } else {
                                 "Uložiť znova"
                             },
@@ -772,7 +752,11 @@ impl Desktop {
                             action(
                                 "confirm-replace",
                                 Glyph::FileOutput,
-                                "Prepísať uvedené súbory",
+                                if self.reporting() {
+                                    "Prepísať tento súbor"
+                                } else {
+                                    "Prepísať uvedené súbory"
+                                },
                             )
                             .large()
                             .primary()
@@ -785,6 +769,8 @@ impl Desktop {
                             Glyph::Download,
                             if self.error.is_some() {
                                 "Skúsiť znova"
+                            } else if self.reporting() {
+                                "Uložiť XLSX"
                             } else {
                                 "Uložiť súbory"
                             },
@@ -944,7 +930,7 @@ impl Render for Desktop {
                 }
             }))
             .on_action(cx.listener(|a, _: &Quit, _, cx| {
-                if a.unsaved() && !a.locked() {
+                if a.any_unsaved() && !a.locked() {
                     a.ask_reset(true, cx);
                 } else if !a.locked() {
                     cx.quit()

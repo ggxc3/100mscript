@@ -2,7 +2,7 @@
 
 [Spustenie](../README.md) · [Pôvodné zóny a frekvencie](spracovanie.md) · [Príklady](../examples/AKO_ZACAT.txt)
 
-Z meracieho systému vyexportujte CSV so súradnicami GPS. Na úvodnej obrazovke vyberte, kde ste merali. Pôvodný záznam ROMES bez exportu sa priamo nenačítava. Vstupom pre nový protokol sú vždy jednotlivé merania.
+Z meracieho systému vyexportujte CSV so súradnicami GPS. Na úvodnej obrazovke vyberte **Zóny a merania** pre mapu a CSV alebo [**Protokoly**](#protokoly-v-exceli) pre vyplnený Excel. Pôvodný záznam ROMES bez exportu sa priamo nenačítava. Vstupom pre nový protokol sú vždy jednotlivé merania.
 
 | Čo ste merali | Čo vybrať | Čo predstavuje jedno miesto |
 |---|---|---|
@@ -11,17 +11,17 @@ Z meracieho systému vyexportujte CSV so súradnicami GPS. Na úvodnej obrazovke
 | Obec, územie alebo obyvateľstvo | **Obec alebo územie** | Jedno ID z dodanej mriežky UTM 34N so stredmi po 100 m. |
 | Konkrétne miesta | **Stanovištia** | Jeden hlavný CSV súbor. Pri NSA je k nemu možné priradiť jeden súbor LTE. |
 
-Na kontrolu frekvencií a okrajov pásma slúži samostatný režim **Kontrola frekvencií**. Na zopakovanie staršieho výpočtu vrátane starých stĺpcov a dopĺňania meraní vyberte **Pôvodné zóny**.
+Na kontrolu frekvencií a okrajov pásma slúži samostatný režim **Frekvencie LTE + 5G**. Na zopakovanie staršieho výpočtu vrátane starých stĺpcov a dopĺňania meraní vyberte **Pôvodné zóny**.
 
-## Ako začať
+## Zóny a merania
 
 1. V **Súboroch** pridajte hlavné merania jednej technológie. Skontrolujte voľbu **GSM**, **LTE**, **5G SA** alebo **5G NSA**. Pri rozpoznanom 5G sa ponúkne SA. Ak má byť pokrytie podmienené LTE, zvoľte NSA a pridajte aj príslušné LTE.
-2. Pri obci pridajte mriežku. Kód obce obmedzí výber na zhodu so stĺpcom `KOD_OBEC` vrátane úvodných núl. Prázdny kód zahrnie všetky navštívené zóny. Ak potrebujete protokol, zapnite **Vyplniť šablónu Excelu** a pridajte podklady podľa [typu šablóny](#protokoly-v-exceli). Názov obce v protokole výber zón neovplyvňuje. Samotné CSV môžete vyhodnotiť aj s vypnutým protokolom.
+2. Pri obci pridajte mriežku. Kód obce obmedzí výber na zhodu so stĺpcom `KOD_OBEC` vrátane úvodných núl. Prázdny kód zahrnie všetky navštívené zóny.
 3. Na [mape meraní](mapa.md) overte polohu. Pri území zapnite **Zóny** a kliknite na štvorec. Skontrolujte ID, kód obce a počet obyvateľov. Výber na mape nemení zoznam navštívených zón.
 4. Stlačte **Skontrolovať dáta**. Pri pokrytí sa najprv skontrolujú poloha, výkon a ďalšie požadované polia. Pri určovaní siete sa uplatnia pravidlá. Aj prázdne MCC a MNC môže filter doplniť. Ak po priradení chýba platná sieť, riadok sa vyradí. Čas a priestor môžu následne obmedziť použité merania.
 5. Pri nepriradených riadkoch porovnajte frekvenciu s **Filtre → Podmienky**. Pri rozsahu sa spodná hranica započítava, horná sa vylučuje. Program skúša dostupné vypnuté pravidlá po jednom. Návrh ukáže iba pri jednoznačnom priradení. Zapnutie pravidla môže zmeniť aj iné siete. Po opakovanej kontrole je možné zmenu vrátiť. Voľba **Započítať zdieľanie siete** zachová aj pôvodného operátora, ak bol platný.
 6. V **Nastaveniach** skontrolujte prahy pre každú použitú technológiu. Východiskové hodnoty sú −110 dBm a pri LTE a 5G aj SINR −5 dB. Pri 5G vyberte dvojicu výkonu a kvality z rovnakého druhu signálu. Ak sú v CSV napríklad úplné dvojice SS_PBCH aj SSS, automatický výber uprednostní SS_PBCH.
-7. Po výpočte vo **Výsledkoch** prepínajte **Vonku** a **Vnútri**. Kliknutím na sieť otvoríte výsledkovú mapu. Režim **Spolu** pridá pôvodné polohy pred vyradením riadkov a aplikovaním pravidiel. Na uloženie CSV a prípadnej kópie XLSX vyberte **Uložiť výsledky → Uložiť súbory**.
+7. Po výpočte vo **Výsledkoch** prepínajte **Vonku** a **Vnútri**. Kliknutím na sieť otvoríte výsledkovú mapu. Režim **Spolu** pridá pôvodné polohy pred vyradením riadkov a aplikovaním pravidiel. Na uloženie oboch CSV vyberte **Uložiť výsledky → Uložiť súbory**.
 
 ### Príklad obce
 
@@ -119,7 +119,13 @@ Na celkové hodnoty použi `*_stats.csv`. Obsahuje počty aj percentá po techno
 
 ## Protokoly v Exceli
 
-Vyber vstupnú šablónu `.xlsx`. Program vyplní kópiu prvého hárka v novom zošite, pôvodná šablóna ostane nezmenená. Oba výstupy CSV sa vytvoria aj pri zapnutom Exceli. Pri protokole obce zahŕňajú aj doplnkové technológie. Pri nesprávnej šablóne alebo zrušení pred ukladaním sa nenahradia ani CSV.
+Na úvode vyberte **Protokoly → Protokol obce** alebo **Protokol stanovíšť**. Každý postup má svoje vlastné podklady. Použite **pôvodné merania CSV z prístroja**. Výsledkové CSV so zónami ani súhrn štatistík sem nepatria. Ak máte v zónach vhodné hlavné merania, môžete ich výslovne prevziať cez **Prevziať hlavné merania zo zón**. Filtre, stĺpce, časové obmedzenia a prahy si skontrolujte osobitne.
+
+1. Zvoľte hlavné meranie **LTE**, **5G SA** alebo **5G NSA**. Zoznam povinných riadkov sa prispôsobí. Počítadlo sleduje druhy podkladov. V jednom riadku meraní môžete mať viac súborov.
+2. Pre **obec** vždy vložte aj mriežku CSV a jednu šablónu obce XLSX. Pole **Meraná obec** vyplní názov v zošite. Územie obmedzuje iba **Kód obce** podľa `KOD_OBEC`, aj s prípadnými úvodnými nulami. Bez kódu sa spracujú všetky navštívené zóny. Pre **stanovištia** pridajte iba merania podľa tabuľky a jednu šablónu stanovíšť XLSX. Pri NSA skontrolujte poradie každej dvojice.
+3. Vyberte **Skontrolovať podklady**. Ak aplikácia označí riadok, cez **Upraviť** zmeníte zoznam meraní a cez **Vymeniť** zmeníte mriežku alebo šablónu. Pri doplnkovom LTE a GSM sú v rozbalenom riadku aj voľby kontroly stĺpcov.
+4. Po kontrole overte prahy a vyberte **Pripraviť protokol**. Náhľad vychádza z riadkov skutočne vyplnených v kópii prvého hárka. Pri stanovištiach ukáže najviac päť miest, v zošite sú všetky vyhodnotené miesta. Skontrolujte aj prípadné upozornenia.
+5. Cez **Uložiť protokol → Uložiť XLSX** uložíte jeden nový zošit. Predvolene vznikne vedľa prvého hlavného merania. Zdrojová šablóna aj CSV ostanú zachované. Pre mapu prejdite do **Výberu úlohy** a vyberte príslušnú úlohu z časti **Zóny a merania**.
 
 | Variant | Hlavné meranie | Doplnkové CSV | Význam tabuľky 5G |
 |---|---|---|---|
@@ -139,7 +145,7 @@ Tabuľky `GSM`, `LTE` a `5G NR` sú pod sebou. Pod každou hlavičkou v rovnakom
 
 **Šablóna stanovíšť** má hlavičku `Dátum`. Pod ňou sa zapisujú jednotlivé miesta v poradí vstupov. Prvé štyri stĺpce obsahujú dátum, čas, zemepisnú šírku a dĺžku. V riadku nad hlavičkou sú od piateho stĺpca dvojice samostatných buniek MCC a MNC. Pod každú skupinu patria RSRP v dBm, SINR v dB, frekvencia v MHz a iba pri NSA aj `yes` alebo `no`.
 
-Ak časť sietí v šablóne chýba, aplikácia na to upozorní a ponechá ich v CSV. Nejednoznačné označenia, duplicitné siete, prekrývajúce sa oblasti a pokus prepísať vzorec vyvolajú chybu. Spoločný súčet sa určí raz na tabuľku. Program kontroluje aj zámenu šablón podľa rozpoznateľných názvov stĺpcov. Pri šablóne bez názvov stĺpcov rozhoduje tvoj výber typu protokolu. Pri prvom použití vlastnej šablóny skontroluj hodnoty, formátovanie a prípadné ďalšie vzorce v Exceli.
+Ak v šablóne chýba sieť, aplikácia ju vypíše v upozornení. Do zošita vyplní len siete uvedené v šablóne. Nejednoznačné označenia, duplicitné siete, prekrývajúce sa oblasti a pokus prepísať vzorec vyvolajú chybu. Spoločný súčet sa určí raz na tabuľku. Program kontroluje aj zámenu šablón podľa rozpoznateľných názvov stĺpcov. Pri šablóne bez názvov stĺpcov rozhoduje tvoj výber typu protokolu. Pri prvom použití vlastnej šablóny skontroluj hodnoty, formátovanie a prípadné ďalšie vzorce v Exceli.
 
 ## Ako skontrolovať výsledok pred odovzdaním
 
@@ -157,7 +163,7 @@ Na prvé porovnanie s ručne skontrolovaným meraním stačí malý výrez. Vybe
 
 ## Dávkové spracovanie
 
-Príkaz `measure konfiguracia.json` môžeš spúšťať aj bez rozhrania. Cesty sa vyhodnocujú vzhľadom na pracovný priečinok. Pri úspechu CLI automaticky nahradí existujúce exporty. Výsledok JSON obsahuje `coverage_stats`, `diagnostics` a cesty k výstupom. V `diagnostics` sú aj počty nepriradených meraní, dôvody a upozornenia. V kombinovanom protokole sú počty za všetky načítané vstupy.
+Príkaz `measure konfiguracia.json` môžeš spúšťať aj bez rozhrania. Pre kompatibilitu so staršími dávkami sa so šablónou naďalej vytvoria dve CSV aj XLSX. Pri protokole obce zahŕňajú CSV aj doplnkové technológie. Cesty sa vyhodnocujú vzhľadom na pracovný priečinok. Pri úspechu CLI automaticky nahradí existujúce exporty. Výsledok JSON obsahuje `coverage_stats`, `diagnostics` a cesty k výstupom. V `diagnostics` sú aj počty nepriradených meraní, dôvody a upozornenia. V kombinovanom protokole sú počty za všetky načítané vstupy.
 
 ### Trasa 5G NSA s overením cez LTE
 
