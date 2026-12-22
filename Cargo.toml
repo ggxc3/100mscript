@@ -1,6 +1,6 @@
 [package]
 name = "measure-desktop"
-version = "0.6.2"
+version = "0.6.3"
 edition = "2024"
 rust-version = "1.100.1"
 description = "100mscript – spracovanie meraní mobilných sietí"
