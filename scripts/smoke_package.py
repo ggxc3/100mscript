@@ -3,6 +3,7 @@
 import argparse
 import csv
 import json
+import mmap
 from pathlib import Path
 import platform
 import shutil
@@ -30,6 +31,18 @@ def pe64(path, subsystem):
         require(struct.unpack_from("<H", pe, 4)[0] == 0x8664, "Expected AMD64")
         require(struct.unpack_from("<H", pe, 24)[0] == 0x20B, "Expected PE32+")
         require(struct.unpack_from("<H", pe, 24 + 68)[0] == subsystem, f"Wrong subsystem in {path}")
+
+
+def embedded_freemap(desktop):
+    # Check the final executable byte for byte. A build from a checkout
+    # with missing data or a stale map should never pass the portable test.
+    with desktop.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as app:
+        for n in range(9):
+            part = ROOT / f"assets/freemap/freemap-{n}.zip"
+            require(zipfile.is_zipfile(part), f"Invalid Freemap data: {part.name}")
+            require(app.find(part.read_bytes()) >= 0, f"Missing offline map: {part.name}")
+        tunnels = (ROOT / "assets/tunely.json").read_bytes().rstrip()
+        require(tunnels and app.find(tunnels) >= 0, "Missing tunnel overlay")
 
 
 def examples(exe, root, version):
@@ -94,14 +107,17 @@ def check(windows):
         if windows:
             assets = root
             exe = root / "measure.exe"
-            pe64(root / "100mscript.exe", 2)
+            desktop = root / "100mscript.exe"
+            pe64(desktop, 2)
             pe64(exe, 3)
         else:
             subprocess.run(["ditto", "-x", "-k", path, root], check=True)
             app = root / "100mscript.app"
             subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
             assets = app / "Contents/Resources"
+            desktop = app / "Contents/MacOS/100mscript"
             exe = root / "measure"
+        embedded_freemap(desktop)
         for name in ("filters", "filtre_5G"):
             originals = sorted((ROOT / name).glob("*.txt"))
             require(len(originals) == 4, name)
@@ -111,10 +127,10 @@ def check(windows):
                     "pokrytie.json", "zony.json", "frekvencie.json"}
         require({f.name for f in (root / "examples").iterdir()} == expected, "Unexpected example set")
         if windows and sys.platform != "win32":
-            print(f"{path.name}: ZIP, PE and resources passed. Windows execution skipped on this host.")
+            print(f"{path.name}: ZIP, PE, offline Freemap and resources passed. Windows execution skipped on this host.")
         else:
             examples(exe, root, version)
-            print(f"{path.name}: archive, resources, CLI, three example exports and filter discovery passed.")
+            print(f"{path.name}: archive, offline Freemap, resources, CLI, three example exports and filter discovery passed.")
 
 
 if __name__ == "__main__":

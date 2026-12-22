@@ -12,21 +12,16 @@ Pre mapu zvoľte na úvode **Zóny a merania**. Pri protokoloch môžete vybrať
 
 V kroku **Výsledky** vyberte riadok siete alebo **Pozrieť na mape**. Odtiaľ môžete prepnúť na **Spolu**. Ak je tlačidlo nedostupné, skontroluj, či výpočet vytvoril aspoň jeden bod a či sa nezmenili vstupné súbory alebo mapovanie stĺpcov. Po úprave CSV na disku použi kruhovú šípku pri nadpise a výpočet zopakuj. Aplikácia pri čítaní porovnáva cesty, nastavenia importu, veľkosť a čas poslednej úpravy súborov. Zmeny obsahu so zachovanou veľkosťou a časom úpravy takto nemusí rozpoznať.
 
-## Ako zmeniť podklad
+## Freemap Slovensko
 
-V riadku **Podklad** si vyberte mapu. Body, hranice, výsledky a rozpracovaný výber času ostanú zachované aj pri zmene podkladu.
+Mapa je súčasťou aplikácie. Otvára sa automaticky a funguje **aj pri prvom spustení bez internetu**. Rovnaký podklad sa používa pri importe meraní, výbere času, kontrole zón aj prezeraní výsledkov. Netreba ho vopred sťahovať, zapínať ani ukladať po okresoch.
 
-| Voľba | Čo sa zobrazí |
-|---|---|
-| **Freemap → Zapnúť Freemap** | Farebná mapa Freemap Outdoor s reliéfom, vrstevnicami, cestami a trasami. Vyžaduje internet. Názvy sú súčasťou obrázkov. |
-| **Offline** | Vstavaná mapa Slovenska. Funguje aj bez pripojenia. Tlačidlo **Názvy** skryje alebo zobrazí texty. |
-| **Bez mapy** | Vidíte len údaje, prípadne zóny a pomocnú mriežku. |
+- **Priblížte sa kolieskom** nad miestom, ktoré vás zaujíma. Postupne sa zobrazia ďalšie cesty, železnice, turistické trasy, potoky, vrstevnice, budovy, zastávky a orientačné body. Ikona zemegule zobrazí celé Slovensko. Kláves **0** vás vráti k bodom.
+- **Tunely** zvýrazní tunely fialovou čiarou a označí portály. Pri výbere času môžete kliknúť aj na čiaru. [Ako skontrolovať prejazd](#prejazd-tunelom).
+- **Názvy** skryje alebo zobrazí popisy a orientačné značky. Ak sa na jednom mieste stretáva veľa názvov, prednosť dostanú body merania a výber prejazdu.
+- **Zóny a mriežka** vychádzajú z údajov úlohy. Pri výpočte pre obec alebo územie stále treba dodať požadovanú mriežku. Podklad Freemap neposkytuje počty obyvateľov pre výpočet pokrytia.
 
-Mapa sa prvýkrát otvorí v režime **Offline**. Voľba **Freemap** najprv vysvetlí pripojenie. Až po potvrdení sa aplikácia pripojí na server Freemap. Z požadovaných častí mapy vie prevádzkovateľ určiť prezeranú oblasť a priblíženie. Súbory, jednotlivé GPS záznamy, časy, siete a výsledky aplikácia neodosiela. Po odchode z online mapy sa opäť použije offline podklad.
-
-**Ak Freemap neodpovedá**, pokračujte na offline mape. Tlačidlo **Skúsiť znova** obnoví pripojenie. Pri hlásení o obmedzení počtu požiadaviek skúste pripojenie neskôr. Na prepnutie podkladu nemusíte opakovať výpočet.
-
-**Pred nasadením** žiada Freemap vývojárov [vopred kontaktovať prevádzkovateľa](https://www.freemap.sk/?tip=exports) na freemap@freemap.sk. Online mapa © Freemap Slovakia a [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright). Pri mape vidíte aj zdroj výškopisu pre zobrazenú oblasť. Pri viacerých zdrojoch prejdite myšou nad **Výškopis** a kliknutím otvoríte [zoznam zdrojov](https://outdoor.tiles.freemap.sk/licenses).
+Pri posúvaní ani približovaní aplikácia neposiela polohu, zobrazenú oblasť, merania ani výsledky na server. Kliknutím na údaje o autoroch vpravo dole otvoríte v prehliadači všeobecnú stránku zdroja alebo licencie bez súradníc.
 
 ## Prvá skúška
 
@@ -93,30 +88,37 @@ Skontroluj výber CSV a siete na pravej strane. Počet preskočených GPS zahŕ�
 
 ## Podklad Slovenska
 
-V režime **Offline** aplikácia vykresľuje orientačný podklad z lokálneho súboru zabudovaného v programe. Pri pohybe po mape ani pri priblížení sa nesťahujú dlaždice a polohy sa neposielajú na mapový server. Klik na údaj o autoroch otvorí v prehliadači všeobecnú stránku licencie bez súradníc. Pri väčšom oddialení vidíte sídla, lesy a hlavné cesty. Po priblížení sa pridajú ulice, rieky a potoky, polia, lúky, parky, športoviská, obytné a priemyselné plochy. V detaile vidno aj pôdorysy budov, chodníky, zastávky a názvy vybraných orientačných bodov. Mimo Slovenska alebo v miestach bez zvolených prvkov môže zostať pozadie prázdne. Geometria ciest je zjednodušená a neovplyvňuje zarovnanie meraní ani výpočet.
+Aplikácia obsahuje mapu z [vektorového exportu Freemap Slovensko V5](https://www.freemap.sk/?tip=exports) z 22. decembra 2026. Zo zvolených prvkov skladá vlastný svetlý a tmavý podklad. Reliéf je orientačné tieňovanie odvodené z vrstevníc. Vzhľad a rozsah detailov sa môžu líšiť od webovej mapy Freemap Outdoor. Letecké snímky ani živé vrstvy nie sú súčasťou tejto mapy. Za hranicami Slovenska môže podklad chýbať. Obsah sa aktualizuje s novým zostavením aplikácie.
 
-Mapové údaje © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). Zdrojom je [výrez Slovenska od Geofabrik](https://download.geofabrik.de/europe/slovakia.html) z 18. decembra 2026. Odvodená databáza je rozdelená na [základnú mapu](../assets/slovensko.zip) a [miestny detail](../assets/slovensko-detail.zip). Obe časti sú dostupné pod licenciou [Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/). V každom archíve je aj súbor `ODbL.txt` s pôvodom a kontrolným súčtom vstupu.
+Mapové údaje © [Freemap Slovakia](https://www.freemap.sk/) a [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). [Odvodená databáza](../assets/freemap) je sprístupnená pod licenciou [Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Každý archív obsahuje `ODbL.txt` s pôvodom a kontrolným súčtom vstupu.
 
-Samostatná [vrstva tunelov](../assets/tunely.json) pochádza z rovnakého výrezu pod licenciou ODbL 1.0. Obsahuje vybrané cestné a koľajové línie s označením `tunnel=yes`. Jednotlivé rúry môžu byť zakreslené samostatne. Zoznam sa môže líšiť od aktuálneho online podkladu.
-
-### Online podklad pre vývojára
-
-Aplikácia číta cez HTTPS iba [zoznam zdrojov](https://outdoor.tiles.freemap.sk/licenses) a viditeľné XYZ dlaždice Freemap Outdoor. Používa vlastný `User-Agent` s názvom a verziou, priblíženia 5 až 18 a na hustých displejoch variant `@2x`. Údaje z hlavičky `X-Attribution` priradí k názvom zdrojov. V pamäti uchováva obrázky pre aktuálny pohľad a využije ich pri prekrývaní výrezov. Neprednačítava susedné oblasti a nevytvára diskový archív. Pri ďalšom priblížení nad úroveň 18 sa zväčší podklad, merania sa naďalej kreslia podľa vlastných súradníc.
+[Vrstva na výber tunelov](../assets/tunely.json) pochádza z [výrezu Geofabrik](https://download.geofabrik.de/europe/slovakia.html) z 18. decembra 2026 pod licenciou ODbL 1.0. Obsahuje vybrané cestné a koľajové línie s označením `tunnel=yes`. Samostatné rúry môžu byť zakreslené osobitne. Táto vrstva zachováva oba portály aj pri prechode cez okraje dlaždíc. Preto sa zoznam zvýraznených tunelov môže líšiť od základnej kresby.
 
 ### Obnova podkladu pre vývojára
 
-Bežné zostavenie používa hotový archív. Pri obnove stiahni [pôvodný verejný výrez](https://download.geofabrik.de/europe/slovakia/slovakia-261218.osm.pbf) a priprav samostatné prostredie Python 3.12. Použitý vstup má SHA-256 `0df38aa2d6a5be429f948fa69ed95e7fbf7d88f4fe6fe128cd1587ee3a8c4097`.
+Bežné zostavenie používa pripravené archívy v `assets/freemap/`. Pri obnove rozbaľte [mapu Slovensko V5](https://download.freemap.sk/LocusMap/freemapV5-slovakia.zip) mimo repozitára. Freemap na rovnakej adrese priebežne vydáva novšie dáta. Použitý súbor `freemapV5-slovakia.osm.map` má SHA-256 `f22150c3d0b9e37fe24209b37b04b95e73bdbf3c3e747eac9af1e30498cbd7b3`.
+
+```sh
+cargo run --locked --release --no-default-features --example build_freemap -- \
+    /cesta/freemapV5-slovakia.osm.map target/nova-mapa
+cp target/nova-mapa/freemap-*.zip assets/freemap/
+cargo test --locked --no-default-features --example build_freemap
+cargo test --locked --all-features --bin 100mscript offline_archive
+```
+
+[Generátor](../scripts/freemap/main.rs) potrebuje prázdny alebo nový výstupný priečinok. Po aktualizácii skontrolujte dátum zdroja, nové kontrolné súčty a zobrazenie miest aj tunelov. Aplikáciu potom zostavte znova. Podklad sa do nej vkladá pri kompilácii.
+
+[Formát](../src/desktop/map/basemap/format.rs) používa EPSG:5514. Dlaždice majú názov `úroveň/x/y`. Úrovne 0 až 2 obsahujú prehľad Slovenska, regióny a ulice. Úroveň 3 dopĺňa budovy, chodníky a body záujmu. Úroveň 4 obsahuje jemné vrstevnice. Úrovne 5 až 7 obsahujú tieňovanie, úroveň 8 predpočítané plochy pri pohľade na celé Slovensko. Súbor `ODbL.txt` je v každej časti rovnaký.
+
+Každý vektorový záznam obsahuje typ prvku, dĺžku názvu UTF-8 v bajtoch a počet vrcholov v poradí `<BBH`. Za názvom je prvý bod ako dvojica `<HH` od juhozápadného rohu dlaždice. Ďalšie dvojice sú rozdiely súradníc voči predchádzajúcemu bodu, kódované pomocou ZigZag po sedembitových skupinách od najmenej významnej. Najvyšší bit bajtu označuje pokračovanie. Prstence plôch sa uzatvárajú pri kreslení. [Čítačka a skúška archívu](../src/desktop/map/basemap.rs) kontrolujú všetky dlaždice.
+
+### Obnova zvýraznenia tunelov
+
+Stiahnite [pôvodný verejný výrez](https://download.geofabrik.de/europe/slovakia/slovakia-261218.osm.pbf) a pripravte samostatné prostredie Python 3.12. Použitý vstup má SHA-256 `0df38aa2d6a5be429f948fa69ed95e7fbf7d88f4fe6fe128cd1587ee3a8c4097`.
 
 ```sh
 python3.12 -m venv .venv-map
 .venv-map/bin/python -m pip install osmium==4.4.0 pyproj==3.8.0 shapely==2.2.0
-.venv-map/bin/python scripts/build_basemap.py slovakia-261218.osm.pbf assets/slovensko.zip
-cargo test --locked --all-features --bin 100mscript offline_archive
+.venv-map/bin/python scripts/build_tunnels.py slovakia-261218.osm.pbf assets/tunely.json
 cargo test --locked --all-features --bin 100mscript tunnel
 ```
-
-Na samostatnú obnovu tunelov doplňte k príkazu generátora `--tunnels-only`. Súbor `tunely.json` vznikne vedľa zadaného archívu. Obsahuje pôvod údajov, licenciu a neorezané línie v EPSG:5514.
-
-[Generátor](../scripts/build_basemap.py) prevedie vybrané prvky do EPSG:5514. Názov dlaždice je `úroveň/x/y`. Úrovne 0, 1, 2 majú stranu 524288, 65536 a 8192 m rozdelenú na 32768 jednotiek. Druhý archív generátor pomenuje príponou `-detail.zip`. Obsahuje úroveň 3, ktorá dopĺňa úroveň 2 pri priblížení od 0,32 obrazového bodu na meter. Detail má dlaždice so stranou 2048 m rozdelenou na 8192 jednotiek.
-
-Každý záznam obsahuje typ prvku, dĺžku názvu UTF-8 v bajtoch a počet vrcholov v poradí `<BBH`. Za názvom je prvý bod ako dvojica `<HH` od juhozápadného rohu dlaždice. Ďalšie dvojice sú rozdiely súradníc voči predchádzajúcemu bodu, kódované pomocou ZigZag a po sedembitových skupinách od najmenej významnej. Najvyšší bit bajtu označuje pokračovanie. Prstence plôch sa uzatvárajú pri kreslení. Typy prvkov určuje poradie konštánt v generátore. [Čítačka a skúška archívu](../src/desktop/map/basemap.rs) kontrolujú všetky dlaždice.

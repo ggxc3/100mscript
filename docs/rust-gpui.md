@@ -22,8 +22,9 @@ Vstupné body `src/main.rs` a `src/cli.rs` používajú rovnakú knižnicu `meas
 | `src/desktop/preset.rs` | Jedna voliteľná sada číselných parametrov v používateľskom priečinku. Zápis až na vyžiadanie do `100mscript/parametre-v1.json` pod `%LOCALAPPDATA%` alebo `~/Library/Application Support`. Neobsahuje konfiguráciu vstupov ani výsledky. |
 | `src/observations.rs`, `src/overview.rs` | Čítanie GPS bodov po riadkoch a výsledkové vrstvy zo skutočných rozhodnutí pri exporte |
 | `src/desktop/map.rs`, `src/desktop/map/` | [Mapa](mapa.md), ovládanie, náhľad mriežky, tunely, výber času a podrobnosti bodov |
-| `src/desktop/map/freemap.rs`, `src/desktop/map/freemap/` | Voliteľný podklad Freemap Outdoor. Dlaždice viditeľnej oblasti sa na pozadí prepočítajú do S-JTSK. Výber aj výpočty používajú pôvodnú geometriu. |
-| `assets/slovensko.zip`, `assets/slovensko-detail.zip`, `assets/tunely.json`, `scripts/build_basemap.py` | Vstavaná mapa Slovenska a línie tunelov z OSM v S-JTSK. Obnova z pôvodného výrezu je voliteľná. |
+| `src/desktop/map/basemap.rs`, `src/desktop/map/basemap/` | Freemap Slovensko bez internetu. Podklad v S-JTSK sa kreslí po dlaždiciach pod meraniami, hranicami zón a výberom času. |
+| `assets/freemap/`, `scripts/freemap/` | Archívy so vektorovými prvkami a reliéfom, generátor z exportu Freemap V5 Slovensko. [Obnova mapy](mapa.md#obnova-podkladu-pre-vývojára). |
+| `assets/tunely.json`, `scripts/build_tunnels.py` | Samostatné línie tunelov z OSM pre výber prejazdu pri oboch portáloch. |
 | `src/desktop` | Natívne rozhranie GPUI cez `gpui-kit`, dialógy `rfd`, asynchrónny náhľad a spracovanie |
 | `assets` | Zdrojová ikona, ikony pre macOS a Windows a kresba pre úvodnú obrazovku |
 | `tests`, `src/desktop/tests.rs` | Regresné scenáre verejného API, CLI a virtuálne okná GPUI |

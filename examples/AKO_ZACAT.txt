@@ -71,9 +71,12 @@ Frekvencie LTE + 5G
    zámerne odlišné MNC. Podľa PLMN sa opraví na 1. V prvom úseku vyhrá
    PCI 32 a v stĺpci Ostatne_PCI zostane 31.
 
-Podklad Slovenska je zabudovaný priamo v aplikácii a funguje offline.
+Freemap Slovensko funguje aj pri prvom spustení bez internetu.
+Priblížte mapu, aby sa zobrazili budovy, chodníky a vrstevnice.
+Názvy a zvýraznenie tunelov sa dajú vypnúť nad mapou.
+© Freemap Slovakia · https://www.freemap.sk/
 © OpenStreetMap contributors · ODbL 1.0 · https://www.openstreetmap.org/copyright
-Údaje poskytol Geofabrik. Zdroj podkladu a návod na obnovu nájdete na
+Línie tunelov pochádzajú z výrezu Geofabrik. Zdroje údajov nájdete na
 https://github.com/ggxc3/100mscript/blob/main/docs/mapa.md
 
 Príkazový riadok

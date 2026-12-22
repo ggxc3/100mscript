@@ -51,9 +51,9 @@ Nástroj `measure` ukladá výstupy priamo pri výpočte. Existujúci JSON so š
 
 Otvorte **Súbory → Čas → Vybrať na mape** alebo stlačte **Časový výrez** na mape výsledkov. Kliknite na dva body a skontrolujte zvýraznené merania. Po potvrdení cez **Použiť časový výrez** sa pri ďalšom výpočte vynechá označený čas vrátane oboch hraníc. Na trase sa vynechajú celé dotknuté úseky. [Návod pre opakované prejazdy a úpravu výrezu](docs/mapa.md#výber-časového-výrezu).
 
-Nad mapou môžete zvoliť **Freemap → Zapnúť Freemap** pre podrobnú online mapu s reliéfom, **Offline** pre vstavanú mapu Slovenska alebo **Bez mapy** pre samotné údaje. Pri Freemap uvidí server prezeranú oblasť. CSV, Excel aj výpočty zostávajú v počítači. [Voľba podkladu a podmienky Freemap](docs/mapa.md#ako-zmeniť-podklad).
+**Freemap Slovensko** je súčasťou aplikácie. Merania, výsledky, zóny aj výber času sa otvoria na rovnakej mape aj pri prvom spustení bez internetu. Pri priblížení sa pridajú ulice, budovy, turistické trasy a vrstevnice. [Čo uvidíte na mape](docs/mapa.md#freemap-slovensko).
 
-Na oboch mapách môžete zapnúť **Tunely**. V režime **Časový výrez** skúste kliknúť na názov alebo na fialovú čiaru tunela. Ak sú pri oboch portáloch vhodné merania, aplikácia navrhne začiatok a koniec. Skontrolujte prejazd pred potvrdením. [Ako funguje návrh času](docs/mapa.md#prejazd-tunelom).
+**Tunely** zvýrazní portály a priebeh tunela. V režime **Časový výrez** skúste kliknúť na názov alebo na fialovú čiaru tunela. Ak sú pri oboch portáloch vhodné merania, aplikácia navrhne začiatok a koniec. Skontrolujte prejazd pred potvrdením. [Ako funguje návrh času](docs/mapa.md#prejazd-tunelom).
 
 | Akcia | macOS | Windows |
 |---|---|---|

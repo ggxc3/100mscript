@@ -19,7 +19,11 @@ class SourcePackage(unittest.TestCase):
                 "src/main.rs", "src/lib.rs", "src/cli.rs", "tests/regression.rs",
                 "assets/icon.icns", "assets/icon.ico", "assets/icon.png",
                 "assets/area.svg", "assets/route.svg", "assets/points.svg", "assets/hills.svg",
-                "assets/slovensko.zip", "scripts/build_basemap.py", "docs/mapa.md",
+                "assets/tunely.json", "scripts/build_tunnels.py", "docs/mapa.md",
+                *(f"assets/freemap/freemap-{n}.zip" for n in range(9)),
+                *(f"scripts/freemap/{name}.rs" for name in
+                  ("main", "features", "geometry", "mapsforge", "overview", "relief")),
+                "src/desktop/map/basemap/format.rs",
                 "examples/meranie_lte.csv", "examples/meranie_5g.csv",
                 "examples/pokrytie.json", "examples/zony.json", "examples/frekvencie.json",
                 "examples/AKO_ZACAT.txt",
@@ -28,6 +32,8 @@ class SourcePackage(unittest.TestCase):
                 "data/measurements.csv", "data/results/audit.json", "data/notes.txt",
                 "examples/meranie_lte_zones.csv", "examples/own.csv", "examples/custom.json",
                 "examples/meranie_lte_zones.xlsx", "docs/private.docx",
+                "assets/freemap/own.zip", "assets/freemap/freemap-private.zip",
+                "assets/freemap/freemapV5-slovakia.osm.map",
                 "assets/other.zip", "assets/other.svg", "assets/icon.old", "docs/private.md", "docs/private.txt",
                 "measurements.csv", "my-config.json", "scripts/__pycache__/test.pyc",
             }

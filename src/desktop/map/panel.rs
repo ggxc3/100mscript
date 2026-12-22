@@ -1188,7 +1188,7 @@ impl Desktop {
             .child(self.background_controls(p, cx))
             .child(self.map_surface(p, cx))
             .child(self.map_legend(p, cx).min_h(px(28.)))
-            .child(self.map_hint(p, cx).min_h(px(24.)));
+            .child(self.map_hint(p).min_h(px(24.)));
         col()
             .flex_1()
             .min_h_0()

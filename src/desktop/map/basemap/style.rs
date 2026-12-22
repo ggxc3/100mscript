@@ -14,11 +14,22 @@ pub(super) struct Drawing {
     pub view: View,
     pub dark: bool,
     shapes: Vec<(gpui_kit::Path, Hsla)>,
+    land_count: usize,
     labels: Vec<Label>,
 }
 
 fn color(dark: bool, day: u32, night: u32) -> Hsla {
     rgb(if dark { night } else { day }).into()
+}
+
+pub(super) fn land_color(kind: Kind, dark: bool) -> u32 {
+    let (day, night) = match kind {
+        Urban => (0xedece7, 0x273238),
+        Wood => (0xbcdcbf, 0x214335),
+        Lake => (0xa6d7ef, 0x1d4665),
+        _ => unreachable!("not an overview land type"),
+    };
+    if dark { night } else { day }
 }
 
 fn stroke(width: f32) -> PathBuilder {
@@ -39,10 +50,11 @@ impl Drawing {
             view,
             dark: p.dark,
             shapes: Vec::new(),
+            land_count: 0,
             labels: Vec::new(),
         };
         for f in features {
-            if !clip.intersects(f.extent) {
+            if !clip.intersects(f.extent) || (f.kind == Rail && scale < 0.003) {
                 continue;
             }
             let point = match f.kind {
@@ -51,12 +63,19 @@ impl Drawing {
                 Village => Some((2, 0.021)),
                 Suburb => Some((3, 0.06)),
                 District => Some((4, 0.17)),
-                Landmark => Some((7, 0.38)),
-                Transit => Some((10, 0.85)),
+                Peak => Some((5, 0.032)),
+                Saddle => Some((6, 0.08)),
+                Church | Viewpoint => Some((7, 0.25)),
+                Locality => Some((7, 0.30)),
+                Landmark => Some((8, 0.38)),
+                Halt | Tower | Spring => Some((9, 0.50)),
+                Transit => Some((10, 0.65)),
+                Address => Some((12, 2.2)),
+                Tree => Some((13, 1.6)),
                 _ => None,
             };
             if let Some((rank, threshold)) = point {
-                if scale >= threshold && !f.name.is_empty() {
+                if scale >= threshold {
                     d.labels.push(Label {
                         rank,
                         at: view.screen(f.path[0]),
@@ -71,13 +90,18 @@ impl Drawing {
         let ink = |day, night| color(p.dark, day, night);
         for (kind, fill) in [
             (Field, ink(0xf2edd8, 0x29302a)),
-            (Urban, ink(0xedece7, 0x273238)),
+            (Urban, rgb(land_color(Urban, p.dark)).into()),
             (Industry, ink(0xe4e1e9, 0x343342)),
             (Meadow, ink(0xdfeccf, 0x2a4034)),
-            (Wood, ink(0xbcdcbf, 0x214335)),
+            (Wood, rgb(land_color(Wood, p.dark)).into()),
+            (Orchard, ink(0xc4dda6, 0x365335)),
             (Park, ink(0xc9e7bc, 0x2f5138)),
+            (Cemetery, ink(0xbbcebd, 0x3e5645)),
+            (Wetland, ink(0xafd6ce, 0x234b49)),
+            (Rock, ink(0xd9d6cb, 0x434646)),
+            (Parking, ink(0xe2dfd8, 0x35444b)),
             (Sport, ink(0xafdbbe, 0x396451)),
-            (Lake, ink(0xa6d7ef, 0x1d4665)),
+            (Lake, rgb(land_color(Lake, p.dark)).into()),
             (Building, ink(0xdad1c4, 0x45535e)),
         ] {
             let layer = &layers[kind as usize];
@@ -105,6 +129,7 @@ impl Drawing {
                 d.add(outline, ink(0xbfb5aa, 0x607079));
             }
         }
+        d.land_count = d.shapes.len();
         // Widths approximate the physical size of streets at residential
         // zoom while keeping the main network legible at country scale.
         let street = (scale * 4.8).clamp(1.05, 14.);
@@ -113,9 +138,39 @@ impl Drawing {
         let road_face = ink(0xfffffe, 0x586673);
         let water = ink(0x8bc9e9, 0x396b90);
         for (kind, width, face, case) in [
+            (Contour10, 0.65, ink(0x967649, 0xccad7c).opacity(0.27), None),
+            (Contour50, 0.8, ink(0x967649, 0xccad7c).opacity(0.39), None),
+            (
+                Contour100,
+                1.05,
+                ink(0x886839, 0xe7be86).opacity(0.48),
+                None,
+            ),
+            (Protected, 1.4, ink(0x4d965e, 0x8dd397).opacity(0.66), None),
+            (
+                Municipality,
+                0.9,
+                ink(0x92899b, 0xbfb1cc).opacity(0.70),
+                None,
+            ),
+            (County, 1.2, ink(0x9a829c, 0xb59dbd), None),
             (Stream, (scale * 1.6).clamp(1., 4.), water, None),
             (River, (scale * 8.).clamp(1.4, 11.), water, None),
             (Border, 1.8, ink(0x96899d, 0x968ba1), None),
+            (Power, 0.9, ink(0x7d8277, 0xa2ada0).opacity(0.60), None),
+            (SkiLift, 1.4, ink(0x766f79, 0xc3bbc5), None),
+            (
+                Bridge,
+                (street + 2.5).min(9.),
+                ink(0x9f9e98, 0x879293),
+                None,
+            ),
+            (
+                Cycleway,
+                (scale * 2.1).clamp(1.0, 3.6),
+                ink(0x67a8a0, 0x76beb5),
+                None,
+            ),
             (
                 Track,
                 (scale * 2.).clamp(0.8, 3.),
@@ -160,15 +215,40 @@ impl Drawing {
                 ink(0xffc28e, 0xab644a),
                 Some(ink(0xe59463, 0x703b29)),
             ),
+            (
+                Tunnel,
+                (scale * 2.4).clamp(1.4, 3.5),
+                ink(0x847787, 0xc8b4cf),
+                None,
+            ),
+            (Bike, 1.6, ink(0x6880ac, 0x91b3da), None),
+            (HikeRed, 1.65, ink(0xd6544d, 0xf18a7e), None),
+            (HikeBlue, 1.65, ink(0x4278bb, 0x80b6f3), None),
+            (HikeGreen, 1.65, ink(0x38855d, 0x67bf89), None),
+            (HikeYellow, 1.65, ink(0xe1ad27, 0xf2cb60), None),
         ] {
             let layer = &layers[kind as usize];
             if layer.is_empty() {
                 continue;
             }
-            let mut surface = stroke(width);
-            let mut edge = case.map(|c| (stroke(width + if scale < 0.08 { 0.8 } else { 1.8 }), c));
-            if scale > 0.42 && matches!(kind, Footway | Track) {
-                surface = surface.dash_array(&[px(4.), px(3.5)]);
+            let line = |w| {
+                if scale < 0.012 {
+                    PathBuilder::stroke(px(w))
+                } else {
+                    stroke(w)
+                }
+            };
+            let mut surface = line(width);
+            let mut edge = case.map(|c| (line(width + if scale < 0.08 { 0.8 } else { 1.8 }), c));
+            let dash = match kind {
+                Footway | Track if scale > 0.42 => Some((4., 3.5)),
+                Protected | Municipality | County => Some((8., 4.)),
+                Bike => Some((2., 4.)),
+                HikeRed | HikeBlue | HikeGreen | HikeYellow | Tunnel => Some((6., 3.)),
+                _ => None,
+            };
+            if let Some((line, gap)) = dash {
+                surface = surface.dash_array(&[px(line), px(gap)]);
             }
             if kind == Rail && scale >= 0.15 {
                 edge = Some((stroke(width + 1.2), face));
@@ -176,8 +256,13 @@ impl Drawing {
             }
             for f in layer {
                 let show_name = !f.name.is_empty()
-                    && (scale >= 0.27
-                        || (matches!(kind, Road | Main | Motorway | River) && scale >= 0.016));
+                    && match kind {
+                        Road | Main | Motorway | River => scale >= 0.016,
+                        Contour100 => scale >= 0.105 && f.extent.span() * view.scale > 120.,
+                        Contour10 | Contour50 | Power | Protected | County | Municipality
+                        | Border => false,
+                        _ => scale >= 0.27,
+                    };
                 let mut best = None;
                 let mut distance = f32::INFINITY;
                 let mut last = None;
@@ -212,12 +297,17 @@ impl Drawing {
                         Main | Motorway | River => 5,
                         Road | Local => 6,
                         Street => 8,
+                        Contour100 => 11,
                         _ => 9,
                     };
                     d.labels.push(Label {
                         rank,
                         at,
-                        name: f.name.clone(),
+                        name: if kind == Contour100 {
+                            format!("{} m", f.name).into()
+                        } else {
+                            f.name.clone()
+                        },
                         kind,
                     });
                 }
@@ -251,19 +341,35 @@ impl Drawing {
         }
     }
 
-    pub fn paint(&self, symbols: Option<&Symbols>, p: Palette, w: &mut Window, cx: &mut App) {
+    pub fn paint(&self, relief: &relief::Shading, p: Palette, w: &mut Window) {
         let frame = self.view.frame;
         w.paint_quad(fill(frame, color(p.dark, 0xf6f5ee, 0x202c2e)));
-        for (path, ink) in &self.shapes {
+        let (land, lines) = self.shapes.split_at(self.land_count);
+        for (path, ink) in land {
             w.paint_path(path.clone(), *ink);
         }
-        let Some(symbols) = symbols else { return };
-        // Reserve the compass. Distribute local landmarks among street
-        // names instead of filling the entire viewport with POIs.
+        relief.paint(self.view, w);
+        for (path, ink) in lines {
+            w.paint_path(path.clone(), *ink);
+        }
+    }
+
+    pub fn paint_labels(
+        &self,
+        symbols: &Symbols,
+        reserved: impl Iterator<Item = Frame>,
+        p: Palette,
+        w: &mut Window,
+        cx: &mut App,
+    ) {
+        let frame = self.view.frame;
+        // The compass and interactive tunnel labels take priority over the
+        // background map, even in places densely covered by contour lines.
         let mut taken = vec![Bounds::new(
             point(frame.right() - px(50.), frame.top()),
             size(px(50.), px(38.)),
         )];
+        taken.extend(reserved);
         let budget = ((f32::from(frame.size.width) * f32::from(frame.size.height) / 15000.)
             as usize)
             .clamp(8, 70);
@@ -279,11 +385,14 @@ impl Drawing {
             if seen.len() >= budget {
                 break;
             }
-            if name.is_empty() || seen.contains(name) || !frame.contains(at) {
+            if !frame.contains(at) || (!name.is_empty() && seen.contains(name)) {
                 continue;
             }
             let place = *rank < 5;
-            let poi = matches!(kind, Landmark | Transit);
+            let poi = matches!(
+                kind,
+                Landmark | Transit | Peak | Saddle | Tower | Halt | Viewpoint | Church | Spring
+            );
             if poi
                 && (landmarks >= budget / 4
                     || (self.view.scale < 1.4 && name.chars().count() > 26)
@@ -294,13 +403,29 @@ impl Drawing {
             }
             let mut style = w.text_style();
             style.color = match kind {
-                Landmark => color(p.dark, 0x784c7c, 0xecc5f1),
-                Transit => color(p.dark, 0x305a93, 0xb6d8ff),
-                River | Stream => color(p.dark, 0x176089, 0xa7daf7),
+                Landmark | Church | Tower => color(p.dark, 0x784c7c, 0xecc5f1),
+                Transit | Halt => color(p.dark, 0x305a93, 0xb6d8ff),
+                River | Stream | Spring => color(p.dark, 0x176089, 0xa7daf7),
+                Peak | Saddle | Contour100 => color(p.dark, 0x77532e, 0xe8c490),
+                Viewpoint | Tree => color(p.dark, 0x386749, 0x9cdba4),
                 _ if place => p.ink,
                 _ => color(p.dark, 0x525e5b, 0xd1dadf),
             };
             let ink = style.color;
+            if name.is_empty() {
+                let box_ = Bounds::new(*at, size(px(1.), px(1.))).dilate(px(7.));
+                if !taken.iter().any(|b| b.intersects(&box_)) && !symbols.intersects(box_) {
+                    dot(
+                        w,
+                        *at,
+                        if *kind == Tree { 2.4 } else { 3.3 },
+                        ink.opacity(0.7),
+                        *kind != Transit,
+                    );
+                    taken.push(box_);
+                }
+                continue;
+            }
             style.font_weight = if place {
                 FontWeight::SEMIBOLD
             } else {
@@ -313,14 +438,23 @@ impl Drawing {
                     0 => 15.,
                     1 => 14.,
                     2..=4 => 12.5,
+                    11.. => 10.,
                     _ => 11.5,
                 }),
                 &[run],
                 None,
             );
             let x = at.x - line.width * 0.5;
-            let mut positions = [if place { -9. } else { -22. }, 10., -38.].into_iter();
+            let mut positions = [
+                if place || *kind == Address { -9. } else { -22. },
+                10.,
+                -38.,
+            ]
+            .into_iter();
             let Some((y, bounds)) = positions.find_map(|dy| {
+                if *kind == Address && dy != -9. {
+                    return None;
+                }
                 let y = at.y + px(dy);
                 let bounds = Bounds::new(
                     point(x - px(4.), y - px(1.)),

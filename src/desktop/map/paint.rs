@@ -191,8 +191,7 @@ struct Scene {
     shapes: bool,
     signal: bool,
     reference: Option<reference::Outlines>,
-    atlas: Option<Rc<RefCell<basemap::Atlas>>>,
-    online: Option<freemap::Picture>,
+    atlas: Rc<RefCell<basemap::Atlas>>,
     tunnels: bool,
     tunnel_labels: Rc<RefCell<tunnels::Labels>>,
 }
@@ -240,7 +239,7 @@ impl Scene {
                 } else if plot.task == Mode::Area && self.raw.is_none() && span < 135. {
                     // Keep the streets and buildings visible below the
                     // comparison layer. Use a stronger colour at town scale.
-                    if self.atlas.is_some() && span >= 32. {
+                    if span >= 32. {
                         if active { 0.34 } else { 0.21 }
                     } else if active {
                         0.94
@@ -266,10 +265,8 @@ impl Scene {
             return;
         }
         let view = self.camera.view(frame);
-        let offline =
-            self.atlas.is_some() && !self.online.as_ref().is_some_and(|pic| pic.covers(view));
         let tunnels = self.tunnels && tunnels::visible(view).next().is_some();
-        let symbols = (self.names && (offline || tunnels)).then(|| {
+        let symbols = self.names.then(|| {
             let mut occupied = basemap::Symbols::new(frame);
             if tunnels {
                 tunnels::reserve(view, &mut occupied);
@@ -294,22 +291,22 @@ impl Scene {
             }
             occupied
         });
-        if offline && let Some(atlas) = &self.atlas {
-            atlas.borrow_mut().paint(view, symbols.as_ref(), p, w, cx);
-        }
-        if let Some(pic) = &self.online
-            && !pic.paint(view, w, p)
-            && !offline
-            && let Some(atlas) = &self.atlas
-        {
-            // A GPU texture allocation can also fail on older hardware.
-            atlas.borrow_mut().paint(view, symbols.as_ref(), p, w, cx);
-        }
-        *self.tunnel_labels.borrow_mut() = if tunnels {
+        self.atlas.borrow_mut().paint(view, p, w);
+        let labels = if tunnels {
             tunnels::paint(view, symbols.as_ref(), p, w, cx)
         } else {
             Vec::new()
         };
+        if let Some(symbols) = &symbols {
+            self.atlas.borrow().paint_labels(
+                symbols,
+                labels.iter().map(|(bounds, _)| *bounds),
+                p,
+                w,
+                cx,
+            );
+        }
+        *self.tunnel_labels.borrow_mut() = labels;
         if let Some(reference) = &self.reference {
             reference.draw(self.raw.as_ref(), view, p, w);
         }
@@ -330,8 +327,7 @@ impl Scene {
                 let full_cell = self.shapes
                     && self.raw.is_none()
                     && plot.task == Mode::Area
-                    && (9.0..if self.atlas.is_some() { 32.0 } else { 135.0 })
-                        .contains(&(view.scale * plot.size_m));
+                    && (9.0..32.0).contains(&(view.scale * plot.size_m));
                 if !full_cell {
                     dot(w, at, radius + 1., p.bg, round);
                     dot(w, at, radius, color, round);
@@ -411,10 +407,6 @@ impl Desktop {
     pub(super) fn map_surface(&self, p: Palette, cx: &Cx) -> impl IntoElement {
         let map = &self.map;
         let frame = map.frame.clone();
-        let online = map.base.online();
-        let request = online
-            .filter(|_| map.reader.is_none() && !self.loading)
-            .map(|layer| layer.on_layout(map.camera, cx));
         let scene = Scene {
             camera: map.camera,
             cut: map
@@ -423,16 +415,15 @@ impl Desktop {
                 .zip(map.raw.as_ref())
                 .map(|(cut, r)| cut.overlay(r)),
             grid: map.grid,
-            names: map.names || online.is_some(),
-            tunnels: map.tunnels && !matches!(map.base, Base::Hidden),
+            names: map.names,
+            tunnels: map.tunnels,
             tunnel_labels: map.tunnel_labels.clone(),
             shapes: map.shapes,
             signal: map.signal,
             inspect_raw: map.inspect_raw,
             reference: (self.can_reference() && map.preview.enabled())
                 .then(|| (&map.preview).into()),
-            atlas: (!matches!(map.base, Base::Hidden)).then(|| map.atlas.clone()),
-            online: online.and_then(|layer| layer.picture.clone()),
+            atlas: map.atlas.clone(),
             raw: map.raw.clone().filter(|_| map.stage != Stage::Results),
             plot: self.plot().filter(|_| map.stage != Stage::Raw).cloned(),
         };
@@ -522,12 +513,7 @@ impl Desktop {
             }))
             .child(
                 canvas(
-                    move |bounds, w, cx| {
-                        frame.set(bounds);
-                        if let Some(request) = request {
-                            request(bounds, w, cx);
-                        }
-                    },
+                    move |bounds, _, _| frame.set(bounds),
                     move |bounds, _, w, cx| scene.paint(bounds, p, w, cx),
                 )
                 .size_full(),
@@ -539,15 +525,13 @@ impl Desktop {
                     .right_2()
                     .child(tag("↑  S", false, p)),
             )
-            .when(!matches!(map.base, Base::Hidden), |v| {
-                v.child(
-                    div()
-                        .absolute()
-                        .bottom(px(3.))
-                        .right_1()
-                        .child(map.base.credit(p)),
-                )
-            })
+            .child(
+                div()
+                    .absolute()
+                    .bottom(px(3.))
+                    .right_1()
+                    .child(basemap::credit(p)),
+            )
             .test_support()
     }
 }

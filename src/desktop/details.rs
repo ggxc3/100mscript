@@ -257,7 +257,7 @@ impl Desktop {
             )))
             .child(note("Merania mobilných sietí sa vyhodnocujú priamo na tomto počítači.", p))
             .child(rule(p))
-            .child(page_title("Mapa", "V režime Spolu vidíte modré body pôvodných meraní nad výsledkom vybranej siete. Koliesko približuje, ťahanie posúva, kláves 0 zobrazí všetky body. Offline funguje bez internetu. Freemap zobrazí reliéf a podrobnú mapu cez internet. Server uvidí zobrazovanú oblasť.", p))
+            .child(page_title("Mapa", "V režime Spolu vidíte modré body pôvodných meraní nad výsledkom vybranej siete. Koliesko približuje, ťahanie posúva, kláves 0 zobrazí všetky body. Freemap Slovensko je v aplikácii a funguje bez internetu. Pri priblížení uvidíte aj budovy a vrstevnice. Nad mapou môžete skryť názvy alebo zvýraznenie tunelov.", p))
             .child(page_title("Časový výrez na mape", "V časti Čas zvoľte Vybrať na mape. Kliknite na dva body alebo na fialovo označený tunel. Ak pri portáloch nájdeme vhodné GPS body, navrhneme oba časy. Skontrolujte prejazd a potvrďte výber. Pri ďalšom výpočte sa čas vynechá vo všetkých sieťach, na trase celé dotknuté úseky.", p))
             .child(
                 Button::new("about-basemap")
