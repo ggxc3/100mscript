@@ -43,8 +43,20 @@ impl InputDetails for Part {
 }
 
 impl Desktop {
+    // Drop the input and its review, keeping the CSVs and any prepared export.
+    pub(super) fn reset_template_after_switch(&mut self, w: &mut Window, cx: &mut Cx) {
+        let template = self.coverage_field(File::Template);
+        if !self.reporting() || template.read(cx).value().is_empty() {
+            return;
+        }
+        template.update(cx, |v, cx| v.set_value("", w, cx));
+        self.checked = None;
+        self.error_part = None;
+        self.flash("Po zmene režimu vyberte šablónu XLSX znova.", cx);
+    }
+
     // The form, missing-input hints and review all use the same list, in
-    // display order. Files for a previously selected technology stay parked.
+    // display order. CSVs for a previously selected technology stay parked.
     pub(super) fn report_parts(&self) -> Vec<Part> {
         let mut parts = vec![Part::Main];
         if self.needs_lte() {
@@ -532,9 +544,12 @@ impl Desktop {
                         .accessibility_label(
                             "Protokol DB · nepokryté zóny a obyvatelia vnútri budov",
                         )
-                        .on_change(cx.listener(|a, b: &bool, _, cx| {
-                            a.coverage.db = *b;
-                            a.change(cx);
+                        .on_change(cx.listener(|a, b: &bool, w, cx| {
+                            if a.coverage.db != *b {
+                                a.coverage.db = *b;
+                                a.reset_template_after_switch(w, cx);
+                                a.change(cx);
+                            }
                         })),
                 );
         }

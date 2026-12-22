@@ -393,6 +393,7 @@ impl Desktop {
                     if a.coverage.technology != kind {
                         a.coverage.clear_span();
                         a.coverage.technology = kind;
+                        a.reset_template_after_switch(w, cx);
                         a.columns[3] = Columns::default();
                         a.rebuild(false, w, cx);
                         a.change(cx);

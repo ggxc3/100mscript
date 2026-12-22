@@ -999,6 +999,17 @@ fn nsa_station_protocol_requires_pairs_and_saves_only_an_xlsx(cx: &mut TestAppCo
             .update(cx, |a, cx| a.add_part(Part::Lte, &[aux], w, cx));
         let c = v.desktop.read(cx).config(cx).unwrap();
         assert_eq!(c.coverage.lte.input_file_paths.len(), 1);
+        w.click(("technology", Technology::Sa as usize), cx);
+        assert_eq!(w.find("Šablóna XLSX").value(), Some(""));
+        assert_eq!(
+            v.desktop.read(cx).file_hint(cx),
+            Some("Pridajte šablónu protokolu v XLSX.")
+        );
+        replace(w, cx, "Šablóna XLSX", template.to_str().unwrap());
+        w.click(("technology", Technology::Nsa as usize), cx);
+        assert_eq!(w.find("Šablóna XLSX").value(), Some(""));
+        replace(w, cx, "Šablóna XLSX", template.to_str().unwrap());
+        assert_eq!(v.desktop.read(cx).config(cx).unwrap(), c);
     });
     let s = v.finished(cx);
     assert_eq!(
@@ -1128,9 +1139,7 @@ fn continuous_drive_order_and_map_selection_follow_the_active_inputs(cx: &mut Te
     });
 }
 
-#[gpui_kit::test]
-fn area_nsa_protocol_from_three_technologies_and_companion_gsm_selection(cx: &mut TestAppContext) {
-    let v = View::open(cx, (1350., 2060.), &["meranie_5g.csv"]);
+fn load_area_protocol(v: &View, cx: &mut TestAppContext) -> PathBuf {
     let input = |name: &str, data: &str| {
         let path = v.files.path().join(name);
         std::fs::write(&path, data).unwrap();
@@ -1196,9 +1205,85 @@ fn area_nsa_protocol_from_three_technologies_and_companion_gsm_selection(cx: &mu
         w.render_frame(cx);
         replace(w, cx, "Meraná obec", "Test");
         v.desktop.update(cx, |a, cx| {
-            a.add_part(protocol::Part::Template, &[template], w, cx)
+            a.add_part(
+                protocol::Part::Template,
+                std::slice::from_ref(&template),
+                w,
+                cx,
+            )
         });
     });
+    template
+}
+
+#[gpui_kit::test]
+fn area_protocol_switch_requires_a_new_template_and_keeps_measurements(cx: &mut TestAppContext) {
+    use protocol::Part;
+    let v = View::open(cx, (1280., 1080.), &["meranie_5g.csv"]);
+    let template = load_area_protocol(&v, cx);
+    let original = std::fs::read(&template).unwrap();
+    v.check(cx);
+    v.frame(cx, |w, cx| {
+        w.click(("step", 1usize), cx);
+        w.click(("technology", Technology::Nsa as usize), cx);
+        let before = v.desktop.read(cx).checked_now(cx).unwrap().config.clone();
+        let reselect = |w: &mut Window, cx: &mut App| {
+            let app = v.desktop.read(cx);
+            assert_eq!(
+                app.file_hint(cx),
+                Some("Pridajte šablónu protokolu v XLSX.")
+            );
+            assert!(app.checked.is_none() && app.error.is_none());
+            assert!(
+                w.try_find(("remove-part", Part::Template as usize))
+                    .is_none()
+            );
+            assert!(w.try_find("inspect").is_none());
+            v.desktop.update(cx, |a, cx| {
+                a.add_part(Part::Template, std::slice::from_ref(&template), w, cx)
+            });
+        };
+        w.click(("technology", Technology::Sa as usize), cx);
+        reselect(w, cx);
+        w.click("Protokol DB", cx);
+        reselect(w, cx);
+        w.click("Protokol DB", cx);
+        reselect(w, cx);
+        w.click(("technology", Technology::Nsa as usize), cx);
+        reselect(w, cx);
+        assert_eq!(v.desktop.read(cx).config(cx).unwrap(), before);
+    });
+    v.check(cx);
+    assert_eq!(std::fs::read(template).unwrap(), original);
+}
+
+#[gpui_kit::test]
+fn switching_to_lte_preserves_the_prepared_nsa_workbook(cx: &mut TestAppContext) {
+    let v = View::open(cx, (1280., 1080.), &["meranie_5g.csv"]);
+    load_area_protocol(&v, cx);
+    v.settings(cx);
+    v.calculate(cx);
+    v.frame(cx, |w, cx| {
+        w.click(("step", 1usize), cx);
+        w.click(("technology", Technology::Lte as usize), cx);
+        let app = v.desktop.read(cx);
+        assert!(value(app.coverage_field(coverage::File::Template), cx).is_empty());
+        assert!(app.unsaved() && !app.current_result(cx));
+        w.click(("step", 4usize), cx);
+        w.click("paths", cx);
+    });
+    let summary = v.export(cx);
+    assert!(
+        summary
+            .workbook_file
+            .ends_with("_protokol_obec_5g_nsa.xlsx")
+    );
+}
+
+#[gpui_kit::test]
+fn area_nsa_protocol_from_three_technologies_and_companion_gsm_selection(cx: &mut TestAppContext) {
+    let v = View::open(cx, (1350., 2060.), &["meranie_5g.csv"]);
+    load_area_protocol(&v, cx);
     // The protocol can use its own measurements to choose a cut, without
     // switching workspaces or depending on an earlier map of the results.
     v.frame(cx, |w, cx| {
@@ -1917,6 +2002,18 @@ fn wrong_template_returns_to_correct_row_and_retains_the_other_files(cx: &mut Te
         assert!(a.result.is_none());
         assert!(w.try_find("copy-error").is_some());
         assert_eq!(a.sources.len(), 1);
+        w.click(("technology", Technology::Sa as usize), cx);
+        let a = v.desktop.read(cx);
+        assert!(a.error.is_none() && a.error_part.is_none());
+        assert!(
+            w.try_find(("remove-part", Part::Template as usize))
+                .is_none()
+        );
+        w.click(("technology", Technology::Lte as usize), cx);
+        assert_eq!(
+            v.desktop.read(cx).file_hint(cx),
+            Some("Pridajte šablónu protokolu v XLSX.")
+        );
         v.desktop
             .update(cx, |a, cx| a.add_part(Part::Template, &[template], w, cx));
         assert!(v.desktop.read(cx).error.is_none());

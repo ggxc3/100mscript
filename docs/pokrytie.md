@@ -128,6 +128,8 @@ Na úvode vyberte **Protokoly → Protokol obce** alebo **Protokol stanovíšť*
 4. Po kontrole overte prahy a vyberte **Pripraviť protokol**. Náhľad vychádza z riadkov skutočne vyplnených v kópii prvého hárka. Pri stanovištiach ukáže najviac päť miest, v zošite sú všetky vyhodnotené miesta. Skontrolujte aj prípadné upozornenia.
 5. Cez **Uložiť protokol → Uložiť XLSX** uložíte jeden nový zošit. Predvolene vznikne vedľa prvého hlavného merania. Zdrojová šablóna aj CSV ostanú zachované. Pre mapu prejdite do **Výberu úlohy** a vyberte príslušnú úlohu z časti **Zóny a merania**.
 
+**Pri zmene technológie alebo prepnutí voľby Protokol DB** vyberte šablónu XLSX znova. Aplikácia zruší jej výber vo formulári. Súbor na disku, pridané merania, mriežka aj pripravený výsledok zostanú zachované.
+
 | Variant | Hlavné meranie | Doplnkové CSV | Význam tabuľky 5G |
 |---|---|---|---|
 | Obec, LTE | LTE | GSM | Vyhovujúce LTE s kladným NR. V štatistikách je táto časť označená `NR z LTE`. |
