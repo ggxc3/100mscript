@@ -1160,10 +1160,21 @@ fn area_nsa_protocol_from_three_technologies_and_companion_gsm_selection(cx: &mu
         sheet.cell_mut((1u32, i as u32 + 1)).set_value_string(*key);
     }
     for (i, tech) in [(6u32, "GSM"), (12, "LTE"), (18, "5G NR")] {
-        sheet.cell_mut((1u32, i)).set_value_string(tech);
-        sheet.cell_mut((1u32, i + 1)).set_value_string("231/1");
         sheet
-            .cell_mut((1u32, i + 2))
+            .cell_mut((1u32, i))
+            .set_value_string(format!("Vyhodnotenie pokrytia {tech}"));
+        sheet.cell_mut((1u32, i + 1)).set_value_string("231/1");
+        // The middle table uses the v7 layout. The outer two keep
+        // their total below the operators.
+        let total = if i == 12 {
+            sheet.add_merge_cells("A12:D12");
+            sheet.add_merge_cells("E12:H12");
+            (5u32, i)
+        } else {
+            (1u32, i + 2)
+        };
+        sheet
+            .cell_mut(total)
             .set_value_string("Celkový počet zón 100x100m/obyvateľov");
     }
     umya_spreadsheet::writer::xlsx::write(&book, &template).unwrap();
@@ -1188,6 +1199,21 @@ fn area_nsa_protocol_from_three_technologies_and_companion_gsm_selection(cx: &mu
             a.add_part(protocol::Part::Template, &[template], w, cx)
         });
     });
+    // The protocol can use its own measurements to choose a cut, without
+    // switching workspaces or depending on an earlier map of the results.
+    v.frame(cx, |w, cx| {
+        w.click("time", cx);
+        w.click("time-map", cx);
+    });
+    v.frame(cx, |w, cx| {
+        assert!(w.find("map-file").visible());
+        v.click_fix("meranie_5g.csv", 0, w, cx);
+        v.click_fix("meranie_5g.csv", 2, w, cx);
+        w.click("cut-apply", cx);
+        assert!(v.desktop.read(cx).reporting());
+        assert_eq!(v.desktop.read(cx).config(cx).unwrap().time_windows.len(), 1);
+        w.click(("delete-time", 0usize), cx);
+    });
     v.settings(cx);
     v.frame(cx, |w, cx| {
         w.click("Použiť SCHPower pre GSM", cx);
@@ -1211,6 +1237,7 @@ fn area_nsa_protocol_from_three_technologies_and_companion_gsm_selection(cx: &mu
     assert_eq!(sh.cell("B7").unwrap().value_number(), Some(0.5));
     assert_eq!(sh.cell("F7").unwrap().value_number(), Some(0.1));
     assert_eq!(sh.cell("F19").unwrap().value_number(), Some(0.9));
+    assert_eq!(sh.cell("I12").unwrap().value(), "2/100");
     assert_eq!(sh.cell("B20").unwrap().value(), "2/100");
 }
 
@@ -1382,6 +1409,11 @@ fn map_accepts_gps_only_and_a_broken_source_does_not_hide_valid_points(cx: &mut 
         assert!(v.desktop.read(cx).config(cx).is_err());
         w.click("map-next", cx);
         w.click("map-next", cx);
+        assert!(w.find("map-reading").label().unwrap().contains("gps2.csv"));
+        w.click("map-time", cx);
+        assert_eq!(w.find("cut-apply").disabled(), Some(true));
+        assert!(w.try_find("cut-count").is_none());
+        w.click("map-back", cx);
         assert!(w.find("map-reading").label().unwrap().contains("gps2.csv"));
     });
 }
@@ -2086,4 +2118,207 @@ fn changing_protocol_technology_detects_wrong_files_and_keeps_other_inputs(
         assert_eq!(a.columns[3].names(cx)["rsrp"], "SSS-RSRP");
         assert_eq!(a.coverage.lte, [lte.to_string_lossy()]);
     });
+}
+
+impl View {
+    fn click_fix(&self, name: &str, index: usize, w: &mut Window, cx: &mut App) {
+        let path = self.files.path().join(name);
+        let fix = engine::read_observations(
+            &engine::MapInput {
+                path: path.to_str().unwrap().into(),
+                ..Default::default()
+            },
+            &Default::default(),
+        )
+        .unwrap()
+        .points[index];
+        let at = self.desktop.read(cx).screen_at((fix.east, fix.north));
+        let surface = w.find("map-surface").bounds();
+        assert!(surface.contains(&at));
+        w.click_at("map-surface", at - surface.origin, cx);
+    }
+}
+
+#[gpui_kit::test]
+fn time_picker_excludes_the_exact_fixes_in_reverse_order_and_preserves_a_cancelled_edit(
+    cx: &mut TestAppContext,
+) {
+    let name = "meranie_5g.csv";
+    let v = View::open(cx, (990., 640.), &[name]);
+    let file = v.files.path().join(name);
+    let csv = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("14:00:01;", "14:00:01.123;")
+        .replace("14:00:12;", "14:00:12.040;")
+        .replace("14:00:36;", "14:00:12.041;");
+    std::fs::write(&file, &csv).unwrap();
+    v.frame(cx, |w, cx| {
+        w.click(("step", 0usize), cx);
+        w.click(("mode", 0usize), cx);
+        w.click(("geometry", 1usize), cx);
+        w.click("time", cx);
+        w.click("time-map", cx);
+    });
+    v.frame(cx, |w, cx| {
+        assert_eq!(w.find("cut-apply").disabled(), Some(true));
+        assert!(w.try_find("map-results").is_none());
+        v.click_fix(name, 2, w, cx);
+        assert_eq!(w.find("cut-apply").disabled(), Some(true));
+        v.click_fix(name, 1, w, cx);
+        assert!(w.find("cut-apply").visible());
+        assert_eq!(w.find("cut-count").label(), Some("2 z 4"));
+        w.click("map-names", cx);
+        assert_eq!(w.find("cut-count").label(), Some("2 z 4"));
+        w.click("cut-apply", cx);
+        let app = v.desktop.read(cx);
+        assert_eq!(app.page, Page::Time);
+        let windows = app.config(cx).unwrap().time_windows;
+        assert_eq!(
+            windows,
+            [TimeWindow {
+                start: "10.09.2026 14:00:01.123".into(),
+                end: "10.09.2026 14:00:12.040".into()
+            }]
+        );
+        w.click(("time-edit-map", 0usize), cx);
+    });
+    v.frame(cx, |w, cx| {
+        v.click_fix(name, 3, w, cx);
+        w.click("map-back", cx);
+        assert_eq!(v.desktop.read(cx).page, Page::Time);
+        assert_eq!(w.find(("time-input", 0usize)).value(), Some("14:00:01.123"));
+        assert_eq!(w.find(("time-input", 1usize)).value(), Some("14:00:12.040"));
+    });
+    let summary = v.finished(cx);
+    assert_eq!(summary.excluded_measurements, 2);
+    assert_eq!(std::fs::read_to_string(file).unwrap(), csv);
+}
+
+#[gpui_kit::test]
+fn time_picker_from_results_restores_view_and_recalculates_whole_segments(cx: &mut TestAppContext) {
+    let name = "meranie_5g.csv";
+    let v = View::open(cx, (1240., 828.), &[name]);
+    v.settings(cx);
+    v.calculate(cx);
+    let pos = v.frame(cx, |w, cx| {
+        w.click("results-map", cx);
+        w.click("map-next", cx);
+        w.click("map-zoom-in", cx);
+        let pos = v.desktop.read(cx).map_position(1);
+        w.click("map-time", cx);
+        pos
+    });
+    v.frame(cx, |w, cx| {
+        w.click("map-fit", cx);
+        v.click_fix(name, 2, w, cx);
+        w.click("map-back", cx);
+        assert!(w.find("map-results").visible());
+        assert_eq!(v.desktop.read(cx).map_position(1), pos);
+        assert!(v.desktop.read(cx).current_result(cx));
+        w.click("map-time", cx);
+        w.click("map-fit", cx);
+        v.click_fix(name, 2, w, cx);
+        v.click_fix(name, 2, w, cx);
+        w.click("cut-apply", cx);
+        let app = v.desktop.read(cx);
+        assert_eq!(app.page, Page::Time);
+        assert!(!app.current_result(cx));
+        assert_eq!(app.result.as_ref().unwrap().summary.excluded_zones, 0);
+    });
+    v.settings(cx);
+    v.calculate(cx);
+    v.frame(cx, |_, cx| {
+        let app = v.desktop.read(cx);
+        let s = &app.result.as_ref().unwrap().summary;
+        assert_eq!((s.excluded_zones, s.excluded_measurements), (1, 1));
+    });
+}
+
+#[gpui_kit::test]
+fn time_picker_handles_repeated_visits_missing_times_and_changed_csv(cx: &mut TestAppContext) {
+    let v = View::open(cx, (990., 640.), &[]);
+    let name = "visits.csv";
+    let file = v.files.path().join(name);
+    let csv = "Lat;Lon;UTC\n48.14;17.100;2026-09-10T12:00:02.321Z\n48.14;17.100;2026-09-10T12:00:01.000Z\n48.14;17.102;\n48.14;17.104;2026-09-10T12:00:04.007Z\n";
+    std::fs::write(&file, csv).unwrap();
+    v.frame(cx, |w, cx| {
+        w.click(("coverage-mode", 0usize), cx);
+        v.desktop
+            .update(cx, |a, cx| a.add(List::Main, vec![file.clone()], w, cx));
+    });
+    v.frame(cx, |w, cx| {
+        w.click("raw-map", cx);
+        w.click("map-time", cx);
+    });
+    v.frame(cx, |w, cx| {
+        v.click_fix(name, 2, w, cx);
+        v.click_fix(name, 0, w, cx);
+        assert_eq!(w.find("cut-apply").disabled(), Some(true));
+        w.click(("cut-next", 0usize), cx);
+        v.click_fix(name, 3, w, cx);
+        w.click("cut-reset", cx);
+        assert_eq!(w.find("cut-apply").disabled(), Some(true));
+        v.click_fix(name, 0, w, cx);
+        v.click_fix(name, 3, w, cx);
+        std::fs::write(&file, format!("{csv}\n")).unwrap();
+        w.click("cut-apply", cx);
+        assert!(v.desktop.read(cx).timings.is_empty());
+        assert_eq!(w.find("cut-apply").disabled(), Some(true));
+        w.click("cut-refresh", cx);
+    });
+    v.frame(cx, |w, cx| {
+        v.click_fix(name, 0, w, cx);
+        w.click(("cut-next", 0usize), cx);
+        v.click_fix(name, 3, w, cx);
+        w.click("cut-apply", cx);
+        let app = v.desktop.read(cx);
+        assert_eq!(
+            app.timings[0].applied(cx).unwrap(),
+            &TimeWindow {
+                start: "10.09.2026 14:00:02.321".to_owned(),
+                end: "10.09.2026 14:00:04.007".to_owned()
+            }
+        );
+        w.click(("time-edit-map", 0usize), cx);
+    });
+    v.frame(cx, |w, cx| {
+        v.click_fix(name, 0, w, cx);
+        v.click_fix(name, 0, w, cx);
+        assert_eq!(w.find("cut-count").label(), Some("2 z 4"));
+        w.click("cut-apply", cx);
+        let app = v.desktop.read(cx);
+        assert_eq!(app.timings.len(), 1);
+        let t = app.timings[0].applied(cx).unwrap();
+        assert_eq!(t.start, "10.09.2026 14:00:01.000");
+        assert_eq!(t.end, "10.09.2026 14:00:02.321");
+    });
+}
+
+#[gpui_kit::test]
+fn time_picker_counts_coincident_networks_and_applies_to_both_frequency_inputs(
+    cx: &mut TestAppContext,
+) {
+    let v = View::open(cx, (1240., 828.), &["meranie_lte.csv", "meranie_5g.csv"]);
+    v.frame(cx, |w, cx| {
+        w.click(("step", 0usize), cx);
+        w.click(("mode", 1usize), cx);
+        w.click(("radio", 0usize), cx);
+        w.click(("radio", 3usize), cx);
+        w.click(("geometry", 1usize), cx);
+        w.click("time", cx);
+        w.click("time-map", cx);
+    });
+    v.frame(cx, |w, cx| {
+        v.click_fix("meranie_lte.csv", 1, w, cx);
+        v.click_fix("meranie_5g.csv", 2, w, cx);
+        assert_eq!(w.find("cut-count").label(), Some("4 z 8"));
+        w.click(("cut-edit", 0usize), cx);
+        v.click_fix("meranie_lte.csv", 2, w, cx);
+        assert_eq!(w.find("cut-count").label(), Some("2 z 8"));
+        w.click("cut-apply", cx);
+        assert_eq!(v.desktop.read(cx).config(cx).unwrap().time_windows.len(), 1);
+    });
+    let summary = v.finished(cx);
+    assert_eq!(summary.frequency_stats.len(), 2);
+    assert_eq!(summary.excluded_measurements, 2);
 }

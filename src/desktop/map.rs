@@ -1,7 +1,7 @@
 //! Offline map. The input preview and the immutable result of a completed
 //! calculation are separate layers and share a single metric viewport.
 use super::*;
-use engine::{MapLayer, Marker, Reading, local_fields};
+use engine::{MapLayer, Marker, Reading, interval_fields};
 use gpui_kit::{
     Bounds, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PinchEvent,
     Pixels, Point, Role, ScrollDelta, ScrollEvent, TestSupportExt, canvas, fill, point, size,
@@ -18,6 +18,7 @@ mod paint;
 mod panel;
 mod reference;
 mod route;
+mod time;
 use camera::{Camera, Drag, Extent, View, XY, contains};
 use measurements::Raw;
 pub(super) use measurements::{Inputs, Version};
@@ -39,12 +40,14 @@ enum Stage {
 pub(super) struct MapState {
     stage: Stage,
     back: Page,
+    cut: Option<time::Selection>,
     inspect_raw: bool,
     camera: Camera,
     frame: Rc<Cell<Frame>>,
     drag: Option<Drag>,
     atlas: Rc<RefCell<basemap::Atlas>>,
     base: bool,
+    names: bool,
     grid: bool,
     shapes: bool,
     signal: bool,
@@ -61,12 +64,14 @@ impl Default for MapState {
         Self {
             stage: Stage::Raw,
             back: Page::Files,
+            cut: None,
             inspect_raw: true,
             camera: Camera::default(),
             frame: Default::default(),
             drag: None,
             atlas: Default::default(),
             base: true,
+            names: true,
             grid: false,
             shapes: true,
             signal: true,
@@ -276,7 +281,9 @@ impl Desktop {
         self.switch_stage(stage, cx);
     }
     pub(super) fn close_map(&mut self, cx: &mut Cx) {
-        self.navigate(self.map.back, cx);
+        if !self.cancel_time_pick(cx) {
+            self.navigate(self.map.back, cx);
+        }
     }
     fn switch_stage(&mut self, stage: Stage, cx: &mut Cx) {
         let keep_view = self.map.camera.moved
@@ -340,6 +347,9 @@ impl Desktop {
         self.map.drag = None;
     }
     fn selected_location(&self) -> Option<XY> {
+        if let Some(cut) = &self.map.cut {
+            return cut.focus(self.map.raw.as_ref()?);
+        }
         if let Some(cell) = self.map.preview.selected {
             return Some(cell.projected());
         }
@@ -369,6 +379,11 @@ impl Desktop {
         cx.notify();
     }
     pub(super) fn move_map_selection(&mut self, step: isize, cx: &mut Cx) {
+        if let (Some(cut), Some(raw)) = (&mut self.map.cut, &self.map.raw) {
+            cut.step(raw, step);
+            cx.notify();
+            return;
+        }
         self.map.preview.selected = None;
         if self.map.inspect_raw {
             if let Some(raw) = &mut self.map.raw {
@@ -397,6 +412,12 @@ impl Desktop {
     }
     fn pick_location(&mut self, point: Screen) {
         let view = self.map.camera.view(self.map.frame.get());
+        if let Some(cut) = &mut self.map.cut {
+            if let Some(raw) = &self.map.raw {
+                cut.pick(raw, view, point);
+            }
+            return;
+        }
         let xy = view.world(point);
         // Prefer a nearer symbol. Consecutive clicks at an identical
         // location cycle all coincident rows, including the result marker.

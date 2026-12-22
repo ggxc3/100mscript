@@ -155,7 +155,10 @@ impl<'a> Form<'a> {
             .map(|(_, field)| normalize(field))
             .collect::<Vec<_>>();
         let contains = |term: &str| headings.iter().any(|h| h.contains(term));
-        let exterior = contains("vonku") || contains("exteriér") || contains("exterier");
+        let exterior = contains("vonku")
+            || contains("vonkajšieprostredie")
+            || contains("exteriér")
+            || contains("exterier");
         let uncovered = contains("nepokryt") || contains("bezpokrytia");
         ensure!(
             !db || !exterior,
@@ -345,7 +348,12 @@ fn area_layout(form: &Form, opt: &CoverageOptions) -> Result<Vec<AreaTable>> {
     for (i, &(y, x, tech)) in sections.iter().enumerate() {
         let end = sections.get(i + 1).map_or(u32::MAX, |s| s.0);
         ensure!(end > y, "Tabuľky protokolu sa prekrývajú.");
-        let total = form.label(TOTAL, y + 1, end)?;
+        // The v7 form puts the total beside the section heading (E14:H14,
+        // E22:H22, E30:H30). Other forms put it below the network rows.
+        // Include this heading but never borrow the following section's total.
+        let total = form
+            .label(TOTAL, y, end)
+            .with_context(|| format!("Tabuľka {tech} od riadka {y}"))?;
         let rows = form
             .fields
             .range((y + 1, 0)..(end, 0))

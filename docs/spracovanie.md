@@ -37,6 +37,8 @@ Pre príslušné MCC a MNC sa hľadá zhoda v časovom okne. Predvolená toleran
 
 ### Časové výrezy
 
+Ak nepoznáte presné časy, v kroku **Súbory** otvorte **Čas → Vybrať na mape** a [označte dva body](mapa.md#výber-časového-výrezu). Mapa použije presnosť na milisekundy. Pri prechode na zimný čas odlíši dve rovnaké miestne hodiny podľa posunu voči UTC, ak je vo vstupoch presný čas UTC. Ručne môžete interval zadať cez **Zadať čas ručne** a **Použiť interval**.
+
 Každý interval určuje, čo sa má **vynechať**. Začiatok aj koniec sú zahrnuté. Ak koniec zadáš na celé sekundy, zahŕňa aj zostávajúcich 999 milisekúnd danej sekundy. V JSON napríklad `"time_windows": [{"start": "2026-09-10T14:00:11", "end": "2026-09-10T14:00:13"}]`.
 
 - Pri štvorcoch sa odstránia iba časovo zodpovedajúce merania. Ostatné body v tej istej bunke ostanú.

@@ -257,7 +257,8 @@ impl Desktop {
             )))
             .child(note("Merania mobilných sietí sa vyhodnocujú priamo na tomto počítači.", p))
             .child(rule(p))
-            .child(page_title("Mapa", "Merania zobrazia body z CSV pred výpočtom. V režime Spolu sú modré body pôvodné merania nad výsledkom vybranej siete. Koliesko približuje, ťahanie posúva, kláves 0 zobrazí všetky body. Podklad Slovenska funguje offline.", p))
+            .child(page_title("Mapa", "Merania zobrazia body z CSV pred výpočtom. V režime Spolu sú modré body pôvodné merania nad výsledkom vybranej siete. Koliesko približuje, ťahanie posúva, kláves 0 zobrazí všetky body. Podklad Slovenska funguje offline. Tlačidlom Názvy môžete skryť popisy.", p))
+            .child(page_title("Časový výrez na mape", "V časti Čas zvoľte Vybrať na mape alebo priamo na mape otvorte Časový výrez. Kliknite na dva body, pri opakovanom prejazde skontrolujte čas šípkami a potvrďte výber. Pri ďalšom výpočte sa vynechá zvolený čas vo všetkých sieťach, na trase celé dotknuté úseky.", p))
             .child(
                 Button::new("about-basemap")
                     .ghost()

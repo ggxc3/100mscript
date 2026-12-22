@@ -59,6 +59,9 @@ fn describe(grid: &ReferenceGrid, cell: ReferenceCell) -> String {
 
 impl Desktop {
     pub(super) fn can_reference(&self) -> bool {
+        if self.map.cut.is_some() {
+            return false;
+        }
         match self.task {
             Mode::Area => {
                 self.map.stage != Stage::Results

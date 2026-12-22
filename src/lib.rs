@@ -47,7 +47,7 @@ pub use overview::{Channel, MapLayer, Marker, MarkerDetail, Reading};
 use progress::Reporter;
 pub use progress::{Activity, ActivityListener, Cancellation, Progress};
 use projection::Point;
-pub use timing::{local_date, local_fields};
+pub use timing::{interval_fields, local_date, local_fields};
 
 fn number(s: &str) -> Option<f64> {
     let s = s.trim();

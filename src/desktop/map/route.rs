@@ -64,7 +64,7 @@ impl Desktop {
                     Some((s, _, _)) if s == source || self.coverage.contiguous => "Ukončiť výrez",
                     _ => "Iný prejazd",
                 };
-                let Ok([date, time]) = local_fields(from) else {
+                let Ok([date, time]) = interval_fields(from) else {
                     continue;
                 };
                 let title = format!(
@@ -91,21 +91,16 @@ impl Desktop {
                                         if source_id != source && !a.coverage.contiguous {
                                             return;
                                         }
-                                        match (local_fields(from.min(x)), local_fields(to.max(y))) {
+                                        match (
+                                            interval_fields(from.min(x)),
+                                            interval_fields(to.max(y)),
+                                        ) {
                                             (Ok([d0, t0]), Ok([d1, t1])) => {
-                                                a.coverage.cut_start = None;
-                                                a.add_interval(w, cx);
-                                                let interval = a.timings.last().unwrap();
-                                                for (f, v) in
-                                                    interval.fields.iter().zip([d0, t0, d1, t1])
-                                                {
-                                                    f.update(cx, |field, cx| {
-                                                        field.set_value(v, w, cx)
-                                                    });
-                                                }
-                                                a.navigate(Page::Time, cx);
-                                                a.flash(
-                                                    "Skontrolujte časy a potvrďte interval.",
+                                                a.fill_picked_interval(
+                                                    None,
+                                                    [d0, t0, d1, t1],
+                                                    None,
+                                                    w,
                                                     cx,
                                                 );
                                             }
@@ -126,7 +121,7 @@ impl Desktop {
             ));
         }
         if let Some((_, start, _)) = self.coverage.cut_start
-            && let Ok([date, time]) = local_fields(start)
+            && let Ok([date, time]) = interval_fields(start)
         {
             box_ = box_.child(
                 row()

@@ -825,6 +825,18 @@ impl Desktop {
         v
     }
 
+    pub(super) fn cut_segments(&self) -> bool {
+        self.zone == 0 && !matches!(self.task, Mode::Area | Mode::Points)
+    }
+
+    pub(super) fn cut_effect(&self) -> &'static str {
+        if self.cut_segments() {
+            "Vo všetkých trasách sa vynechajú celé úseky, ktorých sa čas výrezu dotkne, aj v medzerách medzi bodmi."
+        } else {
+            "Výrez platí pre všetky spracované súbory a siete. Vynechajú sa merania od začiatku po koniec vrátane oboch časov."
+        }
+    }
+
     pub(super) fn time_page(&self, cx: &Cx) -> Div {
         let p = Palette::new(cx);
         let ready = self
@@ -832,14 +844,9 @@ impl Desktop {
             .iter()
             .filter(|t| t.applied(cx).is_some())
             .count();
-        let description = if self.zone == 0 && !matches!(self.task, Mode::Area | Mode::Points) {
-            "Vyradia sa celé úseky zasiahnuté intervalom vrátane medzier medzi meraniami. Ostatné úseky si zachovajú pôvodné čísla."
-        } else {
-            "Vyradia sa merania v zadaných intervaloch vrátane začiatku aj konca."
-        };
         let mut v = col()
             .gap_4()
-            .child(page_title("Časové výrezy", description, p));
+            .child(page_title("Časové výrezy", self.cut_effect(), p));
         if !self.timings.is_empty() {
             v = v.child(self.toggle(
                 "Zohľadniť časové výrezy",
@@ -858,6 +865,42 @@ impl Desktop {
                 false,
                 p,
             )));
+        }
+        let unavailable = self.sources.is_empty() || self.loading;
+        let hint = if self.sources.is_empty() {
+            "Ak chcete vybrať čas na mape, najprv pridajte CSV s polohou a časom merania."
+        } else if self.loading {
+            "Načítavam vstupné súbory…"
+        } else {
+            "Na mape kliknite na začiatok a koniec. Oba časy sa doplnia z meraní."
+        };
+        v = v.child(
+            panel(p)
+                .p_4()
+                .gap_2()
+                .child(
+                    label("Ktorú časť merania chcete vynechať?").font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(note(hint, p))
+                .child(
+                    row()
+                        .gap_2()
+                        .child(
+                            action("time-map", Glyph::Map, "Vybrať na mape")
+                                .primary()
+                                .disabled(self.locked() || unavailable)
+                                .on_click(cx.listener(|a, _, _, cx| a.pick_time_on_map(None, cx))),
+                        )
+                        .child(
+                            action("add-time", Glyph::Plus, "Zadať čas ručne")
+                                .outline()
+                                .disabled(self.locked())
+                                .on_click(cx.listener(|a, _, w, cx| a.add_interval(w, cx))),
+                        ),
+                ),
+        );
+        if self.timings.is_empty() {
+            return v;
         }
         v = v.child(
             row()
@@ -889,6 +932,15 @@ impl Desktop {
                     .child(label(format!("Interval {}", i + 1)))
                     .child(tag(if ok { "Aktívny" } else { "Nepotvrdený" }, ok, p))
                     .child(spring())
+                    .child(
+                        action(("time-edit-map", i), Glyph::Map, "Zmeniť na mape")
+                            .small()
+                            .outline()
+                            .disabled(self.locked() || unavailable)
+                            .on_click(
+                                cx.listener(move |a, _, _, cx| a.pick_time_on_map(Some(i), cx)),
+                            ),
+                    )
                     .child(
                         tool(("delete-time", i), Glyph::Trash, "Odstrániť interval")
                             .disabled(self.locked())
@@ -938,13 +990,6 @@ impl Desktop {
                 ),
             );
         }
-        v.child(
-            row().child(
-                action("add-time", Glyph::Plus, "Pridať interval")
-                    .primary()
-                    .disabled(self.locked())
-                    .on_click(cx.listener(|a, _, w, cx| a.add_interval(w, cx))),
-            ),
-        )
+        v
     }
 }

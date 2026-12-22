@@ -47,7 +47,11 @@ Ak chcete použiť rovnaké parametre aj po zatvorení, otvorte **Výsledky → 
 
 Nástroj `measure` ukladá výstupy priamo pri výpočte. Existujúci JSON so šablónou naďalej vytvorí CSV aj zošit XLSX. Starý JSON bez `mode` si ponecháva pôvodné správanie.
 
-Podklad Slovenska funguje offline. Mapové údaje pochádzajú z [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright) pod licenciou ODbL 1.0. [Zdroj, dátum a formát podkladu](docs/mapa.md#podklad-slovenska).
+### Výber času na mape
+
+Otvorte **Súbory → Čas → Vybrať na mape** alebo stlačte **Časový výrez** na mape výsledkov. Kliknite na dva body a skontrolujte zvýraznené merania. Po potvrdení cez **Použiť časový výrez** sa pri ďalšom výpočte vynechá označený čas vrátane oboch hraníc. Na trase sa vynechajú celé dotknuté úseky. [Návod pre opakované prejazdy a úpravu výrezu](docs/mapa.md#výber-časového-výrezu).
+
+Podklad Slovenska funguje offline. Pri priblížení sa zobrazia aj budovy, chodníky, parky a zastávky. Tlačidlom **Názvy** môžete skryť texty na mape. Mapové údaje pochádzajú z [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright) pod licenciou ODbL 1.0. [Zdroj, dátum a formát podkladu](docs/mapa.md#podklad-slovenska).
 
 | Akcia | macOS | Windows |
 |---|---|---|

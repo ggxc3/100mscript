@@ -324,7 +324,7 @@ impl Desktop {
                 ));
         };
         let mut lines = vec![f.name.clone()];
-        if let Some([date, time]) = m.time.and_then(|t| local_fields(t).ok()) {
+        if let Some([date, time]) = m.time.and_then(|t| interval_fields(t).ok()) {
             lines.push(format!("{date} · {time}"));
         }
         let network = m
@@ -381,7 +381,7 @@ impl Desktop {
         )
     }
 
-    fn raw_filters(&self, raw: &Raw, p: Palette, cx: &Cx) -> Div {
+    pub(super) fn raw_filters(&self, raw: &Raw, p: Palette, cx: &Cx) -> Div {
         let selected = raw.file;
         let network = raw.network;
         let mut files = vec![format!("Všetky súbory ({})", raw.files.len())];
@@ -493,7 +493,13 @@ impl Desktop {
         cx: &mut Cx,
     ) {
         if let Some(raw) = &mut self.map.raw {
+            if (raw.file, raw.network) == (file, network) {
+                return;
+            }
             raw.filter(file, network);
+            if let Some(cut) = &mut self.map.cut {
+                cut.reset();
+            }
             self.map.preview.selected = None;
             self.map.inspect_raw = raw.visible.len != 0 || self.map.stage == Stage::Raw;
             self.fit_map();
@@ -632,7 +638,9 @@ impl Desktop {
 
     fn map_header(&self, cx: &Cx) -> Div {
         let p = Palette::new(cx);
-        let title = if self.map.stage == Stage::Raw {
+        let title = if self.map.cut.is_some() {
+            "Časový výrez na mape"
+        } else if self.map.stage == Stage::Raw {
             "Pôvodné merania"
         } else if self.map.stage == Stage::Both {
             "Merania a výsledky"
@@ -640,6 +648,7 @@ impl Desktop {
             "Mapa výsledkov"
         };
         let target = match self.map.back {
+            _ if self.map.cut.is_some() => "Zrušiť výber",
             Page::Results => "Späť na výsledky",
             Page::Review => "Späť na kontrolu",
             Page::Files => "Späť na súbory",
@@ -655,6 +664,24 @@ impl Desktop {
             .child(icon(Glyph::Radio, 23., rgb(0x78dfbf).into()))
             .child(section(title))
             .child(spring());
+        if self.map.cut.is_none() && !self.sources.is_empty() {
+            let mismatch = self.map.stage != Stage::Raw
+                && self
+                    .result
+                    .as_ref()
+                    .is_some_and(|r| !self.same_import(r, cx));
+            header = header.child(
+                action("map-time", Glyph::Clock, "Časový výrez")
+                    .outline()
+                    .tooltip(if mismatch {
+                        "Vstupy sa zmenili. Prejdite na Merania a vyberte výrez z aktuálnych CSV."
+                    } else {
+                        "Vybrať dva GPS body a vynechať čas medzi nimi"
+                    })
+                    .disabled(self.locked() || self.loading || mismatch)
+                    .on_click(cx.listener(|a, _, _, cx| a.pick_time_on_map(None, cx))),
+            );
+        }
         if let Some(t) = self.plot().filter(|t| {
             self.map.stage != Stage::Raw
                 && (matches!(t.task, Mode::Area | Mode::Points) || t.segmented)
@@ -786,35 +813,52 @@ impl Desktop {
         let result = self.result.as_ref().filter(|r| r.map.is_some());
         let compatible = result.is_some_and(|r| self.same_import(r, cx));
         let mut bar = row().gap_1().flex_shrink_0();
-        for (stage, id, title) in [
-            (Stage::Raw, "map-raw", "Merania"),
-            (Stage::Results, "map-results", "Výsledky"),
-            (Stage::Both, "map-both", "Spolu"),
-        ] {
-            let disable = match stage {
-                Stage::Both => !compatible,
-                Stage::Results => result.is_none(),
-                _ => false,
-            };
-            let tip = match stage {
-                Stage::Raw => "Pôvodné GPS body zo vstupov pred filtrami a výrezmi",
-                Stage::Results if disable => "Najprv spusti spracovanie",
-                Stage::Results => "Mapa posledného úspešného výpočtu",
-                Stage::Both if result.is_none() => "Spoločná mapa sa sprístupní po výpočte",
-                Stage::Both if disable => "Vstupy sa zmenili. Spusti výpočet znova.",
-                Stage::Both => "Pôvodné body nad výsledkom vybranej siete",
-            };
-            let button = Button::new(id)
-                .label(title)
-                .small()
-                .disabled(disable)
-                .tooltip(tip)
-                .on_click(cx.listener(move |a, _, _, cx| a.switch_stage(stage, cx)));
-            bar = bar.child(if stage == map.stage {
-                button.primary()
-            } else {
-                button.ghost()
-            });
+        if let Some(cut) = &map.cut {
+            bar = bar
+                .child(label(cut.instruction()).font_weight(FontWeight::SEMIBOLD))
+                .child(
+                    Button::new("cut-reset")
+                        .small()
+                        .ghost()
+                        .label("Znova")
+                        .on_click(cx.listener(|a, _, _, cx| {
+                            if let Some(cut) = &mut a.map.cut {
+                                cut.reset();
+                                cx.notify();
+                            }
+                        })),
+                );
+        } else {
+            for (stage, id, title) in [
+                (Stage::Raw, "map-raw", "Merania"),
+                (Stage::Results, "map-results", "Výsledky"),
+                (Stage::Both, "map-both", "Spolu"),
+            ] {
+                let disable = match stage {
+                    Stage::Both => !compatible,
+                    Stage::Results => result.is_none(),
+                    _ => false,
+                };
+                let tip = match stage {
+                    Stage::Raw => "Pôvodné GPS body zo vstupov pred filtrami a výrezmi",
+                    Stage::Results if disable => "Najprv spusti spracovanie",
+                    Stage::Results => "Mapa posledného úspešného výpočtu",
+                    Stage::Both if result.is_none() => "Spoločná mapa sa sprístupní po výpočte",
+                    Stage::Both if disable => "Vstupy sa zmenili. Spusti výpočet znova.",
+                    Stage::Both => "Pôvodné body nad výsledkom vybranej siete",
+                };
+                let button = Button::new(id)
+                    .label(title)
+                    .small()
+                    .disabled(disable)
+                    .tooltip(tip)
+                    .on_click(cx.listener(move |a, _, _, cx| a.switch_stage(stage, cx)));
+                bar = bar.child(if stage == map.stage {
+                    button.primary()
+                } else {
+                    button.ghost()
+                });
+            }
         }
         let zoom = |id, by, glyph, hint| {
             tool(id, glyph, hint)
@@ -844,6 +888,25 @@ impl Desktop {
                     toggle.primary()
                 } else {
                     toggle.outline()
+                })
+            })
+            .when(map.base, |v| {
+                let names = Button::new("map-names")
+                    .small()
+                    .label("Názvy")
+                    .tooltip(if map.names {
+                        "Skryť názvy na mapovom podklade"
+                    } else {
+                        "Zobraziť názvy na mapovom podklade"
+                    })
+                    .on_click(cx.listener(|a, _, _, cx| {
+                        a.map.names = !a.map.names;
+                        cx.notify();
+                    }));
+                v.child(if map.names {
+                    names.outline()
+                } else {
+                    names.ghost()
                 })
             })
             .child(
@@ -899,6 +962,20 @@ impl Desktop {
             )
     }
     fn map_legend(&self, p: Palette, cx: &Cx) -> Div {
+        if self.map.cut.is_some() {
+            return row()
+                .gap_4()
+                .flex_wrap()
+                .child(chip(Outcome::Measured.color(p), "Meranie s časom", p))
+                .child(chip(time::color(p), "Čas vo výreze", p))
+                .when(
+                    self.map
+                        .raw
+                        .as_ref()
+                        .is_some_and(|r| r.visible.timed < r.visible.len),
+                    |v| v.child(chip(p.subtle, "Bez času", p)),
+                );
+        }
         if self.map.stage == Stage::Raw {
             let mut list = row().gap_3().flex_wrap();
             if self.map.signal {
@@ -951,6 +1028,9 @@ impl Desktop {
     }
 
     fn map_details(&self, p: Palette, cx: &Cx) -> Div {
+        if let Some(cut) = &self.map.cut {
+            return self.time_picker_panel(cut, p, cx);
+        }
         let raw = self
             .map
             .raw
@@ -1092,6 +1172,26 @@ impl Desktop {
                     .child(col().p(pad).flex_shrink_0().child(self.map_details(p, cx)))
                     .overflow_y_scrollbar(),
             )
+            .when_some(self.map.cut.as_ref(), |v, cut| {
+                v.child(
+                    col().p_3().border_t_1().border_color(p.line).child(
+                        action(
+                            "cut-apply",
+                            Glyph::Check,
+                            if self.pause_intervals {
+                                "Zapnúť výrezy a vynechať čas"
+                            } else {
+                                "Použiť časový výrez"
+                            },
+                        )
+                        .primary()
+                        .large()
+                        .w_full()
+                        .disabled(!cut.ready() || self.locked())
+                        .on_click(cx.listener(|a, _, w, cx| a.use_time_pick(w, cx))),
+                    ),
+                )
+            })
             .when(self.map.stage != Stage::Raw && self.result.is_some(), |v| {
                 v.child(
                     col().p_3().border_t_1().border_color(p.line).child(
@@ -1123,7 +1223,11 @@ impl Desktop {
             .child(self.map_toolbar(cx))
             .child(self.map_surface(p, cx))
             .child(self.map_legend(p, cx).min_h(px(28.)))
-            .child(note("Kliknutím vyberte bod. Ďalšie kliknutie prepne prekryté body. Koliesko približuje, ťahanie posúva.", p));
+            .child(note(if self.map.cut.is_some() {
+                "Časy sa zoradia automaticky. Kolieskom priblížite mapu, ťahaním ju posuniete."
+            } else {
+                "Kliknutím vyberte bod. Ďalšie kliknutie prepne prekryté body. Koliesko približuje, ťahanie posúva."
+            }, p));
         col()
             .flex_1()
             .min_h_0()

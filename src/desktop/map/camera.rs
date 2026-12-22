@@ -131,7 +131,7 @@ pub(super) struct Drag {
     pub moved: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct View {
     pub frame: Frame,
     pub center: XY,

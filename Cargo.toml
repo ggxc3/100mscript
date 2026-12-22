@@ -13,6 +13,7 @@ include = [
     "/Cargo.toml", "/Cargo.lock", "/build.rs", "/README.md",
     "/src/**/*.rs", "/tests/**/*.rs",
     "/assets/icon.icns", "/assets/icon.ico", "/assets/icon.png", "/assets/slovensko.zip",
+    "/assets/slovensko-detail.zip",
     "/assets/area.svg", "/assets/route.svg", "/assets/points.svg", "/assets/hills.svg",
     "/docs/mapa.md", "/docs/pokrytie.md", "/docs/rust-gpui.md",
     "/docs/spracovanie.md", "/docs/zony-app-licencia.md",

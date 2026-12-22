@@ -799,6 +799,62 @@ fn standard_and_db_workbooks_preserve_template_and_use_the_correct_denominators(
     }
 }
 #[test]
+fn area_totals_next_to_merged_section_titles_are_scoped_and_protected() {
+    let dir = tempdir().unwrap();
+    let mut c = protocol(&dir);
+    let mut book = umya_spreadsheet::reader::xlsx::read(&c.coverage.template_path).unwrap();
+    let w = book.sheet_mut(0).unwrap();
+    for (row, tech) in [(8u32, "GSM"), (16, "LTE"), (24, "5G NR")] {
+        w.cell_mut((3, row + 5)).set_blank();
+        w.cell_mut((3, row))
+            .set_value(format!("Vyhodnotenie pokrytia {tech}"));
+        w.add_merge_cells(format!("C{row}:F{row}"));
+        w.cell_mut((7, row))
+            .set_value("Celkový počet zón 100x100m/obyvateľov:");
+        w.add_merge_cells(format!("G{row}:J{row}"));
+        w.cell_mut((11, row)).set_value("predošlý súčet");
+    }
+    let save = |b: &umya_spreadsheet::Workbook, c: &Config| {
+        umya_spreadsheet::writer::xlsx::write(b, &c.coverage.template_path).unwrap();
+    };
+    let review = |c: &Config| measurements::inspect(c, &[], &|_| {}, &Cancellation::default());
+    save(&book, &c);
+    let original = fs::read(&c.coverage.template_path).unwrap();
+    for db in [false, true] {
+        c.coverage.db = db;
+        review(&c).unwrap();
+        process(&c);
+        let sheet = workbook(&c);
+        for row in [8, 16, 24] {
+            assert_eq!(sheet.get_value((row - 1, 10)).unwrap().to_string(), "2/100");
+            assert!(
+                sheet
+                    .get_value((row - 1, 6))
+                    .unwrap()
+                    .to_string()
+                    .contains("100x100m")
+            );
+        }
+        assert_eq!(fs::read(&c.coverage.template_path).unwrap(), original);
+    }
+    book.sheet_mut(0).unwrap().cell_mut("G16").set_blank();
+    save(&book, &c);
+    let error = format!("{:#}", review(&c).unwrap_err());
+    assert!(
+        error.contains("LTE od riadka 16") && error.contains("Celkový počet"),
+        "{error}"
+    );
+    let sheet = book.sheet_mut(0).unwrap();
+    sheet
+        .cell_mut("G16")
+        .set_value("Celkový počet zón 100 × 100 m/obyvateľov");
+    sheet.cell_mut("K16").set_formula("1+1");
+    save(&book, &c);
+    let error = format!("{:#}", review(&c).unwrap_err());
+    assert!(error.contains("vzorec na riadku 16"), "{error}");
+}
+
+#[test]
 fn point_template_follows_network_columns_and_has_one_row_per_visit() {
     use calamine::DataType;
     let dir = tempdir().unwrap();
@@ -840,6 +896,8 @@ fn recognizable_template_layouts_cannot_silently_change_the_meaning_of_columns()
     failure(&c, "Zapni Protokol DB");
     fields(&c.coverage.template_path, "D8", "Zóny vonku (%)");
     c.coverage.db = true;
+    failure(&c, "Vypni Protokol DB");
+    fields(&c.coverage.template_path, "D8", "Vonkajšie prostredie");
     failure(&c, "Vypni Protokol DB");
     for path in &files {
         assert_eq!(contents(path), "original");

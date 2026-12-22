@@ -17,16 +17,35 @@ from pyproj import Transformer
 from shapely import LineString, Point, Polygon, clip_by_rect, orient_polygons
 from shapely.ops import linemerge
 
-# Each tile spans 32768 coordinate units. Quantisation in metres at the
-# country, regional and street scales is respectively 16, 2 and 0.25.
-LEVELS = [(524288, 110), (65536, 16), (8192, 0.85)]
+# Levels 0–2 are complete maps. Level 3 only adds local detail to level 2.
+# Its smaller tiles bound decoding work when zooming into a dense town.
+LEVELS = [(524288, 120), (65536, 16), (8192, 1.1), (2048, 0.45)]
 PARK, LAKE, RIVER, BORDER, STREET, LOCAL, RAIL, ROAD, MAIN, MOTORWAY = range(10)
 CITY, TOWN, VILLAGE, SUBURB = range(10, 14)
-FIRST = [2, 1, 0, 0, 2, 1, 1, 1, 0, 0, 0, 0, 1, 2]
-PLACES = dict(city=CITY, town=TOWN, village=VILLAGE, suburb=SUBURB)
+FIELD, MEADOW, WOOD, URBAN, INDUSTRY, SPORT, BUILDING = range(14, 21)
+STREAM, SERVICE, FOOTWAY, TRACK, DISTRICT, LANDMARK, TRANSIT = range(21, 28)
+AREAS = {PARK, LAKE, FIELD, MEADOW, WOOD, URBAN, INDUSTRY, SPORT, BUILDING}
+LABELS = {CITY, TOWN, VILLAGE, SUBURB, DISTRICT, LANDMARK, TRANSIT}
+OVERLAY = {BUILDING, SERVICE, FOOTWAY, LANDMARK, TRANSIT}
+FIRST = [2, 1, 0, 0, 2, 1, 1, 1, 0, 0, 0, 0, 1, 2,
+         2, 2, 0, 1, 1, 2, 3, 2, 3, 3, 2, 2, 3, 3]
+PLACES = dict(city=CITY, town=TOWN, village=VILLAGE, suburb=SUBURB,
+              neighbourhood=DISTRICT, hamlet=DISTRICT, quarter=DISTRICT)
 ROADS = dict(motorway=MOTORWAY, trunk=MOTORWAY, primary=MAIN, secondary=ROAD,
              tertiary=LOCAL, residential=STREET, living_street=STREET,
-             unclassified=STREET, pedestrian=STREET)
+             unclassified=STREET, pedestrian=STREET, service=SERVICE,
+             cycleway=FOOTWAY, footway=FOOTWAY, steps=FOOTWAY, path=FOOTWAY, track=TRACK)
+# Closed ways and multipolygon relations use the same classification.
+LAND = {
+    'natural': dict(water=LAKE, wood=WOOD, scrub=MEADOW, grassland=MEADOW, wetland=MEADOW),
+    'landuse': dict(reservoir=LAKE, basin=LAKE, forest=WOOD, meadow=MEADOW, grass=MEADOW,
+                    village_green=PARK, cemetery=PARK, vineyard=MEADOW, orchard=MEADOW,
+                    farmland=FIELD, farmyard=URBAN, residential=URBAN, industrial=INDUSTRY,
+                    commercial=INDUSTRY, retail=INDUSTRY, allotments=PARK),
+    'waterway': dict(riverbank=LAKE),
+    'leisure': dict(park=PARK, garden=PARK, recreation_ground=PARK, pitch=SPORT,
+                    stadium=SPORT, sports_centre=SPORT, playground=SPORT),
+}
 PROJECTION = Transformer.from_pipeline(
     "+proj=pipeline +step +proj=unitconvert +xy_in=deg +xy_out=rad "
     "+step +proj=push +v_3 +step +proj=cart +ellps=WGS84 "
@@ -38,7 +57,22 @@ PROJECTION = Transformer.from_pipeline(
 )
 
 
+def landmark(tags):
+    if (tags.get('railway') in ('station', 'halt', 'tram_stop')
+            or tags.get('highway') == 'bus_stop' or tags.get('amenity') == 'bus_station'):
+        return TRANSIT
+    if (tags.get('amenity') in ('school', 'hospital', 'university', 'place_of_worship',
+                              'townhall', 'library', 'theatre', 'post_office', 'fire_station')
+            or tags.get('historic') in ('castle', 'monument', 'ruins')
+            or tags.get('tourism') in ('museum', 'attraction', 'viewpoint')
+            or tags.get('natural') == 'peak' or tags.get('leisure') == 'stadium'):
+        return LANDMARK
+    return None
+
+
 def way_kind(tags, closed):
+    if closed and tags.get('building', 'no') not in ('no', 'construction', 'ruins'):
+        return BUILDING
     road = tags.get('highway', '').removesuffix('_link')
     if road in ROADS and tags.get('area') != 'yes':
         return ROADS[road]
@@ -46,12 +80,15 @@ def way_kind(tags, closed):
         return RAIL
     if tags.get('waterway') in ('river', 'canal'):
         return RIVER
+    if tags.get('waterway') == 'stream':
+        return STREAM
     if tags.get('admin_level') == '2' and tags.get('boundary') == 'administrative':
         return BORDER
-    if closed and (tags.get('natural') == 'water' or tags.get('landuse') == 'reservoir'):
-        return LAKE
-    if closed and tags.get('leisure') in ('park', 'garden', 'recreation_ground'):
-        return PARK
+    if closed:
+        for key, values in LAND.items():
+            kind = values.get(tags.get(key))
+            if kind is not None:
+                return kind
     return None
 
 
@@ -63,50 +100,63 @@ def project_ring(nodes):
 
 
 def features(source):
-    water = osmium.filter.TagFilter(('natural', 'water'), ('waterway', 'riverbank'),
-                                   ('landuse', 'reservoir'))
+    areas = osmium.filter.TagFilter(*((k, v) for k, tags in LAND.items() for v in tags),
+                                    ('building', 'yes'))
     data = osmium.FileProcessor(str(source)).with_locations('sparse_mem_array')
-    data = data.with_areas(water).with_filter(osmium.filter.KeyFilter(
-        'highway', 'waterway', 'place', 'railway', 'boundary', 'natural', 'landuse', 'leisure'))
+    data = data.with_areas(areas).with_filter(osmium.filter.KeyFilter(
+        'highway', 'waterway', 'place', 'railway', 'boundary', 'natural', 'landuse', 'leisure',
+        'building', 'amenity', 'historic', 'tourism'))
     # Merge short adjoining OSM ways before simplifying long-distance features.
     chains = defaultdict(list)
     for obj in data:
         tags = obj.tags
-        if obj.is_area() and not obj.from_way():
-            # Rivers such as the Danube are formed by multiple riverbanks,
-            # with inner rings representing islands.
+        if obj.is_area():
+            if obj.from_way():
+                continue
+            kind = way_kind(tags, True)
+            if kind not in AREAS:
+                continue
             for ring in obj.outer_rings():
                 outer = project_ring(ring)
                 holes = [project_ring(r) for r in obj.inner_rings(ring)]
                 if len(outer) >= 4 and all(len(r) >= 4 for r in holes):
                     poly = Polygon(outer, holes)
-                    if poly.area >= 2000 and poly.is_valid:
-                        yield LAKE, '', poly
+                    if poly.area >= 25 and poly.is_valid:
+                        yield kind, '', poly
             continue
         if obj.is_node():
-            kind = PLACES.get(tags.get('place'))
-            if kind is not None and tags.get('name'):
-                yield kind, tags['name'], Point(*PROJECTION.transform(obj.location.lon, obj.location.lat))
+            name = tags.get('name')
+            if name and obj.location.valid():
+                kind = PLACES.get(tags.get('place'))
+                if kind is None:
+                    kind = landmark(tags)
+                if kind is not None:
+                    yield kind, name, Point(*PROJECTION.transform(obj.location.lon, obj.location.lat))
             continue
-        if not obj.is_way():
+        if not obj.is_way() or len(obj.nodes) < 2:
             continue
         kind = way_kind(tags, obj.is_closed())
-        if kind is None or len(obj.nodes) < 2:
+        name = tags.get('name', '')
+        marker = landmark(tags) if name and obj.is_closed() else None
+        if kind is None and marker is None:
             continue
         points = project_ring(obj.nodes)
         if not points:
             continue
-        name = tags.get('name', '')
-        if kind in (PARK, LAKE):
+        if kind in AREAS or marker is not None:
             if len(points) < 4:
                 continue
             poly = Polygon(points)
-            if poly.area >= 2000 and poly.is_valid:
+            if not poly.is_valid:
+                continue
+            if marker is not None:
+                yield marker, name, poly.representative_point()
+            if kind in AREAS and poly.area >= (15 if kind == BUILDING else 60):
                 yield kind, '', poly
-        elif kind == STREET:
-            yield kind, name, LineString(points)
-        else:
-            if kind == BORDER or kind == RAIL:
+        elif kind in (STREET, SERVICE, TRACK, FOOTWAY, STREAM):
+            yield kind, name if kind in (STREET, STREAM) else '', LineString(points)
+        elif kind is not None:
+            if kind in (BORDER, RAIL):
                 name = ''
             if kind in (LOCAL, ROAD, MAIN, MOTORWAY):
                 name = tags.get('ref', name)
@@ -136,46 +186,66 @@ def pieces(shape, size):
 
 
 def encode(kind, name, coords, x, y, size):
-    # Unsigned offsets from the SW tile corner, delta-coded modulo 65536.
-    packed = bytearray()
-    last = (0, 0)
-    count = 0
+    # The origin of each feature is absolute. Signed variable-length
+    # differences keep short building edges and adjacent path nodes small.
+    units = min(32768, 4 * size)
+    points = []
     for east, north in coords:
-        xy = (round((east - x * size) * 32768 / size), round((north - y * size) * 32768 / size))
-        if xy != last or not count:
-            packed.extend(struct.pack('<HH', (xy[0] - last[0]) % 65536, (xy[1] - last[1]) % 65536))
-            last = xy
-            count += 1
-    if count < (4 if kind <= LAKE else 2 if kind < CITY else 1):
+        xy = (round((east - x * size) * units / size), round((north - y * size) * units / size))
+        if not points or xy != points[-1]:
+            points.append(xy)
+    if kind in AREAS and points and points[-1] == points[0]:
+        points.pop()
+    if len(points) < (3 if kind in AREAS else 1 if kind in LABELS else 2):
         return b''
     label = name.encode('utf-8') if len(name) <= 56 else b''
-    return struct.pack('<BBH', kind, len(label), count) + label + packed
+    packed = bytearray(struct.pack('<BBH', kind, len(label), len(points)))
+    packed.extend(label)
+    last = points[0]
+    packed.extend(struct.pack('<HH', *last))
+    for xy in points[1:]:
+        for d in (xy[0] - last[0], xy[1] - last[1]):
+            z = 2 * d if d >= 0 else -2 * d - 1
+            while z >= 128:
+                packed.append(128 | (z & 127))
+                z >>= 7
+            packed.append(z)
+        last = xy
+    return packed
 
 
 def build(source, output):
     tiles = defaultdict(lambda: defaultdict(bytearray))
     counts = Counter()
-    for kind, name, geom in features(source):
+    for seq, (kind, name, geom) in enumerate(features(source)):
         counts[kind] += 1
-        for level in range(FIRST[kind], len(LEVELS)):
+        if seq and seq % 500000 == 0:
+            print(seq, 'features,', len(tiles), 'tiles')
+        for level in range(FIRST[kind], 4 if kind in OVERLAY else 3):
             size, tolerance = LEVELS[level]
-            if level < 2 and kind < CITY:
-                if geom.length < tolerance * 2 or kind == LAKE and geom.area < 100000:
+            if level < 2 and kind not in LABELS:
+                if geom.length < tolerance * 2 or (kind in AREAS and geom.area < (400000 if level == 0 else 25000)):
                     continue
-            # Keep only road numbers at regional zoom.
-            title = name if level == 2 or kind >= CITY or len(name) <= 6 else ''
-            shape = geom.simplify(tolerance, preserve_topology=False) if kind < CITY else geom
+            title = name if level == 2 or kind in LABELS or len(name) <= 6 else ''
+            # Do not spend building-level precision on forest boundaries
+            # or winding field tracks when fitting a town on screen.
+            if level == 2:
+                if kind in (WOOD, FIELD, MEADOW):
+                    tolerance = 3.5
+                elif kind in (TRACK, STREAM):
+                    tolerance = 2.5
+            shape = geom if kind in LABELS else geom.simplify(tolerance, preserve_topology=False)
             if shape.is_empty:
                 continue
             for x, y, part in pieces(shape, size):
                 tile = tiles[level, x, y][kind]
-                if kind <= LAKE:
+                if kind in AREAS:
                     poly = orient_polygons(part)
                     for ring in [poly.exterior, *poly.interiors]:
                         tile.extend(encode(kind, title, ring.coords, x, y, size))
                 else:
                     tile.extend(encode(kind, title, part.coords, x, y, size))
-    if not all(counts[k] for k in (CITY, ROAD, STREET, MOTORWAY, RIVER)):
+    if not all(counts[k] for k in (CITY, ROAD, STREET, MOTORWAY, RIVER, WOOD, BUILDING)):
         raise ValueError("Missing OSM data")
     with source.open('rb') as f:
         digest = hashlib.file_digest(f, 'sha256').hexdigest()
@@ -188,6 +258,13 @@ def build(source, output):
         "This derived database is available under ODbL 1.0.\n"
         "Format and generator: https://github.com/ggxc3/100mscript/blob/main/scripts/build_basemap.py\n"
     )
+    detail = output.with_name(output.stem + '-detail.zip')
+    write_tiles(output, tiles, notice, detail=False)
+    write_tiles(detail, tiles, notice, detail=True)
+    print(counts, len(tiles), 'tiles,', output.stat().st_size, '+', detail.stat().st_size, 'bytes')
+
+
+def write_tiles(output, tiles, notice, detail):
     with zipfile.ZipFile(output, 'w') as archive:
         def add(key, data):
             info = zipfile.ZipInfo(key, date_time=datetime(1980, 1, 1).timetuple()[:6])
@@ -195,8 +272,8 @@ def build(source, output):
             archive.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
         add("ODbL.txt", notice.encode('utf-8'))
         for (z, x, y), kinds in sorted(tiles.items()):
-            add(f"{z}/{x}/{y}", b''.join(kinds[k] for k in sorted(kinds)))
-    print(counts, len(tiles), 'tiles,', output.stat().st_size, 'bytes')
+            if (z == 3) == detail:
+                add(f"{z}/{x}/{y}", b''.join(kinds[k] for k in sorted(kinds)))
 
 
 if __name__ == '__main__':

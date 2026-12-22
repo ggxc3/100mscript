@@ -2,7 +2,7 @@
 
 [Začiatok](../README.md) · [Pokrytie](pokrytie.md) · [Pôvodné zóny a frekvencie](spracovanie.md)
 
-Pre mapu zvoľte na úvode **Zóny a merania**. Pri práci na protokole môžete prejsť cez **Výber úlohy** do meraní a potom sa vrátiť k pôvodným podkladom protokolu. V kroku **Súbory** použite **Ukázať na mape** (pri menšom okne **Mapa**). CSV môžete pretiahnuť aj priamo na mapu. Na základnú kontrolu stačia dva stĺpce GPS. Otvorenie mapy nič neexportuje.
+Pre mapu zvoľte na úvode **Zóny a merania**. Pri protokoloch môžete vybrať čas priamo nad ich vlastnými meraniami cez **Čas → Vybrať na mape**. V kroku **Súbory** použite **Ukázať na mape** (pri menšom okne **Mapa**). CSV môžete pretiahnuť aj priamo na mapu. Na základnú kontrolu stačia dva stĺpce GPS. Otvorenie mapy nič neexportuje.
 
 | Pohľad | Čo skontroluješ |
 |---|---|
@@ -18,6 +18,17 @@ V kroku **Výsledky** vyberte riadok siete alebo **Pozrieť na mape**. Odtiaľ m
 2. Vráť sa cez **Esc**. Pri 5G SA nechaj prahy −110 dBm a −5 dB, dĺžku úseku 100 m a vypni automatické filtre. Stlač **Skontrolovať dáta**, prejdi do nastavení a vyber **Vypočítať výsledky**. Vznikne päť úsekov. Dve susedné merania môžu patriť do jedného úseku a dlhšia medzera v jazde môže obsahovať úseky bez merania.
 3. Otvor **Výsledky → Pozrieť na mape → Spolu**. Pre sieť 231/1 vyber prvý úsek. Uvidíš výsledok −91 dBm z dvoch vzoriek. Kliknutím na modrý bod sa vrátiš k jednotlivému meraniu. Duté značky na úsekoch 2 a 3 znamenajú doplnené riadky.
 4. Ak chceš skontrolovať štvorce, zmeň geometriu na **Štvorce · stred** a ešte pred ďalším spracovaním otvor **Mapa → Merania → Zóny**. Na mape sa objavia hranice štvorcov s pôvodnými bodmi.
+
+## Výber časového výrezu
+
+1. V kroku **Súbory** pridajte meranie s polohou a časom a otvorte **Čas → Vybrať na mape**. Ak už máte otvorenú mapu meraní alebo výsledkov, stlačte hore **Časový výrez**. Zobrazia sa pôvodné GPS body pred filtrami. Výber sa dá urobiť aj pred prvým výpočtom.
+2. Kliknite na bod **A** a potom na bod **B**. Aplikácia zoradí časy od skoršieho po neskorší a vyznačí oranžovou body v tomto intervale. Pri oboch hraniciach vidíte dátum, čas, zdrojový súbor a riadok. Ak ste cez miesto išli viackrát, šípkami pri **Čas na mieste** zvoľte správny prejazd.
+3. Skontrolujte trvanie. Cez **Zmeniť** môžete vybrať iný začiatok alebo koniec. **Znova** odstráni obe značky. **Zrušiť výber** alebo Esc ponechá pôvodné intervaly bez zmeny.
+4. Stlačte **Použiť časový výrez** a potom **Skontrolovať dáta**. Výrez sa uplatní pri ďalšom výpočte. Pôvodný CSV aj predchádzajúci výsledok ostanú zachované. Pre ďalší výrez použite znova **Vybrať na mape**. Na úpravu existujúceho intervalu slúži **Zmeniť na mape**. Pri ručnom zadávaní potvrďte **Použiť interval**.
+
+**Čo sa vynechá?** Časový interval platí pre všetky spracované siete a súbory vrátane oboch okamihov. Výber súboru alebo siete v bočnom paneli pomáha nájsť polohu a pri zmene vynuluje rozpracovaný výber. Na trase sa vynechajú celé dotknuté úseky vrátane medzier, takže výsledok môže zasiahnuť aj ďalšie body týchto úsekov. Oranžové body ukazujú časový rozsah pred výpočtom. Voľby **Od úseku** a **Po úsek** samostatne určujú, ktoré čísla úsekov sa majú spracovať.
+
+**Keď chýba čas.** Potrebujete stĺpce `Date` a `Time` alebo `UTC`. Sivý bod bez času sa nedá zvoliť ako hranica. Pri výpočte pokrytia v obci, štvorcoch a na stanovištiach aktívny výrez vyradí aj merania bez použiteľného času. Ak sa CSV medzi načítaním a potvrdením zmenilo, obnovte merania kruhovou šípkou a vyberte body znova.
 
 ## Ako čítať mapu
 
@@ -43,8 +54,9 @@ V kroku **Výsledky** vyberte riadok siete alebo **Pozrieť na mape**. Odtiaľ m
 | Koliesko alebo gesto priblíženia | Zmení mierku okolo kurzora. Ťahaním posunieš mapu. |
 | **+** a **−** | Priblížia vybraný bod alebo oddialia mapu. |
 | **0** alebo ikona rohov | Prispôsobí pohľad zobrazeným údajom. Zemeguľa zobrazí celé Slovensko. |
+| **Názvy** | Skryje alebo zobrazí texty a orientačné body. Cesty, budovy a plochy zostanú na mape. |
 | Ikona skladanej mapy | Skryje alebo zobrazí orientačný podklad. |
-| **Esc** | Vráti sa na stránku, z ktorej si otvoril mapu. |
+| **Esc** | Zruší rozpracovaný výber času. Pri bežnom prezeraní sa vráti na stránku, z ktorej ste otvorili mapu. |
 
 Zmena zobrazenia, výber zdrojového CSV a prepnutie siete v mape nemenia štatistiku. Na trase môžeš výslovne nastaviť rozsah úsekov alebo pripraviť časový výrez pre ďalší výpočet podľa [návodu k trase](pokrytie.md#trasa-a-mapa).
 
@@ -54,9 +66,9 @@ Skontroluj výber CSV a siete na pravej strane. Počet preskočených GPS zahŕ�
 
 ## Podklad Slovenska
 
-Aplikácia vykresľuje orientačný podklad z lokálneho súboru zabudovaného v programe. Pri pohybe po mape ani pri priblížení sa nesťahujú dlaždice a polohy sa neposielajú na mapový server. Klik na údaj o autoroch otvorí v prehliadači všeobecnú stránku licencie bez súradníc. Podklad obsahuje výber ciest, ulíc, železníc, sídel, hraníc, vodných plôch a parkov. Mimo Slovenska alebo v miestach bez zvolených prvkov môže zostať pozadie prázdne. Geometria ciest je zjednodušená a neovplyvňuje zarovnanie meraní ani výpočet.
+Aplikácia vykresľuje orientačný podklad z lokálneho súboru zabudovaného v programe. Pri pohybe po mape ani pri priblížení sa nesťahujú dlaždice a polohy sa neposielajú na mapový server. Klik na údaj o autoroch otvorí v prehliadači všeobecnú stránku licencie bez súradníc. Pri väčšom oddialení vidíte sídla, lesy a hlavné cesty. Po priblížení sa pridajú ulice, rieky a potoky, polia, lúky, parky, športoviská, obytné a priemyselné plochy. V detaile vidno aj pôdorysy budov, chodníky, zastávky a názvy vybraných orientačných bodov. Mimo Slovenska alebo v miestach bez zvolených prvkov môže zostať pozadie prázdne. Geometria ciest je zjednodušená a neovplyvňuje zarovnanie meraní ani výpočet.
 
-Mapové údaje © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). Zdrojom je [výrez Slovenska od Geofabrik](https://download.geofabrik.de/europe/slovakia.html) z 18. decembra 2026. Odvodená databáza [assets/slovensko.zip](../assets/slovensko.zip) je dostupná pod licenciou [Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/). V archíve je aj súbor `ODbL.txt` s pôvodom a kontrolným súčtom vstupu.
+Mapové údaje © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). Zdrojom je [výrez Slovenska od Geofabrik](https://download.geofabrik.de/europe/slovakia.html) z 18. decembra 2026. Odvodená databáza je rozdelená na [základnú mapu](../assets/slovensko.zip) a [miestny detail](../assets/slovensko-detail.zip). Obe časti sú dostupné pod licenciou [Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/). V každom archíve je aj súbor `ODbL.txt` s pôvodom a kontrolným súčtom vstupu.
 
 ### Obnova podkladu pre vývojára
 
@@ -69,4 +81,6 @@ python3.12 -m venv .venv-map
 cargo test --locked --all-features --bin 100mscript offline_archive
 ```
 
-[Generátor](../scripts/build_basemap.py) prevedie vybrané prvky do EPSG:5514. Názov dlaždice je `úroveň/x/y`. Úrovne 0, 1, 2 majú stranu 524288, 65536 a 8192 m. Záznam obsahuje typ prvku, dĺžku názvu UTF-8 v bajtoch a počet vrcholov v poradí `<BBH`. Za názvom sú dvojice `<HH` s rozdielmi súradníc modulo 65536. Súčet začína v juhozápadnom rohu dlaždice, ktorej strana má 32768 jednotiek. Typy prvkov určuje poradie konštánt v generátore. [Čítačka a skúška archívu](../src/desktop/map/basemap.rs) kontrolujú všetky dlaždice.
+[Generátor](../scripts/build_basemap.py) prevedie vybrané prvky do EPSG:5514. Názov dlaždice je `úroveň/x/y`. Úrovne 0, 1, 2 majú stranu 524288, 65536 a 8192 m rozdelenú na 32768 jednotiek. Druhý archív generátor pomenuje príponou `-detail.zip`. Obsahuje úroveň 3, ktorá dopĺňa úroveň 2 pri priblížení od 0,32 obrazového bodu na meter. Detail má dlaždice so stranou 2048 m rozdelenou na 8192 jednotiek.
+
+Každý záznam obsahuje typ prvku, dĺžku názvu UTF-8 v bajtoch a počet vrcholov v poradí `<BBH`. Za názvom je prvý bod ako dvojica `<HH` od juhozápadného rohu dlaždice. Ďalšie dvojice sú rozdiely súradníc voči predchádzajúcemu bodu, kódované pomocou ZigZag a po sedembitových skupinách od najmenej významnej. Najvyšší bit bajtu označuje pokračovanie. Prstence plôch sa uzatvárajú pri kreslení. Typy prvkov určuje poradie konštánt v generátore. [Čítačka a skúška archívu](../src/desktop/map/basemap.rs) kontrolujú všetky dlaždice.

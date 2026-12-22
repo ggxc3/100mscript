@@ -7,11 +7,24 @@ static LOCAL: LazyLock<TimeZone> =
     LazyLock::new(|| TimeZone::get("Europe/Bratislava").expect("bundled IANA time zone"));
 
 pub fn local_fields(ms: i64) -> Result<[String; 2]> {
+    format_fields(ms, false)
+}
+
+/// The two occurrences of 02:xx during the autumn change of clock are
+/// different GPS fixes. Keep the UTC offset in the editor in that hour.
+/// ISO date + offset is already understood by the window parser.
+pub fn interval_fields(ms: i64) -> Result<[String; 2]> {
+    format_fields(ms, true)
+}
+
+fn format_fields(ms: i64, unambiguous: bool) -> Result<[String; 2]> {
     let t = jiff::Timestamp::from_millisecond(ms)?.to_zoned_datetime(LOCAL.clone());
-    Ok([
-        t.strftime("%d.%m.%Y").to_string(),
-        format!("{}.{:03}", t.strftime("%H:%M:%S"), ms.rem_euclid(1000)),
-    ])
+    let mut time = format!("{}.{:03}", t.strftime("%H:%M:%S"), ms.rem_euclid(1000));
+    if unambiguous && LOCAL.to_ambiguous_timestamp(t.datetime()).is_ambiguous() {
+        time.push_str(&t.strftime("%:z").to_string());
+        return Ok([t.strftime("%Y-%m-%d").to_string(), time]);
+    }
+    Ok([t.strftime("%d.%m.%Y").to_string(), time])
 }
 
 fn datetime(s: &str) -> Option<i64> {
@@ -205,6 +218,27 @@ fn time_formats() {
     assert_eq!(local("10.9.2026", "14:05:06,123"), Some(ms));
     for k in [0.001, 1., 1e3, 1e6] {
         assert_eq!(utc(&(ms as f64 * k).to_string()), Some(ms))
+    }
+}
+#[test]
+fn picked_fixes_round_trip_to_the_exact_millisecond_even_when_clocks_repeat() {
+    for timestamp in [
+        "2026-10-25T00:05:06.041Z",
+        "2026-10-25T01:05:06.041Z",
+        "2026-10-25T02:05:06.000Z",
+    ] {
+        let ms = datetime(timestamp).unwrap();
+        let [date, time] = interval_fields(ms).unwrap();
+        assert!(local_date(&date).is_some());
+        let start = format!("{date} {time}");
+        assert_eq!(
+            windows(&[TimeWindow {
+                start: start.clone(),
+                end: start
+            }])
+            .unwrap(),
+            [(ms, ms)]
+        );
     }
 }
 #[test]

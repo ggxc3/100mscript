@@ -15,17 +15,29 @@ pub(in crate::desktop) struct Inputs {
 pub(in crate::desktop) struct Version(Vec<(u64, SystemTime)>);
 
 impl Inputs {
-    pub fn version(&self) -> Option<Version> {
+    fn stamp(path: &str) -> Option<(u64, SystemTime)> {
+        let metadata = std::fs::metadata(path).ok()?;
+        Some((metadata.len(), metadata.modified().ok()?))
+    }
+
+    // Picking a time needs the CSVs but works before a grid is supplied.
+    pub(super) fn csv_version(&self) -> Option<Version> {
         self.files
             .iter()
-            .map(|f| &f.path)
-            .chain(self.grid.iter().map(|(path, _)| path))
-            .map(|path| {
-                let metadata = std::fs::metadata(path).ok()?;
-                Some((metadata.len(), metadata.modified().ok()?))
-            })
+            .map(|f| Self::stamp(&f.path))
             .collect::<Option<Vec<_>>>()
             .map(Version)
+    }
+
+    fn with_grid(&self, mut files: Version) -> Option<Version> {
+        if let Some((path, _)) = &self.grid {
+            files.0.push(Self::stamp(path)?);
+        }
+        Some(files)
+    }
+
+    pub fn version(&self) -> Option<Version> {
+        self.with_grid(self.csv_version()?)
     }
 }
 
@@ -47,6 +59,7 @@ struct Chunk {
 #[derive(Default)]
 pub(super) struct Subset {
     pub len: usize,
+    pub timed: usize,
     pub extent: Extent,
     chunks: Vec<Chunk>,
 }
@@ -70,6 +83,7 @@ impl Subset {
                         continue;
                     }
                     chunk.rows.push(part * 256 + j);
+                    subset.timed += usize::from(p.time.is_some());
                     chunk.extent.add((p.east, p.north));
                 }
                 if !chunk.rows.is_empty() {
@@ -91,11 +105,13 @@ pub(super) struct Raw {
     pub network: Option<Network>,
     pub selected: usize,
     pub version: Option<Version>,
+    pub csv_version: Option<Version>,
 }
 
 impl Raw {
     fn read(input: &Inputs, stop: &engine::Cancellation) -> Option<Self> {
-        let version = input.version();
+        let csv_version = input.csv_version();
+        let version = csv_version.clone().and_then(|v| input.with_grid(v));
         let mut files = vec![];
         for file in &input.files {
             if stop.is_cancelled() {
@@ -117,7 +133,14 @@ impl Raw {
             return None;
         }
         let visible = Arc::new(Subset::new(&files, None, None));
-        let version = version.filter(|before| Some(before) == input.version().as_ref());
+        let csv_version = csv_version.filter(|v| Some(v) == input.csv_version().as_ref());
+        let version = version.filter(|before| {
+            Some(before)
+                == csv_version
+                    .clone()
+                    .and_then(|v| input.with_grid(v))
+                    .as_ref()
+        });
         Some(Self {
             files: Arc::new(files),
             visible,
@@ -125,6 +148,7 @@ impl Raw {
             network: None,
             selected: 0,
             version,
+            csv_version,
         })
     }
     pub fn filter(&mut self, file: Option<usize>, network: Option<Network>) {
@@ -134,15 +158,19 @@ impl Raw {
         self.selected = 0;
     }
     pub fn current(&self) -> Option<(&SourceData, &Observation)> {
+        let (source, p) = self.at(self.selected)?;
+        Some((&self.files[source], p))
+    }
+    pub fn at(&self, i: usize) -> Option<(usize, &Observation)> {
         let index = self
             .visible
             .chunks
-            .partition_point(|c| c.start <= self.selected)
+            .partition_point(|c| c.start <= i)
             .checked_sub(1)?;
         let chunk = &self.visible.chunks[index];
         let f = &self.files[chunk.source];
-        let row = *chunk.rows.get(self.selected - chunk.start)?;
-        Some((f, &f.data.points[row]))
+        let row = *chunk.rows.get(i - chunk.start)?;
+        Some((chunk.source, &f.data.points[row]))
     }
     pub fn shown_files(&self) -> impl Iterator<Item = &SourceData> {
         self.files
@@ -150,6 +178,20 @@ impl Raw {
             .enumerate()
             .filter(|(i, _)| self.file.is_none_or(|s| s == *i))
             .map(|(_, f)| f)
+    }
+    pub fn timed_rows(&self, start: i64, end: i64) -> usize {
+        self.visible
+            .chunks
+            .iter()
+            .map(|chunk| {
+                let points = &self.files[chunk.source].data.points;
+                chunk
+                    .rows
+                    .iter()
+                    .filter(|&&i| points[i].time.is_some_and(|t| (start..=end).contains(&t)))
+                    .count()
+            })
+            .sum()
     }
     pub fn visit(&self, area: Extent, mut f: impl FnMut(usize, &Observation)) {
         for c in &self.visible.chunks {
@@ -281,6 +323,7 @@ impl Desktop {
             task.cancel();
         }
         map.raw = None;
+        map.cut = None;
         map.preview = Default::default();
         map.inputs = None;
         map.failure = None;

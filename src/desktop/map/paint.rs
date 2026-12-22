@@ -34,6 +34,16 @@ pub(super) fn polygon(path: &mut PathBuilder, corners: &[XY], view: View) -> boo
         return false;
     }
     let clip = view.extent().pad(7. / view.scale);
+    if corners.iter().all(|&(x, y)| {
+        (clip.min.0..=clip.max.0).contains(&x) && (clip.min.1..=clip.max.1).contains(&y)
+    }) {
+        path.move_to(view.screen(corners[0]));
+        for &xy in &corners[1..] {
+            path.line_to(view.screen(xy));
+        }
+        path.close();
+        return true;
+    }
     let mut shape = corners.to_vec();
     for (vertical, side, limit) in [
         (true, 1., clip.min.0),
@@ -173,9 +183,11 @@ pub(super) fn power_color(power: Option<f32>, p: Palette) -> Hsla {
 struct Scene {
     camera: Camera,
     raw: Option<Raw>,
+    cut: Option<time::Overlay>,
     plot: Option<Plot>,
     inspect_raw: bool,
     grid: bool,
+    names: bool,
     shapes: bool,
     signal: bool,
     reference: Option<reference::Outlines>,
@@ -223,7 +235,15 @@ impl Scene {
                 let opacity = if matches!(m.reading, Reading::Generated) {
                     0.06
                 } else if plot.task == Mode::Area && self.raw.is_none() && span < 135. {
-                    if active { 0.94 } else { 0.74 }
+                    // Keep the streets and buildings visible below the
+                    // comparison layer. Use a stronger colour at town scale.
+                    if self.atlas.is_some() && span >= 32. {
+                        if active { 0.34 } else { 0.21 }
+                    } else if active {
+                        0.94
+                    } else {
+                        0.74
+                    }
                 } else if active {
                     0.22
                 } else {
@@ -244,21 +264,29 @@ impl Scene {
         }
         let view = self.camera.view(frame);
         if let Some(atlas) = &self.atlas {
-            let focus = if let Some(cell) = self.reference.as_ref().and_then(|r| r.selected) {
-                Some(cell.projected())
-            } else if self.inspect_raw {
-                self.raw
-                    .as_ref()
-                    .and_then(|r| r.current())
-                    .map(|(_, m)| (m.east, m.north))
-            } else {
-                self.plot
-                    .as_ref()
-                    .map(|t| (t.current().east, t.current().north))
-            };
-            atlas
-                .borrow_mut()
-                .paint(view, focus.map(|xy| view.screen(xy)), p, w, cx);
+            let symbols = self.names.then(|| {
+                let mut occupied = basemap::Symbols::new(frame);
+                if let Some(plot) = &self.plot {
+                    for marker in plot.points() {
+                        occupied.mark(view.screen((marker.east, marker.north)));
+                    }
+                }
+                if let Some(raw) = &self.raw {
+                    raw.visit(view.extent(), |_, fix| {
+                        occupied.mark(view.screen((fix.east, fix.north)))
+                    });
+                }
+                if let Some(cell) = self.reference.as_ref().and_then(|r| r.selected) {
+                    occupied.mark(view.screen(cell.projected()));
+                }
+                if let Some(cut) = &self.cut {
+                    for (_, center) in cut.markers(view).into_iter().flatten() {
+                        occupied.mark(center);
+                    }
+                }
+                occupied
+            });
+            atlas.borrow_mut().paint(view, symbols.as_ref(), p, w, cx);
         }
         if let Some(reference) = &self.reference {
             reference.draw(self.raw.as_ref(), view, p, w);
@@ -280,7 +308,8 @@ impl Scene {
                 let full_cell = self.shapes
                     && self.raw.is_none()
                     && plot.task == Mode::Area
-                    && (9.0..135.0).contains(&(view.scale * plot.size_m));
+                    && (9.0..if self.atlas.is_some() { 32.0 } else { 135.0 })
+                        .contains(&(view.scale * plot.size_m));
                 if !full_cell {
                     dot(w, at, radius + 1., p.bg, round);
                     dot(w, at, radius, color, round);
@@ -312,7 +341,9 @@ impl Scene {
                 }
             }
         }
-        if let Some(raw) = &self.raw {
+        if let (Some(cut), Some(raw)) = (&self.cut, &self.raw) {
+            cut.paint(raw, view, p, w, cx);
+        } else if let Some(raw) = &self.raw {
             // Coalesce sub-pixel overdraw only for painting. Indexing and hit
             // testing always use the complete source, even at national scale.
             let mut seen = HashSet::new();
@@ -360,7 +391,13 @@ impl Desktop {
         let frame = map.frame.clone();
         let scene = Scene {
             camera: map.camera,
+            cut: map
+                .cut
+                .as_ref()
+                .zip(map.raw.as_ref())
+                .map(|(cut, r)| cut.overlay(r)),
             grid: map.grid,
+            names: map.names,
             shapes: map.shapes,
             signal: map.signal,
             inspect_raw: map.inspect_raw,
@@ -393,7 +430,9 @@ impl Desktop {
             .cursor_pointer()
             .drag_over::<ExternalPaths>(move |v, _, _, _| v.border_color(p.accent))
             .on_drop(cx.listener(|app, paths: &ExternalPaths, w, cx| {
-                app.add(List::Main, paths.paths().to_vec(), w, cx);
+                if app.map.cut.is_none() {
+                    app.add(List::Main, paths.paths().to_vec(), w, cx);
+                }
             }))
             .on_mouse_down(
                 MouseButton::Left,

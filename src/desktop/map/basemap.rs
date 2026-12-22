@@ -1,45 +1,116 @@
-//! Offline reference database. The baked-in asset is separate from survey
-//! data and is only opened by the desktop map. See scripts/build_basemap.py.
+//! Offline vector tiles, built from the public Slovakia OSM extract.
+//! The last zoom level adds local detail over the street map. Only visible
+//! tiles are decoded. No survey coordinates leave the device.
 use super::*;
 use std::io::{Cursor, Read};
 
-const DATA: &[u8] = include_bytes!("../../../assets/slovensko.zip");
-const SIZE: [f64; 3] = [524288., 65536., 8192.];
+mod style;
+
+const DATA: [&[u8]; 2] = [
+    include_bytes!("../../../assets/slovensko.zip"),
+    include_bytes!("../../../assets/slovensko-detail.zip"),
+];
+const SIZE: [f64; 4] = [524288., 65536., 8192., 2048.];
 type TileId = (usize, i32, i32);
 
+// Wire order in scripts/build_basemap.py. Drawing order is separate.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    Park,
+    Lake,
+    River,
+    Border,
+    Street,
+    Local,
+    Rail,
+    Road,
+    Main,
+    Motorway,
+    City,
+    Town,
+    Village,
+    Suburb,
+    Field,
+    Meadow,
+    Wood,
+    Urban,
+    Industry,
+    Sport,
+    Building,
+    Stream,
+    Service,
+    Footway,
+    Track,
+    District,
+    Landmark,
+    Transit,
+}
+use Kind::*;
+const KINDS: [Kind; 28] = [
+    Park, Lake, River, Border, Street, Local, Rail, Road, Main, Motorway, City, Town, Village,
+    Suburb, Field, Meadow, Wood, Urban, Industry, Sport, Building, Stream, Service, Footway, Track,
+    District, Landmark, Transit,
+];
+
 struct Feature {
-    kind: u8,
-    name: String,
-    path: Vec<XY>,
+    kind: Kind,
+    name: Box<str>,
+    path: Box<[XY]>,
     extent: Extent,
+}
+
+fn read<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N]> {
+    let mut chunk = [0; N];
+    bytes.read_exact(&mut chunk)?;
+    Ok(chunk)
+}
+
+// At most 16 bits of magnitude and a sign. Reject broken continuations
+// rather than accidentally consuming the next record in the tile.
+fn delta(bytes: &mut &[u8]) -> Result<i32> {
+    let mut z = 0;
+    for shift in [0, 7, 14] {
+        let b = read::<1>(bytes)?[0];
+        z |= i32::from(b & 127) << shift;
+        if b & 128 == 0 {
+            return Ok((z >> 1) ^ -(z & 1));
+        }
+    }
+    bail!("Neplatná súradnica podkladu.")
 }
 
 fn decode((level, x, y): TileId, mut bytes: &[u8]) -> Result<Vec<Feature>> {
     let size = SIZE[level];
+    let units = (4. * size).min(32768.) as i32;
+    let unit = size / units as f64;
     let mut features = Vec::new();
     while !bytes.is_empty() {
-        let mut header = [0; 4];
-        bytes.read_exact(&mut header)?;
-        let [kind, len, lo, hi] = header;
+        let [kind, len, lo, hi] = read::<4>(&mut bytes)?;
         let count = u16::from_le_bytes([lo, hi]) as usize;
+        let kind = *KINDS.get(kind as usize).context("Neznámy typ podkladu.")?;
         ensure!(
-            kind <= 13 && count > 0 && bytes.len() >= len as usize + 4 * count,
+            count > 0 && bytes.len() >= len as usize + 2 + 2 * count,
             "Neplatná geometria podkladu."
         );
         let (label, rest) = bytes.split_at(len as usize);
-        let name = std::str::from_utf8(label)?.to_owned();
-        let (packed, tail) = rest.split_at(count * 4);
-        bytes = tail;
+        bytes = rest;
+        let name = std::str::from_utf8(label)?.into();
         let mut extent = Extent::default();
         let mut path = Vec::with_capacity(count);
-        let (mut e, mut n) = (0u16, 0u16);
-        for b in packed.as_chunks::<4>().0 {
-            e = e.wrapping_add(u16::from_le_bytes([b[0], b[1]]));
-            n = n.wrapping_add(u16::from_le_bytes([b[2], b[3]]));
-            ensure!(e <= 32768 && n <= 32768, "Bod mimo dlaždice.");
+        let mut e = i32::from(u16::from_le_bytes(read(&mut bytes)?));
+        let mut n = i32::from(u16::from_le_bytes(read(&mut bytes)?));
+        for i in 0..count {
+            if i > 0 {
+                e += delta(&mut bytes)?;
+                n += delta(&mut bytes)?;
+            }
+            ensure!(
+                (0..=units).contains(&e) && (0..=units).contains(&n),
+                "Bod mimo dlaždice."
+            );
             let xy = (
-                (x as f64 + e as f64 / 32768.) * size,
-                (y as f64 + n as f64 / 32768.) * size,
+                x as f64 * size + e as f64 * unit,
+                y as f64 * size + n as f64 * unit,
             );
             path.push(xy);
             extent.add(xy);
@@ -47,30 +118,77 @@ fn decode((level, x, y): TileId, mut bytes: &[u8]) -> Result<Vec<Feature>> {
         features.push(Feature {
             kind,
             name,
-            path,
+            path: path.into(),
             extent,
         });
     }
     Ok(features)
 }
 
+/// Occupied screen cells let the label layout keep names off the survey,
+/// without comparing every candidate label against every measurement.
+pub(super) struct Symbols {
+    frame: Frame,
+    columns: usize,
+    occupied: Vec<bool>,
+}
+
+impl Symbols {
+    const STEP: f32 = 10.;
+
+    pub fn new(frame: Frame) -> Self {
+        let columns = (f32::from(frame.size.width) / Self::STEP) as usize + 1;
+        let rows = (f32::from(frame.size.height) / Self::STEP) as usize + 1;
+        Self {
+            frame,
+            columns,
+            occupied: vec![false; columns * rows],
+        }
+    }
+
+    fn cell(&self, at: Screen) -> (usize, usize) {
+        let relative = at - self.frame.origin;
+        (
+            (f32::from(relative.x) / Self::STEP) as usize,
+            (f32::from(relative.y) / Self::STEP) as usize,
+        )
+    }
+
+    pub fn mark(&mut self, at: Screen) {
+        if self.frame.contains(&at) {
+            let (x, y) = self.cell(at);
+            self.occupied[y * self.columns + x] = true;
+        }
+    }
+
+    fn intersects(&self, bounds: Frame) -> bool {
+        let (left, top) = self.cell(bounds.origin);
+        let (right, bottom) = self.cell(point(bounds.right(), bounds.bottom()));
+        let rows = self.occupied.len() / self.columns;
+        (top..=bottom.min(rows - 1)).any(|y| {
+            let offset = y * self.columns;
+            self.occupied[offset + left.min(self.columns)..offset + (right + 1).min(self.columns)]
+                .contains(&true)
+        })
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Atlas {
-    archive: Option<zip::ZipArchive<Cursor<&'static [u8]>>>,
+    archives: [Option<zip::ZipArchive<Cursor<&'static [u8]>>>; 2],
     tiles: HashMap<TileId, Vec<Feature>>,
+    drawing: Option<style::Drawing>,
 }
 
 impl Atlas {
     fn open(&mut self, key: TileId) -> Result<Vec<Feature>> {
         let (z, x, y) = key;
-        if self.archive.is_none() {
-            self.archive = Some(zip::ZipArchive::new(Cursor::new(DATA))?);
+        let idx = usize::from(z == 3);
+        let archive = &mut self.archives[idx];
+        if archive.is_none() {
+            *archive = Some(zip::ZipArchive::new(Cursor::new(DATA[idx]))?);
         }
-        let mut f = self
-            .archive
-            .as_mut()
-            .unwrap()
-            .by_name(&format!("{z}/{x}/{y}"))?;
+        let mut f = archive.as_mut().unwrap().by_name(&format!("{z}/{x}/{y}"))?;
         let mut bytes = vec![];
         f.read_to_end(&mut bytes)?;
         decode(key, &bytes)
@@ -82,26 +200,31 @@ impl Atlas {
         if !area.intersects(country) {
             return vec![];
         }
-        let level = if view.scale < 0.012 {
-            0
+        let levels: &[usize] = if view.scale < 0.012 {
+            &[0]
         } else if view.scale < 0.105 {
-            1
+            &[1]
+        } else if view.scale < 0.32 {
+            &[2]
         } else {
-            2
+            &[2, 3]
         };
-        let idx = |v: f64| (v / SIZE[level]).floor() as i32;
         let mut ids = Vec::new();
-        if self.tiles.len() > 72 {
-            self.tiles.clear();
-        }
-        for x in idx(area.min.0.max(country.min.0))..=idx(area.max.0.min(country.max.0)) {
-            for y in idx(area.min.1.max(country.min.1))..=idx(area.max.1.min(country.max.1)) {
-                let key = (level, x, y);
-                if !self.tiles.contains_key(&key) {
-                    let features = self.open(key).unwrap_or_default();
-                    self.tiles.insert(key, features);
+        for &level in levels {
+            let idx = |v: f64| (v / SIZE[level]).floor() as i32;
+            for x in idx(area.min.0.max(country.min.0))..=idx(area.max.0.min(country.max.0)) {
+                for y in idx(area.min.1.max(country.min.1))..=idx(area.max.1.min(country.max.1)) {
+                    ids.push((level, x, y));
                 }
-                ids.push(key);
+            }
+        }
+        if self.tiles.len() > 48 {
+            self.tiles.retain(|key, _| ids.contains(key));
+        }
+        for &key in &ids {
+            if !self.tiles.contains_key(&key) {
+                let features = self.open(key).unwrap_or_default();
+                self.tiles.insert(key, features);
             }
         }
         ids
@@ -110,182 +233,25 @@ impl Atlas {
     pub fn paint(
         &mut self,
         view: View,
-        focus: Option<Screen>,
+        symbols: Option<&Symbols>,
         p: Palette,
         window: &mut Window,
         cx: &mut App,
     ) {
-        let tiles = self.visible(view);
-        let clip = view.extent().pad(7. / view.scale);
-        let mut strokes: [_; 10] = std::array::from_fn(|i| {
-            let (width, _) = style(i, view.scale, p);
-            if i < 2 {
-                PathBuilder::fill()
-            } else {
-                PathBuilder::stroke(px(width))
-            }
-        });
-        let mut used = [false; 10];
-        let mut labels = vec![];
-        for tile in &tiles {
-            for feature in &self.tiles[tile] {
-                if !clip.intersects(feature.extent) {
-                    continue;
-                }
-                let kind = feature.kind as usize;
-                if kind >= 10 {
-                    if kind == 10
-                        || kind == 11 && view.scale >= 0.003
-                        || kind == 12 && view.scale >= 0.026
-                        || kind == 13 && view.scale >= 0.08
-                    {
-                        labels.push((
-                            kind - 10,
-                            view.screen(feature.path[0]),
-                            feature.name.as_str(),
-                        ));
-                    }
-                    continue;
-                }
-                let path = &mut strokes[kind];
-                if kind <= 1 {
-                    used[kind] |= polygon(path, &feature.path, view);
-                    continue;
-                }
-                let names = !feature.name.is_empty()
-                    && (view.scale >= 0.32 || (kind >= 7 && view.scale >= 0.016));
-                let mut best = None;
-                let mut distance = f32::INFINITY;
-                let mut last = None;
-                for pair in feature.path.windows(2) {
-                    let Some((a, b)) = segment(clip, pair[0], pair[1]) else {
-                        continue;
-                    };
-                    let start = view.screen(a);
-                    let end = view.screen(b);
-                    if last != Some(start) {
-                        path.move_to(start);
-                    }
-                    path.line_to(end);
-                    used[kind] = true;
-                    last = Some(end);
-                    if names {
-                        let mid = point((start.x + end.x) * 0.5, (start.y + end.y) * 0.5);
-                        let d = screen_distance(mid, view.frame.center());
-                        if d < distance {
-                            best = Some(mid);
-                            distance = d;
-                        }
-                    }
-                }
-                if let Some(at) = best {
-                    labels.push((
-                        if kind == 2 { 10 } else { 13 - kind },
-                        at,
-                        feature.name.as_str(),
-                    ));
-                }
-            }
+        // A pressed button, selected point or a blinking cursor should not
+        // rebuild thousands of street and building outlines.
+        if self
+            .drawing
+            .as_ref()
+            .is_none_or(|d| d.view != view || d.dark != p.dark)
+        {
+            let ids = self.visible(view);
+            let features = ids.iter().flat_map(|key| self.tiles[key].iter());
+            self.drawing = Some(style::Drawing::build(view, features, p));
         }
-        for (i, path) in strokes.into_iter().enumerate() {
-            if used[i]
-                && let Ok(path) = path.build()
-            {
-                window.paint_path(path, style(i, view.scale, p).1);
-            }
+        if let Some(drawing) = &self.drawing {
+            drawing.paint(symbols, p, window, cx);
         }
-        draw_labels(labels, view.frame, focus, p, window, cx);
-    }
-}
-
-fn style(kind: usize, scale: f64, p: Palette) -> (f32, Hsla) {
-    let ink = |day, night| Hsla::from(rgb(if p.dark { night } else { day }));
-    let street = (scale as f32 * 2.4).clamp(0.9, 4.);
-    match kind {
-        0 => (0., ink(0xd6e8d7, 0x243f38)),
-        1 => (0., ink(0xb2d9ed, 0x24465f)),
-        2 => ((scale as f32 * 9.).clamp(1.3, 10.), ink(0x9acde5, 0x325974)),
-        3 => (1.6, ink(0x98a9af, 0x677d88)),
-        4 => (street, ink(0xd8dfe2, 0x384750)),
-        5 => (street + 0.4, ink(0xc8d1d6, 0x415561)),
-        6 => (1.4, ink(0xa6a1b0, 0x766f86)),
-        7 => (street + 0.9, ink(0xc4cdd1, 0x536670)),
-        8 => (street + 1.4, ink(0xe5cfaa, 0x796849)),
-        _ => (street + 2.1, ink(0xe5b67e, 0x947248)),
-    }
-}
-
-fn draw_labels(
-    mut labels: Vec<(usize, Screen, &str)>,
-    frame: Frame,
-    focus: Option<Screen>,
-    p: Palette,
-    w: &mut Window,
-    cx: &mut App,
-) {
-    labels.sort_by(|(a, x, _), (b, y, _)| {
-        a.cmp(b).then_with(|| {
-            screen_distance(*x, frame.center()).total_cmp(&screen_distance(*y, frame.center()))
-        })
-    });
-    let mut taken: Vec<Frame> = focus
-        .map(|at| {
-            Bounds::new(
-                point(at.x - px(12.), at.y - px(12.)),
-                size(px(24.), px(24.)),
-            )
-        })
-        .into_iter()
-        .collect();
-    let mut seen = HashSet::new();
-    for (rank, at, name) in labels {
-        if taken.len() >= 55 {
-            break;
-        }
-        if name.is_empty() || seen.contains(name) || !frame.contains(&at) {
-            continue;
-        }
-        let city = rank < 4;
-        let mut style = w.text_style();
-        style.color = p.subtle.opacity(if city { 0.95 } else { 0.86 });
-        style.font_weight = if rank < 2 {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        };
-        let run = style.to_run(name.len());
-        let line = w.text_system().shape_line(
-            name.to_owned().into(),
-            px(match rank {
-                0 => 14.,
-                1 => 13.,
-                2 | 3 => 12.,
-                _ => 11.,
-            }),
-            &[run],
-            None,
-        );
-        let x = at.x - line.width * 0.5;
-        let mut positions = [if city { -9. } else { -16. }, 14., -33.].into_iter();
-        let Some((y, bounds)) = positions.find_map(|dy| {
-            let y = at.y + px(dy);
-            let bounds = Bounds::new(
-                point(x - px(5.), y - px(1.)),
-                size(line.width + px(10.), px(19.)),
-            );
-            (bounds.left() >= frame.left() + px(6.)
-                && bounds.right() <= frame.right() - px(6.)
-                && bounds.top() >= frame.top() + px(10.)
-                && bounds.bottom() <= frame.bottom() - px(28.)
-                && !taken.iter().any(|b| b.intersects(&bounds)))
-            .then_some((y, bounds))
-        }) else {
-            continue;
-        };
-        seen.insert(name);
-        taken.push(bounds.dilate(px(if rank == 0 { 5. } else { 12. })));
-        w.paint_quad(fill(bounds, p.panel.opacity(0.78)).corner_radii(px(4.)));
-        let _ = line.paint(point(x, y), px(17.), gpui_kit::TextAlign::Left, None, w, cx);
     }
 }
 
@@ -294,35 +260,74 @@ mod tests {
     use super::*;
     #[test]
     fn offline_archive_decodes_and_has_reference_streets_and_cities() {
-        let mut archive = zip::ZipArchive::new(Cursor::new(DATA)).unwrap();
-        let mut seen = [false; 3];
+        let mut seen = [false; 4];
         let mut cities = HashSet::new();
-        let mut streets = 0;
-        for i in 0..archive.len() {
-            let mut file = archive.by_index(i).unwrap();
-            if file.name() == "ODbL.txt" {
-                continue;
-            }
-            let coords: Vec<_> = file
-                .name()
-                .split('/')
-                .map(|s| s.parse::<i32>().unwrap())
-                .collect();
-            let level = coords[0] as usize;
-            let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes).unwrap();
-            for f in decode((level, coords[1], coords[2]), &bytes).unwrap() {
-                seen[level] = true;
-                if f.kind == 10 && level == 0 {
-                    cities.insert(f.name);
+        let mut counts = [0; KINDS.len()];
+        for (index, data) in DATA.into_iter().enumerate() {
+            let mut archive = zip::ZipArchive::new(Cursor::new(data)).unwrap();
+            for i in 0..archive.len() {
+                let mut file = archive.by_index(i).unwrap();
+                if file.name() == "ODbL.txt" {
+                    continue;
                 }
-                if f.kind == 4 && level == 2 {
-                    streets += 1;
+                let coords: Vec<_> = file
+                    .name()
+                    .split('/')
+                    .map(|s| s.parse::<i32>().unwrap())
+                    .collect();
+                let level = coords[0] as usize;
+                assert_eq!(index, usize::from(level == 3));
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes).unwrap();
+                for f in decode((level, coords[1], coords[2]), &bytes).unwrap() {
+                    seen[level] = true;
+                    counts[f.kind as usize] += 1;
+                    if f.kind == City && level == 0 {
+                        cities.insert(f.name);
+                    }
+                    if f.kind == Building {
+                        assert!(level == 3 && f.path.len() >= 3);
+                    }
                 }
             }
         }
-        assert_eq!(seen, [true; 3]);
+        assert_eq!(seen, [true; 4]);
         assert!(cities.contains("Bratislava") && cities.contains("Košice"));
-        assert!(streets > 10000);
+        assert!(counts[Street as usize] > 10000);
+        assert!(counts[Building as usize] > 1_000_000);
+        for kind in KINDS {
+            assert!(counts[kind as usize] > 0, "missing {kind:?}");
+        }
+    }
+
+    #[test]
+    fn labels_avoid_measurements_at_the_center_and_edges_of_a_panned_map() {
+        let frame = Bounds::new(point(px(17.5), px(99.)), size(px(833.), px(632.)));
+        let mut symbols = Symbols::new(frame);
+        let label = |at| Bounds::new(at, size(px(4.), px(6.))).dilate(px(12.));
+        for pt in [
+            frame.origin,
+            frame.center(),
+            point(frame.right() - px(1.), frame.bottom() - px(1.)),
+        ] {
+            let b = label(pt);
+            assert!(!symbols.intersects(b));
+            symbols.mark(pt);
+            assert!(symbols.intersects(b));
+        }
+        assert!(!symbols.intersects(label(frame.center() + point(px(60.), px(0.)))));
+    }
+
+    #[test]
+    fn compact_offsets_reject_truncation_overflow_and_unknown_features() {
+        let tile = (3, -102, -515);
+        for data in [
+            &[255, 0, 1, 0, 5, 0, 5, 0][..],
+            &[20, 0, 2, 0, 0, 0, 0, 0, 1, 0],
+            &[20, 0, 2, 0, 0, 0, 0, 0, 0x80, 0x80, 0x80, 0],
+            &[20, 0, 2, 0, 0, 0, 0, 0, 0x80],
+        ] {
+            assert!(decode(tile, data).is_err());
+        }
     }
 }
