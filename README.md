@@ -51,7 +51,9 @@ Nástroj `measure` ukladá výstupy priamo pri výpočte. Existujúci JSON so š
 
 Otvorte **Súbory → Čas → Vybrať na mape** alebo stlačte **Časový výrez** na mape výsledkov. Kliknite na dva body a skontrolujte zvýraznené merania. Po potvrdení cez **Použiť časový výrez** sa pri ďalšom výpočte vynechá označený čas vrátane oboch hraníc. Na trase sa vynechajú celé dotknuté úseky. [Návod pre opakované prejazdy a úpravu výrezu](docs/mapa.md#výber-časového-výrezu).
 
-Podklad Slovenska funguje offline. Pri priblížení sa zobrazia aj budovy, chodníky, parky a zastávky. Tlačidlom **Názvy** môžete skryť texty na mape. Mapové údaje pochádzajú z [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright) pod licenciou ODbL 1.0. [Zdroj, dátum a formát podkladu](docs/mapa.md#podklad-slovenska).
+Nad mapou môžete zvoliť **Freemap → Zapnúť Freemap** pre podrobnú online mapu s reliéfom, **Offline** pre vstavanú mapu Slovenska alebo **Bez mapy** pre samotné údaje. Pri Freemap uvidí server prezeranú oblasť. CSV, Excel aj výpočty zostávajú v počítači. [Voľba podkladu a podmienky Freemap](docs/mapa.md#ako-zmeniť-podklad).
+
+Na oboch mapách môžete zapnúť **Tunely**. V režime **Časový výrez** skúste kliknúť na názov alebo na fialovú čiaru tunela. Ak sú pri oboch portáloch vhodné merania, aplikácia navrhne začiatok a koniec. Skontrolujte prejazd pred potvrdením. [Ako funguje návrh času](docs/mapa.md#prejazd-tunelom).
 
 | Akcia | macOS | Windows |
 |---|---|---|

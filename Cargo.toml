@@ -13,7 +13,7 @@ include = [
     "/Cargo.toml", "/Cargo.lock", "/build.rs", "/README.md",
     "/src/**/*.rs", "/tests/**/*.rs",
     "/assets/icon.icns", "/assets/icon.ico", "/assets/icon.png", "/assets/slovensko.zip",
-    "/assets/slovensko-detail.zip",
+    "/assets/slovensko-detail.zip", "/assets/tunely.json",
     "/assets/area.svg", "/assets/route.svg", "/assets/points.svg", "/assets/hills.svg",
     "/docs/mapa.md", "/docs/pokrytie.md", "/docs/rust-gpui.md",
     "/docs/spracovanie.md", "/docs/zony-app-licencia.md",
@@ -37,19 +37,25 @@ path = "src/cli.rs"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:gpui-kit", "dep:rfd", "dep:winresource"]
+desktop = [
+    "dep:gpui-kit", "dep:rfd", "dep:winresource",
+    "dep:async-lock", "dep:image", "dep:reqwest",
+]
 ui-tests = ["desktop", "gpui-kit/test-support"]
 
 [dependencies]
 anyhow = "1"
+async-lock = { version = "3.5", optional = true }
 csv = "1.4"
 encoding_rs = "0.8"
 geographiclib-rs = { version = "0.2.7", default-features = false }
 gpui-kit = { version = "1.0", optional = true }
+image = { version = "0.25", default-features = false, features = ["png", "webp", "jpeg"], optional = true }
 jiff = { version = "1.1", features = ["tzdb-bundle-always"] }
 quick-xml = "0.41"
 rayon = "1"
 regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots"], optional = true }
 rfd = { version = "0.18", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

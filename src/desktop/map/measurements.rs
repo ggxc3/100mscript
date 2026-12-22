@@ -426,6 +426,76 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tunnel_at(center: XY) -> &'static tunnels::Tunnel {
+        let frame = Bounds::new(point(px(0.), px(0.)), size(px(740.), px(400.)));
+        let view = View {
+            frame,
+            center,
+            scale: 1.,
+        };
+        tunnels::hit(view, frame.center()).unwrap()
+    }
+
+    fn passes(tunnel: &tunnels::Tunnel, files: &[String]) -> Vec<[(i64, usize); 2]> {
+        let dir = tempfile::tempdir().unwrap();
+        let files = files
+            .iter()
+            .enumerate()
+            .map(|(i, data)| {
+                let path = dir.path().join(format!("test{i}.csv"));
+                std::fs::write(
+                    &path,
+                    format!("Date;Time;Latitude;Longitude;MCC;MNC\n{data}"),
+                )
+                .unwrap();
+                MapInput {
+                    path: path.to_str().unwrap().into(),
+                    ..Default::default()
+                }
+            })
+            .collect();
+        let raw = Raw::read(&Inputs { files, grid: None }, &Default::default()).unwrap();
+        tunnel.passes(&raw)
+    }
+
+    #[test]
+    fn shared_tunnel_label_finds_both_bores_at_offset_portals() {
+        // The two Sitina bores have distinct portals and opposite directions.
+        let csv = "10.9.2026;14:00:00;48.1735003;17.0637418;231;1
+10.9.2026;14:01:00;48.1634682;17.0742034;231;1
+10.9.2026;14:10:00;48.1636529;17.0743263;231;1
+10.9.2026;14:11:00;48.1736125;17.0638876;231;1\n";
+        for at in [(-576475.59, -1277956.75), (-576471.05, -1277886.89)] {
+            let tube = tunnel_at(at);
+            assert_eq!(tube.name, "Tunel Sitina");
+            let pairs = passes(tube, &[csv.into()]);
+            assert_eq!(
+                pairs.iter().map(|[a, b]| (a.1, b.1)).collect::<Vec<_>>(),
+                [(0, 1), (2, 3)]
+            );
+        }
+    }
+
+    #[test]
+    fn tunnel_proposals_do_not_cross_files_networks_or_unrelated_gps_records() {
+        let tunnel = tunnel_at((-289769.90, -1206255.25));
+        assert_eq!(tunnel.name, "Tunel Branisko");
+        let proposals = |files: &[String]| passes(tunnel, files);
+        let a = "10.9.2026;14:00:00;49.0102702;20.8429934;231;1\n";
+        let b = "10.9.2026;14:04:36;48.9963320;20.9058052;231;1\n";
+        let other = "10.9.2026;14:02:24;48.976;20.833;231;1\n";
+        assert!(proposals(&[a.into(), b.into()]).is_empty());
+        assert!(
+            proposals(&[format!("{a}{b}").replace("9058052;231;1", "9058052;231;2")]).is_empty()
+        );
+        assert!(proposals(&[format!("{a}{other}{b}")]).is_empty());
+        assert!(proposals(&[format!("{b}{a}")]).is_empty());
+        assert!(proposals(&[format!("{a}{b}").replace("14:04:36", "")]).is_empty());
+        let between = other.replace(";231;1", ";231;2");
+        assert_eq!(proposals(&[format!("{a}{between}{b}")]).len(), 1);
+    }
+
     #[test]
     fn subset_retains_row_identity_across_chunks_files_and_networks() {
         let dir = tempfile::tempdir().unwrap();

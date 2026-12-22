@@ -79,6 +79,7 @@ impl Desktop {
                     .label("Zmeniť")
                     .on_click(cx.listener(move |a, _, _, cx| {
                         if let Some(cut) = &mut a.map.cut {
+                            cut.manual();
                             cut.next = i;
                             cut.problem = None;
                             cx.notify();
@@ -91,7 +92,7 @@ impl Desktop {
                 .child(note(file, p).truncate().text_ellipsis_middle())
                 .child(note(format!("· riadok {}", fix.row), p).flex_shrink_0()),
         );
-        if hit.times.len() > 1 {
+        if hit.times.len() > 1 && (i == 0 || cut.tunnel.is_none()) {
             let arrow = |delta: isize, glyph, hint: &'static str| {
                 tool(
                     (if delta < 0 { "cut-prev" } else { "cut-next" }, i),
@@ -116,7 +117,16 @@ impl Desktop {
                 row()
                     .gap_1()
                     .child(note(
-                        format!("Čas na mieste · {} z {}", hit.index + 1, hit.times.len()),
+                        format!(
+                            "{} · {} z {}",
+                            if cut.tunnel.is_some() {
+                                "Prejazd"
+                            } else {
+                                "Čas na mieste"
+                            },
+                            hit.index + 1,
+                            hit.times.len()
+                        ),
                         p,
                     ))
                     .child(spring())
@@ -189,6 +199,13 @@ impl Desktop {
         }
         if let Some(error) = cut.problem {
             side = side.child(note(error, p).text_color(p.error));
+        }
+        if let Some(name) = cut.tunnel {
+            side = side.child(
+                col().gap_1().p_2().rounded(px(7.)).bg(p.amber)
+                    .child(label(name).id("cut-tunnel").aria_label(name).test_support())
+                    .child(note("Návrh podľa GPS pri portáloch. Skontrolujte prejazd a oba časy pred potvrdením.",p).text_color(p.warn))
+            );
         }
         for i in 0..2 {
             side = side.child(self.endpoint(cut, i, raw, p, cx));

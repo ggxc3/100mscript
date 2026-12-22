@@ -8,6 +8,7 @@ import argparse
 from collections import Counter, defaultdict
 from datetime import datetime
 import hashlib
+import json
 from pathlib import Path
 import struct
 import zipfile
@@ -97,6 +98,47 @@ def project_ring(nodes):
     if len(coords) != len(nodes) or len(coords) < 2:
         return []
     return list(zip(*PROJECTION.transform(*zip(*coords))))
+
+
+def build_tunnels(source, output):
+    """Keep whole centre lines, independent of tile or zoom boundaries."""
+    roads = {'motorway', 'trunk', 'primary', 'secondary', 'tertiary',
+             'residential', 'unclassified', 'living_street'}
+    lines = defaultdict(list)
+    ways = osmium.FileProcessor(str(source)).with_locations('sparse_mem_array')
+    for way in ways.with_filter(osmium.filter.KeyFilter('tunnel')):
+        if not way.is_way() or way.tags.get('tunnel') != 'yes':
+            continue
+        tags = way.tags
+        rail = tags.get('railway') in ('rail', 'light_rail', 'tram')
+        if not rail and tags.get('highway', '').removesuffix('_link') not in roads:
+            continue
+        title = tags.get('tunnel:name') or tags.get('name') or tags.get('ref') or ''
+        if 'tunel' not in title.lower():
+            kind = 'Železničný tunel' if rail else 'Cestný tunel'
+            title = f'{kind} · {title}' if title else kind
+        coords = project_ring(way.nodes)
+        if coords:
+            lines[rail, title].append(coords)
+    tunnels = []
+    for (_, name), parts in sorted(lines.items()):
+        merged = linemerge(parts)
+        for line in getattr(merged, 'geoms', [merged]):
+            if line.is_empty or line.is_ring:
+                continue
+            path = [(round(x, 2), round(y, 2)) for x, y in line.coords]
+            tunnels.append(dict(name=name, path=path))
+    if not tunnels:
+        raise ValueError('Missing tunnel data')
+    with source.open('rb') as f:
+        digest = hashlib.file_digest(f, 'sha256').hexdigest()
+    result = dict(credit='© OpenStreetMap contributors · https://www.openstreetmap.org/copyright',
+                  license='ODbL 1.0 · https://opendatacommons.org/licenses/odbl/1-0/',
+                  source=f'Geofabrik · {source.name}', sha256=digest, crs='EPSG:5514',
+                  tunnels=tunnels)
+    output.write_text(json.dumps(result, ensure_ascii=False, separators=(',', ':')) + '\n',
+                      encoding='utf-8')
+    print(len(tunnels), 'tunnel lines in', output)
 
 
 def features(source):
@@ -280,5 +322,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', type=Path)
     parser.add_argument('output', type=Path, nargs='?', default=Path('assets/slovensko.zip'))
+    parser.add_argument('--tunnels-only', action='store_true', help='Only regenerate tunely.json')
     args = parser.parse_args()
-    build(args.source, args.output)
+    if not args.tunnels_only:
+        build(args.source, args.output)
+    build_tunnels(args.source, args.output.with_name('tunely.json'))

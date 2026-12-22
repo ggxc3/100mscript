@@ -161,7 +161,7 @@ impl Symbols {
         }
     }
 
-    fn intersects(&self, bounds: Frame) -> bool {
+    pub(super) fn intersects(&self, bounds: Frame) -> bool {
         let (left, top) = self.cell(bounds.origin);
         let (right, bottom) = self.cell(point(bounds.right(), bounds.bottom()));
         let rows = self.occupied.len() / self.columns;

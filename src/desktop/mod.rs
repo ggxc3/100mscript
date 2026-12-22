@@ -462,6 +462,7 @@ impl Desktop {
             self.rule_preview = None;
         }
         if from == Page::Map {
+            self.map.leave();
             self.clear_map_inputs();
         }
         self.page = page;

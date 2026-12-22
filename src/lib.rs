@@ -25,7 +25,7 @@ mod mobile;
 mod observations;
 mod overview;
 mod progress;
-mod projection;
+pub mod projection;
 mod record;
 mod route;
 mod standard;

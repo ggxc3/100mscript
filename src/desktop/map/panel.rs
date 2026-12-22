@@ -890,42 +890,6 @@ impl Desktop {
                     toggle.outline()
                 })
             })
-            .when(map.base, |v| {
-                let names = Button::new("map-names")
-                    .small()
-                    .label("Názvy")
-                    .tooltip(if map.names {
-                        "Skryť názvy na mapovom podklade"
-                    } else {
-                        "Zobraziť názvy na mapovom podklade"
-                    })
-                    .on_click(cx.listener(|a, _, _, cx| {
-                        a.map.names = !a.map.names;
-                        cx.notify();
-                    }));
-                v.child(if map.names {
-                    names.outline()
-                } else {
-                    names.ghost()
-                })
-            })
-            .child(
-                tool(
-                    "map-base",
-                    Glyph::Map,
-                    if map.base {
-                        "Skryť podklad Slovenska"
-                    } else {
-                        "Zobraziť podklad Slovenska"
-                    },
-                )
-                .small()
-                .when(map.base, |b| b.outline())
-                .on_click(cx.listener(|a, _, _, cx| {
-                    a.map.base = !a.map.base;
-                    cx.notify();
-                })),
-            )
             .child(
                 tool("map-grid", Glyph::Grid3x3, "Metrická mriežka")
                     .small()
@@ -1221,13 +1185,10 @@ impl Desktop {
             .gap_2()
             .p(pad)
             .child(self.map_toolbar(cx))
+            .child(self.background_controls(p, cx))
             .child(self.map_surface(p, cx))
             .child(self.map_legend(p, cx).min_h(px(28.)))
-            .child(note(if self.map.cut.is_some() {
-                "Časy sa zoradia automaticky. Kolieskom priblížite mapu, ťahaním ju posuniete."
-            } else {
-                "Kliknutím vyberte bod. Ďalšie kliknutie prepne prekryté body. Koliesko približuje, ťahanie posúva."
-            }, p));
+            .child(self.map_hint(p, cx).min_h(px(24.)));
         col()
             .flex_1()
             .min_h_0()

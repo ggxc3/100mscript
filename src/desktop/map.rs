@@ -1,4 +1,4 @@
-//! Offline map. The input preview and the immutable result of a completed
+//! Map viewer. The input preview and the immutable result of a completed
 //! calculation are separate layers and share a single metric viewport.
 use super::*;
 use engine::{MapLayer, Marker, Reading, interval_fields};
@@ -13,12 +13,14 @@ use std::{
 
 mod basemap;
 mod camera;
+mod freemap;
 mod measurements;
 mod paint;
 mod panel;
 mod reference;
 mod route;
 mod time;
+mod tunnels;
 use camera::{Camera, Drag, Extent, View, XY, contains};
 use measurements::Raw;
 pub(super) use measurements::{Inputs, Version};
@@ -37,6 +39,12 @@ enum Stage {
     Both,
 }
 
+enum Base {
+    Offline,
+    Freemap(freemap::Layer),
+    Hidden,
+}
+
 pub(super) struct MapState {
     stage: Stage,
     back: Page,
@@ -46,7 +54,10 @@ pub(super) struct MapState {
     frame: Rc<Cell<Frame>>,
     drag: Option<Drag>,
     atlas: Rc<RefCell<basemap::Atlas>>,
-    base: bool,
+    base: Base,
+    freemap_prompt: bool,
+    tunnels: bool,
+    tunnel_labels: Rc<RefCell<tunnels::Labels>>,
     names: bool,
     grid: bool,
     shapes: bool,
@@ -70,7 +81,10 @@ impl Default for MapState {
             frame: Default::default(),
             drag: None,
             atlas: Default::default(),
-            base: true,
+            base: Base::Offline,
+            freemap_prompt: false,
+            tunnels: true,
+            tunnel_labels: Default::default(),
             names: true,
             grid: false,
             shapes: true,
@@ -92,6 +106,13 @@ impl Drop for MapState {
     }
 }
 impl MapState {
+    pub(super) fn leave(&mut self) {
+        self.freemap_prompt = false;
+        if self.base.online().is_some() {
+            self.base = Base::Offline;
+        }
+    }
+
     fn check_version(&mut self, result: Option<&Finished>) {
         if self.stage != Stage::Both {
             return;
@@ -281,7 +302,9 @@ impl Desktop {
         self.switch_stage(stage, cx);
     }
     pub(super) fn close_map(&mut self, cx: &mut Cx) {
-        if !self.cancel_time_pick(cx) {
+        if std::mem::take(&mut self.map.freemap_prompt) {
+            cx.notify();
+        } else if !self.cancel_time_pick(cx) {
             self.navigate(self.map.back, cx);
         }
     }
@@ -402,6 +425,16 @@ impl Desktop {
         cx.notify();
     }
     #[cfg(all(test, feature = "ui-tests"))]
+    pub(super) fn tunnel_label(&self, name: &str) -> Option<Screen> {
+        self.map
+            .tunnel_labels
+            .borrow()
+            .iter()
+            .find(|(_, t)| t.name == name)
+            .map(|(r, _)| r.center())
+    }
+
+    #[cfg(all(test, feature = "ui-tests"))]
     pub(super) fn screen_at(&self, xy: XY) -> Screen {
         self.map.camera.view(self.map.frame.get()).screen(xy)
     }
@@ -414,7 +447,20 @@ impl Desktop {
         let view = self.map.camera.view(self.map.frame.get());
         if let Some(cut) = &mut self.map.cut {
             if let Some(raw) = &self.map.raw {
-                cut.pick(raw, view, point);
+                let tunnel =
+                    if self.map.tunnels && !matches!(self.map.base, Base::Hidden) && cut.starting()
+                    {
+                        self.map
+                            .tunnel_labels
+                            .borrow()
+                            .iter()
+                            .find(|(rect, _)| rect.contains(&point))
+                            .map(|&(_, tunnel)| tunnel)
+                            .or_else(|| tunnels::hit(view, point))
+                    } else {
+                        None
+                    };
+                cut.pick(raw, view, point, tunnel);
             }
             return;
         }

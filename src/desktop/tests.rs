@@ -2425,3 +2425,180 @@ fn time_picker_counts_coincident_networks_and_applies_to_both_frequency_inputs(
     assert_eq!(summary.frequency_stats.len(), 2);
     assert_eq!(summary.excluded_measurements, 2);
 }
+
+#[gpui_kit::test]
+fn freemap_is_opt_in_preserves_time_selection_and_falls_back_offline(cx: &mut TestAppContext) {
+    let name = "meranie_5g.csv";
+    let v = View::open(cx, (990., 640.), &[name]);
+    v.frame(cx, |w, cx| {
+        w.click(("step", 0usize), cx);
+        w.click(("mode", 0usize), cx);
+        w.click("time", cx);
+        w.click("time-map", cx);
+    });
+    let requests = v.frame(cx, |w, cx| {
+        assert!(w.try_find("map-freemap-credit").is_none());
+        assert!(w.find("map-names").visible());
+        v.click_fix(name, 1, w, cx);
+        w.click("map-freemap", cx);
+        assert!(w.find("freemap-enable").visible());
+        w.press("escape", cx);
+        assert!(w.try_find("freemap-enable").is_none());
+        assert_eq!(v.desktop.read(cx).page, Page::Map);
+        w.click("map-freemap", cx);
+        w.click("freemap-enable", cx);
+        assert!(w.try_find("map-names").is_none());
+        v.desktop.read(cx).freemap_test_source(true)
+    });
+    let wait = |label: &'static str, cx: &mut TestAppContext| {
+        cx.dispatcher.advance_clock(Duration::from_millis(250));
+        cx.run_until_parked();
+        v.frame(cx, |w, _| assert!(w.find(label).visible()));
+    };
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
+    wait("freemap-retry", cx);
+    assert!(requests.load(Ordering::SeqCst) > 0);
+    let requests = v.frame(cx, |w, cx| {
+        w.click("freemap-retry", cx);
+        v.desktop.read(cx).freemap_test_source(false)
+    });
+    wait("map-elevation", cx);
+    v.frame(cx, |w, cx| {
+        assert!(w.find("map-freemap-credit").visible());
+        assert!(w.find("map-credit").visible());
+        assert!(requests.load(Ordering::SeqCst) > 0);
+        v.click_fix(name, 2, w, cx);
+        assert_eq!(w.find("cut-count").label(), Some("2 z 4"));
+        w.click("map-zoom-in", cx);
+        w.click("map-offline", cx);
+        assert!(w.find("map-names").visible());
+        assert!(w.try_find("map-freemap-credit").is_none());
+        w.click("map-base", cx);
+        assert!(w.try_find("map-credit").is_none());
+        assert_eq!(w.find("cut-count").label(), Some("2 z 4"));
+        w.click("cut-apply", cx);
+        assert_eq!(v.desktop.read(cx).page, Page::Time);
+        assert_eq!(v.desktop.read(cx).config(cx).unwrap().time_windows.len(), 1);
+    });
+    let count = requests.load(Ordering::SeqCst);
+    cx.dispatcher.advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(requests.load(Ordering::SeqCst), count);
+}
+
+#[gpui_kit::test]
+fn tunnel_suggestion_keeps_opposite_passes_paired_and_requires_confirmation(
+    cx: &mut TestAppContext,
+) {
+    // Synthetic out-and-back drive. Both ends are public portal coordinates.
+    let name = "meranie_5g.csv";
+    let v = View::open(cx, (990., 640.), &[name]);
+    let csv = "Date;Time;Latitude;Longitude;MCC;MNC;PCI;NR-ARFCN;SSRef;SSS-RSRP;SSS-SINR
+10.9.2026;14:00:00;49.0102702;20.8429934;231;1;51;424000;2120000000;-92;7
+10.9.2026;14:04:36;48.9963320;20.9058052;231;1;54;424000;2120000000;-85;12
+10.9.2026;14:32:10;48.9963320;20.9058052;231;1;55;424000;2120000000;-88;10
+10.9.2026;14:36:20;49.0102702;20.8429934;231;1;53;424000;2120000000;-98;3\n";
+    std::fs::write(v.files.path().join(name), csv).unwrap();
+    v.frame(cx, |w, cx| {
+        w.click(("step", 0usize), cx);
+        w.click(("mode", 0usize), cx);
+        w.click("time", cx);
+        w.click("time-map", cx);
+    });
+    v.frame(cx, |w, cx| {
+        let tunnel = |w: &mut Window, cx: &mut App| {
+            let at = v.desktop.read(cx).screen_at((-289769.90, -1206255.25));
+            let bounds = w.find("map-surface").bounds();
+            assert!(bounds.contains(&at));
+            w.click_at("map-surface", at - bounds.origin, cx);
+        };
+        w.click("map-tunnels", cx);
+        tunnel(w, cx);
+        assert!(w.try_find("cut-tunnel").is_none());
+        assert_eq!(w.find("cut-apply").disabled(), Some(true));
+        w.click("map-tunnels", cx);
+        tunnel(w, cx);
+        assert_eq!(w.find("cut-tunnel").label(), Some("Tunel Branisko"));
+        assert_eq!(w.find("cut-count").label(), Some("2 z 4"));
+        w.click("cut-reset", cx);
+        let label = v.desktop.read(cx).tunnel_label("Tunel Branisko").unwrap();
+        let surface = w.find("map-surface").bounds();
+        w.click_at("map-surface", label - surface.origin, cx);
+        assert_eq!(w.find("cut-tunnel").label(), Some("Tunel Branisko"));
+        assert!(
+            v.desktop
+                .read(cx)
+                .config(cx)
+                .unwrap()
+                .time_windows
+                .is_empty()
+        );
+        w.click(("cut-next", 0usize), cx);
+        assert_eq!(w.find("cut-count").label(), Some("2 z 4"));
+        w.click("cut-apply", cx);
+        let app = v.desktop.read(cx);
+        assert_eq!(app.page, Page::Time);
+        assert_eq!(
+            app.config(cx).unwrap().time_windows,
+            [TimeWindow {
+                start: "10.09.2026 14:32:10.000".into(),
+                end: "10.09.2026 14:36:20.000".into()
+            }]
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn freemap_preserves_results_and_zones_without_loading_after_close(cx: &mut TestAppContext) {
+    let v = View::open(cx, (1240., 828.), &["meranie_5g.csv"]);
+    v.frame(cx, |w, cx| {
+        w.click(("step", 0usize), cx);
+        w.click(("mode", 0usize), cx);
+        w.click(("geometry", 1usize), cx);
+    });
+    v.settings(cx);
+    v.calculate(cx);
+    let (position, requests) = v.frame(cx, |w, cx| {
+        w.click("results-map", cx);
+        let point = v.desktop.read(cx).map_position(0);
+        w.click("map-freemap", cx);
+        w.click("freemap-enable", cx);
+        let count = v.desktop.read(cx).freemap_test_source(false);
+        (point, count)
+    });
+    cx.dispatcher.advance_clock(Duration::from_millis(250));
+    cx.run_until_parked();
+    v.frame(cx, |w, cx| {
+        assert!(w.find("map-elevation").visible());
+        assert_eq!(v.desktop.read(cx).map_position(0), position);
+        w.click("map-both", cx);
+    });
+    v.frame(cx, |w, cx| {
+        assert_eq!(w.find("map-shapes").label(), Some("Hranice zón"));
+        // Combined view draws the computed outlines. A separate preview
+        // of the unprocessed square grid is available on the raw layer.
+        w.click("map-raw", cx);
+    });
+    v.frame(cx, |w, cx| {
+        w.click("map-reference", cx);
+        assert!(
+            w.find("map-reference-info")
+                .label()
+                .unwrap()
+                .contains("100 m")
+        );
+        assert!(v.desktop.read(cx).current_result(cx));
+        w.click("map-country", cx);
+        // Leave before the debounce timer fires. Reopening must be offline.
+        w.click("map-back", cx);
+        assert_eq!(v.desktop.read(cx).page, Page::Results);
+        w.click("results-map", cx);
+        assert!(w.find("map-names").visible());
+        assert!(w.try_find("map-freemap-credit").is_none());
+    });
+    let count = requests.load(Ordering::SeqCst);
+    assert!(count > 0);
+    cx.dispatcher.advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(requests.load(Ordering::SeqCst), count);
+}

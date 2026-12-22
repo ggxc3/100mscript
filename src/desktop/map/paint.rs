@@ -192,6 +192,9 @@ struct Scene {
     signal: bool,
     reference: Option<reference::Outlines>,
     atlas: Option<Rc<RefCell<basemap::Atlas>>>,
+    online: Option<freemap::Picture>,
+    tunnels: bool,
+    tunnel_labels: Rc<RefCell<tunnels::Labels>>,
 }
 impl Scene {
     fn draw_shapes(&self, plot: &Plot, view: View, p: Palette, w: &mut Window) {
@@ -263,31 +266,50 @@ impl Scene {
             return;
         }
         let view = self.camera.view(frame);
-        if let Some(atlas) = &self.atlas {
-            let symbols = self.names.then(|| {
-                let mut occupied = basemap::Symbols::new(frame);
-                if let Some(plot) = &self.plot {
-                    for marker in plot.points() {
-                        occupied.mark(view.screen((marker.east, marker.north)));
-                    }
+        let offline =
+            self.atlas.is_some() && !self.online.as_ref().is_some_and(|pic| pic.covers(view));
+        let tunnels = self.tunnels && tunnels::visible(view).next().is_some();
+        let symbols = (self.names && (offline || tunnels)).then(|| {
+            let mut occupied = basemap::Symbols::new(frame);
+            if tunnels {
+                tunnels::reserve(view, &mut occupied);
+            }
+            if let Some(plot) = &self.plot {
+                for marker in plot.points() {
+                    occupied.mark(view.screen((marker.east, marker.north)));
                 }
-                if let Some(raw) = &self.raw {
-                    raw.visit(view.extent(), |_, fix| {
-                        occupied.mark(view.screen((fix.east, fix.north)))
-                    });
+            }
+            if let Some(raw) = &self.raw {
+                raw.visit(view.extent(), |_, fix| {
+                    occupied.mark(view.screen((fix.east, fix.north)))
+                });
+            }
+            if let Some(cell) = self.reference.as_ref().and_then(|r| r.selected) {
+                occupied.mark(view.screen(cell.projected()));
+            }
+            if let Some(cut) = &self.cut {
+                for (_, center) in cut.markers(view).into_iter().flatten() {
+                    occupied.mark(center);
                 }
-                if let Some(cell) = self.reference.as_ref().and_then(|r| r.selected) {
-                    occupied.mark(view.screen(cell.projected()));
-                }
-                if let Some(cut) = &self.cut {
-                    for (_, center) in cut.markers(view).into_iter().flatten() {
-                        occupied.mark(center);
-                    }
-                }
-                occupied
-            });
+            }
+            occupied
+        });
+        if offline && let Some(atlas) = &self.atlas {
             atlas.borrow_mut().paint(view, symbols.as_ref(), p, w, cx);
         }
+        if let Some(pic) = &self.online
+            && !pic.paint(view, w, p)
+            && !offline
+            && let Some(atlas) = &self.atlas
+        {
+            // A GPU texture allocation can also fail on older hardware.
+            atlas.borrow_mut().paint(view, symbols.as_ref(), p, w, cx);
+        }
+        *self.tunnel_labels.borrow_mut() = if tunnels {
+            tunnels::paint(view, symbols.as_ref(), p, w, cx)
+        } else {
+            Vec::new()
+        };
         if let Some(reference) = &self.reference {
             reference.draw(self.raw.as_ref(), view, p, w);
         }
@@ -389,6 +411,10 @@ impl Desktop {
     pub(super) fn map_surface(&self, p: Palette, cx: &Cx) -> impl IntoElement {
         let map = &self.map;
         let frame = map.frame.clone();
+        let online = map.base.online();
+        let request = online
+            .filter(|_| map.reader.is_none() && !self.loading)
+            .map(|layer| layer.on_layout(map.camera, cx));
         let scene = Scene {
             camera: map.camera,
             cut: map
@@ -397,13 +423,16 @@ impl Desktop {
                 .zip(map.raw.as_ref())
                 .map(|(cut, r)| cut.overlay(r)),
             grid: map.grid,
-            names: map.names,
+            names: map.names || online.is_some(),
+            tunnels: map.tunnels && !matches!(map.base, Base::Hidden),
+            tunnel_labels: map.tunnel_labels.clone(),
             shapes: map.shapes,
             signal: map.signal,
             inspect_raw: map.inspect_raw,
             reference: (self.can_reference() && map.preview.enabled())
                 .then(|| (&map.preview).into()),
-            atlas: map.base.then(|| map.atlas.clone()),
+            atlas: (!matches!(map.base, Base::Hidden)).then(|| map.atlas.clone()),
+            online: online.and_then(|layer| layer.picture.clone()),
             raw: map.raw.clone().filter(|_| map.stage != Stage::Results),
             plot: self.plot().filter(|_| map.stage != Stage::Raw).cloned(),
         };
@@ -493,7 +522,12 @@ impl Desktop {
             }))
             .child(
                 canvas(
-                    move |bounds, _, _| frame.set(bounds),
+                    move |bounds, w, cx| {
+                        frame.set(bounds);
+                        if let Some(request) = request {
+                            request(bounds, w, cx);
+                        }
+                    },
                     move |bounds, _, w, cx| scene.paint(bounds, p, w, cx),
                 )
                 .size_full(),
@@ -505,25 +539,13 @@ impl Desktop {
                     .right_2()
                     .child(tag("↑  S", false, p)),
             )
-            .when(map.base, |v| {
+            .when(!matches!(map.base, Base::Hidden), |v| {
                 v.child(
                     div()
                         .absolute()
                         .bottom(px(3.))
                         .right_1()
-                        .bg(p.panel.opacity(0.96))
-                        .rounded(px(5.))
-                        .child(
-                            Button::new("map-credit")
-                                .ghost()
-                                .compact()
-                                .small()
-                                .label("© OpenStreetMap contributors · ODbL")
-                                .tooltip("Informácie o mapovom podklade a licencii")
-                                .on_click(|_, _, cx| {
-                                    cx.open_url("https://www.openstreetmap.org/copyright")
-                                }),
-                        ),
+                        .child(map.base.credit(p)),
                 )
             })
             .test_support()

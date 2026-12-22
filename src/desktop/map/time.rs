@@ -30,7 +30,7 @@ impl Hits {
         view: View,
         point: Screen,
         other: Option<i64>,
-    ) -> Result<Self, &'static str> {
+    ) -> Result<Option<Self>, &'static str> {
         let xy = view.world(point);
         let area = Extent { min: xy, max: xy }.pad(16. / view.scale);
         let mut nearest = 15_f32;
@@ -55,7 +55,7 @@ impl Hits {
             }
         });
         if location.is_none() {
-            return Err("Tu nie je bod merania. Kliknite na bod alebo si mapu priblížte.");
+            return Ok(None);
         }
         if times.is_empty() {
             return Err(
@@ -75,7 +75,7 @@ impl Hits {
                     .map(|(i, _)| i)
             })
             .unwrap_or(0);
-        Ok(Self { times, index })
+        Ok(Some(Self { times, index }))
     }
 }
 
@@ -84,13 +84,19 @@ pub(super) struct Selection {
     restore: Option<ReturnView>,
     replace: Option<usize>,
     ends: [Option<Hits>; 2],
+    tunnel: Option<&'static str>,
     next: usize,
     problem: Option<&'static str>,
     count: usize,
 }
 
 impl Selection {
+    pub fn starting(&self) -> bool {
+        self.ends[0].is_none()
+    }
+
     pub fn reset(&mut self) {
+        self.tunnel = None;
         self.ends = [None, None];
         self.count = 0;
         self.next = 0;
@@ -121,33 +127,87 @@ impl Selection {
         }
     }
 
-    pub fn pick(&mut self, raw: &Raw, view: View, at: Screen) {
+    fn manual(&mut self) {
+        if self.tunnel.take().is_some() {
+            // Pin the opposite endpoint to the selected pass during manual edits.
+            for hit in self.ends.iter_mut().flatten() {
+                hit.times = vec![hit.current()];
+                hit.index = 0;
+            }
+        }
+    }
+
+    fn suggest_pass(&mut self, raw: &Raw, tunnel: &'static tunnels::Tunnel) {
+        let passes = tunnel.passes(raw);
+        if passes.is_empty() {
+            self.problem = Some(
+                "Pri portáloch chýba dvojica susedných GPS bodov s časom z rovnakého súboru a siete. Vyberte oba body ručne.",
+            );
+            return;
+        }
+        self.ends = [0, 1].map(|side| {
+            Some(Hits {
+                times: passes.iter().map(|pass| pass[side]).collect(),
+                index: 0,
+            })
+        });
+        self.tunnel = Some(&tunnel.name);
+        self.next = 1;
+        self.problem = None;
+        self.update_bounds(raw);
+    }
+
+    pub fn pick(
+        &mut self,
+        raw: &Raw,
+        view: View,
+        at: Screen,
+        tunnel: Option<&'static tunnels::Tunnel>,
+    ) {
         let other = self.ends[1 - self.next].as_ref().map(|h| h.current().0);
         match Hits::near(raw, view, at, other) {
-            Ok(h) => {
+            Ok(Some(h)) => {
+                self.manual();
                 self.problem = None;
                 self.ends[self.next] = Some(h);
                 self.update_bounds(raw);
                 self.next = 1;
+            }
+            Ok(None) => {
+                if let Some(tunnel) = tunnel {
+                    self.suggest_pass(raw, tunnel);
+                } else {
+                    self.problem =
+                        Some("Tu nie je bod merania. Kliknite na bod alebo si mapu priblížte.");
+                }
             }
             Err(msg) => self.problem = Some(msg),
         }
     }
 
     pub fn step(&mut self, raw: &Raw, delta: isize) {
-        let which = if self.ends[1].is_none() { 0 } else { self.next };
-        let Some(hit) = &mut self.ends[which] else {
+        if self.starting() {
             return;
-        };
-        hit.index = hit
-            .index
-            .saturating_add_signed(delta)
-            .min(hit.times.len() - 1);
+        }
+        let which = if self.ends[1].is_none() { 0 } else { self.next };
+        for (i, end) in self.ends.iter_mut().enumerate() {
+            if (self.tunnel.is_some() || i == which)
+                && let Some(hit) = end
+            {
+                hit.index = hit
+                    .index
+                    .saturating_add_signed(delta)
+                    .min(hit.times.len() - 1);
+            }
+        }
         self.problem = None;
         self.update_bounds(raw);
     }
 
     pub fn instruction(&self) -> &'static str {
+        if self.tunnel.is_some() {
+            return "Skontrolujte návrh výrezu";
+        }
         match (self.next, self.times().is_some()) {
             (0, false) => "1. Kliknite na začiatok výrezu",
             (_, false) => "2. Kliknite na koniec výrezu",

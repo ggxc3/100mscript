@@ -872,7 +872,7 @@ impl Desktop {
         } else if self.loading {
             "Načítavam vstupné súbory…"
         } else {
-            "Na mape kliknite na začiatok a koniec. Oba časy sa doplnia z meraní."
+            "Na mape vyberte dva body alebo kliknite na tunel. Časy sa doplnia z meraní."
         };
         v = v.child(
             panel(p)

@@ -12,6 +12,22 @@ Pre mapu zvoľte na úvode **Zóny a merania**. Pri protokoloch môžete vybrať
 
 V kroku **Výsledky** vyberte riadok siete alebo **Pozrieť na mape**. Odtiaľ môžete prepnúť na **Spolu**. Ak je tlačidlo nedostupné, skontroluj, či výpočet vytvoril aspoň jeden bod a či sa nezmenili vstupné súbory alebo mapovanie stĺpcov. Po úprave CSV na disku použi kruhovú šípku pri nadpise a výpočet zopakuj. Aplikácia pri čítaní porovnáva cesty, nastavenia importu, veľkosť a čas poslednej úpravy súborov. Zmeny obsahu so zachovanou veľkosťou a časom úpravy takto nemusí rozpoznať.
 
+## Ako zmeniť podklad
+
+V riadku **Podklad** si vyberte mapu. Body, hranice, výsledky a rozpracovaný výber času ostanú zachované aj pri zmene podkladu.
+
+| Voľba | Čo sa zobrazí |
+|---|---|
+| **Freemap → Zapnúť Freemap** | Farebná mapa Freemap Outdoor s reliéfom, vrstevnicami, cestami a trasami. Vyžaduje internet. Názvy sú súčasťou obrázkov. |
+| **Offline** | Vstavaná mapa Slovenska. Funguje aj bez pripojenia. Tlačidlo **Názvy** skryje alebo zobrazí texty. |
+| **Bez mapy** | Vidíte len údaje, prípadne zóny a pomocnú mriežku. |
+
+Mapa sa prvýkrát otvorí v režime **Offline**. Voľba **Freemap** najprv vysvetlí pripojenie. Až po potvrdení sa aplikácia pripojí na server Freemap. Z požadovaných častí mapy vie prevádzkovateľ určiť prezeranú oblasť a priblíženie. Súbory, jednotlivé GPS záznamy, časy, siete a výsledky aplikácia neodosiela. Po odchode z online mapy sa opäť použije offline podklad.
+
+**Ak Freemap neodpovedá**, pokračujte na offline mape. Tlačidlo **Skúsiť znova** obnoví pripojenie. Pri hlásení o obmedzení počtu požiadaviek skúste pripojenie neskôr. Na prepnutie podkladu nemusíte opakovať výpočet.
+
+**Pred nasadením** žiada Freemap vývojárov [vopred kontaktovať prevádzkovateľa](https://www.freemap.sk/?tip=exports) na freemap@freemap.sk. Online mapa © Freemap Slovakia a [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright). Pri mape vidíte aj zdroj výškopisu pre zobrazenú oblasť. Pri viacerých zdrojoch prejdite myšou nad **Výškopis** a kliknutím otvoríte [zoznam zdrojov](https://outdoor.tiles.freemap.sk/licenses).
+
 ## Prvá skúška
 
 1. Vyber **Trasa alebo štvorce**. Pridaj [meranie_5g.csv](../examples/meranie_5g.csv) a otvor **Ukázať na mape → Merania**. Uvidíš štyri polohy. Prvý bod má výkon −92 dBm a je na druhom riadku CSV.
@@ -29,6 +45,17 @@ V kroku **Výsledky** vyberte riadok siete alebo **Pozrieť na mape**. Odtiaľ m
 **Čo sa vynechá?** Časový interval platí pre všetky spracované siete a súbory vrátane oboch okamihov. Výber súboru alebo siete v bočnom paneli pomáha nájsť polohu a pri zmene vynuluje rozpracovaný výber. Na trase sa vynechajú celé dotknuté úseky vrátane medzier, takže výsledok môže zasiahnuť aj ďalšie body týchto úsekov. Oranžové body ukazujú časový rozsah pred výpočtom. Voľby **Od úseku** a **Po úsek** samostatne určujú, ktoré čísla úsekov sa majú spracovať.
 
 **Keď chýba čas.** Potrebujete stĺpce `Date` a `Time` alebo `UTC`. Sivý bod bez času sa nedá zvoliť ako hranica. Pri výpočte pokrytia v obci, štvorcoch a na stanovištiach aktívny výrez vyradí aj merania bez použiteľného času. Ak sa CSV medzi načítaním a potvrdením zmenilo, obnovte merania kruhovou šípkou a vyberte body znova.
+
+## Prejazd tunelom
+
+1. Zapnite **Tunely** a priblížte sa k trase. Fialová prerušovaná čiara znázorňuje tunel, malé štvorce označujú jeho portály. Body merania sa kreslia nad touto vrstvou. Tunely sú dostupné aj bez internetu.
+2. Otvorte **Časový výrez**. Ak už máte rozpracované hranice, stlačte **Znova**. Kliknite na názov tunela alebo na jeho čiaru medzi portálmi. Kliknutie na bod merania má prednosť a vyberie jeden čas ručne.
+3. Vpravo skontrolujte oba riadky CSV, trvanie a čas prejazdu. Pri viacerých prejazdoch šípky pri **Prejazd** zmenia obe hranice spoločne. Pri tuneli s dvoma súbežnými rúrami s rovnakým názvom a blízkymi portálmi sa ponúknu prejazdy v oboch smeroch. Cez **Zmeniť** upravíte jednotlivú hranicu ručne.
+4. Až **Použiť časový výrez** aktivuje interval. Platia rovnaké pravidlá ako pri výbere dvoch bodov, vrátane vynechania oboch hraničných okamihov vo všetkých spracovaných sieťach a celých dotknutých úsekov na trase.
+
+**Ako vznikne návrh?** Aplikácia hľadá dva po sebe idúce GPS záznamy s rastúcim časom z rovnakého súboru a rovnakej siete pri opačných portáloch. Ak sieť chýba, porovnáva spolu záznamy bez siete. Medzi nimi môžu byť záznamy inej siete. Pre návrh sa prehľadáva okolie do 250 m zvonku pri každom portáli. Táto vzdialenosť slúži iba na hľadanie dvojice. Výpočet pokrytia ju nepoužíva.
+
+Body pred tunelom a za ním môžu zahŕňať aj krátku časť jazdy mimo tunela. Návrh neoveruje skutočný prejazd. Ak chýba čas, trasa vedie po súbežnej ceste alebo vhodná dvojica chýba, vyberte vlastné body A a B. Aplikácia nedopočítava polohy ani čas podľa rýchlosti.
 
 ## Ako čítať mapu
 
@@ -55,7 +82,7 @@ V kroku **Výsledky** vyberte riadok siete alebo **Pozrieť na mape**. Odtiaľ m
 | **+** a **−** | Priblížia vybraný bod alebo oddialia mapu. |
 | **0** alebo ikona rohov | Prispôsobí pohľad zobrazeným údajom. Zemeguľa zobrazí celé Slovensko. |
 | **Názvy** | Skryje alebo zobrazí texty a orientačné body. Cesty, budovy a plochy zostanú na mape. |
-| Ikona skladanej mapy | Skryje alebo zobrazí orientačný podklad. |
+| **Tunely** | Zapne alebo vypne zvýraznenie tunelov a výber prejazdu cez ich názov alebo čiaru. |
 | **Esc** | Zruší rozpracovaný výber času. Pri bežnom prezeraní sa vráti na stránku, z ktorej ste otvorili mapu. |
 
 Zmena zobrazenia, výber zdrojového CSV a prepnutie siete v mape nemenia štatistiku. Na trase môžeš výslovne nastaviť rozsah úsekov alebo pripraviť časový výrez pre ďalší výpočet podľa [návodu k trase](pokrytie.md#trasa-a-mapa).
@@ -66,9 +93,15 @@ Skontroluj výber CSV a siete na pravej strane. Počet preskočených GPS zahŕ�
 
 ## Podklad Slovenska
 
-Aplikácia vykresľuje orientačný podklad z lokálneho súboru zabudovaného v programe. Pri pohybe po mape ani pri priblížení sa nesťahujú dlaždice a polohy sa neposielajú na mapový server. Klik na údaj o autoroch otvorí v prehliadači všeobecnú stránku licencie bez súradníc. Pri väčšom oddialení vidíte sídla, lesy a hlavné cesty. Po priblížení sa pridajú ulice, rieky a potoky, polia, lúky, parky, športoviská, obytné a priemyselné plochy. V detaile vidno aj pôdorysy budov, chodníky, zastávky a názvy vybraných orientačných bodov. Mimo Slovenska alebo v miestach bez zvolených prvkov môže zostať pozadie prázdne. Geometria ciest je zjednodušená a neovplyvňuje zarovnanie meraní ani výpočet.
+V režime **Offline** aplikácia vykresľuje orientačný podklad z lokálneho súboru zabudovaného v programe. Pri pohybe po mape ani pri priblížení sa nesťahujú dlaždice a polohy sa neposielajú na mapový server. Klik na údaj o autoroch otvorí v prehliadači všeobecnú stránku licencie bez súradníc. Pri väčšom oddialení vidíte sídla, lesy a hlavné cesty. Po priblížení sa pridajú ulice, rieky a potoky, polia, lúky, parky, športoviská, obytné a priemyselné plochy. V detaile vidno aj pôdorysy budov, chodníky, zastávky a názvy vybraných orientačných bodov. Mimo Slovenska alebo v miestach bez zvolených prvkov môže zostať pozadie prázdne. Geometria ciest je zjednodušená a neovplyvňuje zarovnanie meraní ani výpočet.
 
 Mapové údaje © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). Zdrojom je [výrez Slovenska od Geofabrik](https://download.geofabrik.de/europe/slovakia.html) z 18. decembra 2026. Odvodená databáza je rozdelená na [základnú mapu](../assets/slovensko.zip) a [miestny detail](../assets/slovensko-detail.zip). Obe časti sú dostupné pod licenciou [Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/). V každom archíve je aj súbor `ODbL.txt` s pôvodom a kontrolným súčtom vstupu.
+
+Samostatná [vrstva tunelov](../assets/tunely.json) pochádza z rovnakého výrezu pod licenciou ODbL 1.0. Obsahuje vybrané cestné a koľajové línie s označením `tunnel=yes`. Jednotlivé rúry môžu byť zakreslené samostatne. Zoznam sa môže líšiť od aktuálneho online podkladu.
+
+### Online podklad pre vývojára
+
+Aplikácia číta cez HTTPS iba [zoznam zdrojov](https://outdoor.tiles.freemap.sk/licenses) a viditeľné XYZ dlaždice Freemap Outdoor. Používa vlastný `User-Agent` s názvom a verziou, priblíženia 5 až 18 a na hustých displejoch variant `@2x`. Údaje z hlavičky `X-Attribution` priradí k názvom zdrojov. V pamäti uchováva obrázky pre aktuálny pohľad a využije ich pri prekrývaní výrezov. Neprednačítava susedné oblasti a nevytvára diskový archív. Pri ďalšom priblížení nad úroveň 18 sa zväčší podklad, merania sa naďalej kreslia podľa vlastných súradníc.
 
 ### Obnova podkladu pre vývojára
 
@@ -79,7 +112,10 @@ python3.12 -m venv .venv-map
 .venv-map/bin/python -m pip install osmium==4.4.0 pyproj==3.8.0 shapely==2.2.0
 .venv-map/bin/python scripts/build_basemap.py slovakia-261218.osm.pbf assets/slovensko.zip
 cargo test --locked --all-features --bin 100mscript offline_archive
+cargo test --locked --all-features --bin 100mscript tunnel
 ```
+
+Na samostatnú obnovu tunelov doplňte k príkazu generátora `--tunnels-only`. Súbor `tunely.json` vznikne vedľa zadaného archívu. Obsahuje pôvod údajov, licenciu a neorezané línie v EPSG:5514.
 
 [Generátor](../scripts/build_basemap.py) prevedie vybrané prvky do EPSG:5514. Názov dlaždice je `úroveň/x/y`. Úrovne 0, 1, 2 majú stranu 524288, 65536 a 8192 m rozdelenú na 32768 jednotiek. Druhý archív generátor pomenuje príponou `-detail.zip`. Obsahuje úroveň 3, ktorá dopĺňa úroveň 2 pri priblížení od 0,32 obrazového bodu na meter. Detail má dlaždice so stranou 2048 m rozdelenou na 8192 jednotiek.
 
