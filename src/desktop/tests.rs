@@ -1001,11 +1001,13 @@ fn nsa_station_protocol_requires_pairs_and_saves_only_an_xlsx(cx: &mut TestAppCo
         assert_eq!(c.coverage.lte.input_file_paths.len(), 1);
         w.click(("technology", Technology::Sa as usize), cx);
         assert_eq!(w.find("Šablóna XLSX").value(), Some(""));
+        assert!(w.find("template-reselect").visible());
         assert_eq!(
             v.desktop.read(cx).file_hint(cx),
             Some("Pridajte šablónu protokolu v XLSX.")
         );
         replace(w, cx, "Šablóna XLSX", template.to_str().unwrap());
+        assert!(w.try_find("template-reselect").is_none());
         w.click(("technology", Technology::Nsa as usize), cx);
         assert_eq!(w.find("Šablóna XLSX").value(), Some(""));
         replace(w, cx, "Šablóna XLSX", template.to_str().unwrap());
@@ -1227,6 +1229,7 @@ fn area_protocol_switch_requires_a_new_template_and_keeps_measurements(cx: &mut 
         w.click(("step", 1usize), cx);
         w.click(("technology", Technology::Nsa as usize), cx);
         let before = v.desktop.read(cx).checked_now(cx).unwrap().config.clone();
+        assert!(w.try_find("template-reselect").is_none());
         let reselect = |w: &mut Window, cx: &mut App| {
             let app = v.desktop.read(cx);
             assert_eq!(
@@ -1239,9 +1242,12 @@ fn area_protocol_switch_requires_a_new_template_and_keeps_measurements(cx: &mut 
                     .is_none()
             );
             assert!(w.try_find("inspect").is_none());
+            assert!(w.find("template-reselect").visible());
             v.desktop.update(cx, |a, cx| {
                 a.add_part(Part::Template, std::slice::from_ref(&template), w, cx)
             });
+            w.render_frame(cx);
+            assert!(w.try_find("template-reselect").is_none());
         };
         w.click(("technology", Technology::Sa as usize), cx);
         reselect(w, cx);

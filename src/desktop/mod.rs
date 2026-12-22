@@ -217,6 +217,7 @@ impl Flow {
 pub struct Workspace {
     flow: Flow,
     expanded_input: Option<protocol::Part>,
+    template_reset: bool,
     checked: Option<Checked>,
     repair: Option<Repair>,
     advanced: bool,
@@ -257,6 +258,7 @@ impl Workspace {
         Self {
             flow,
             expanded_input: None,
+            template_reset: false,
             checked: None,
             repair: None,
             advanced: false,
@@ -590,6 +592,11 @@ impl Desktop {
     }
     fn change(&mut self, cx: &mut Cx) {
         self.collisions.clear();
+        if self.template_reset
+            && !value(self.coverage_field(coverage::File::Template), cx).is_empty()
+        {
+            self.template_reset = false;
+        }
         if (self.coverage.span != [None; 2] || self.coverage.cut_start.is_some())
             && self
                 .result

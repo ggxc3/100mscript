@@ -1,5 +1,6 @@
 use super::*;
 use coverage::File;
+use gpui_kit::TestSupportExt;
 
 pub(super) use engine::CoverageInput as Part;
 
@@ -52,7 +53,7 @@ impl Desktop {
         template.update(cx, |v, cx| v.set_value("", w, cx));
         self.checked = None;
         self.error_part = None;
-        self.flash("Po zmene režimu vyberte šablónu XLSX znova.", cx);
+        self.template_reset = true;
     }
 
     // The form, missing-input hints and review all use the same list, in
@@ -341,6 +342,16 @@ impl Desktop {
                         false,
                         p,
                     ))
+                    .when(
+                        part == Part::Template && !populated && self.template_reset,
+                        |v| {
+                            v.child(
+                                tag("Po zmene režimu vyberte znova", true, p)
+                                    .id("template-reselect")
+                                    .test_support(),
+                            )
+                        },
+                    )
                     .when(populated, |v| {
                         v.child(
                             note(
