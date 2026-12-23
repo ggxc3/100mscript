@@ -610,19 +610,7 @@ pub(super) fn read_files(
             progress.step(phase, start + ((end - start) as f64 * completed) as usize)
         };
         progress.file(Some(path))?;
-        let technology = role.unwrap_or_else(|| {
-            if c.frequency_mode_enabled {
-                if c.frequency_inputs[i].technology == "5g" {
-                    Technology::Sa
-                } else {
-                    Technology::Lte
-                }
-            } else if c.mobile_mode_enabled {
-                Technology::Nsa
-            } else {
-                c.sqc_technology.technology()
-            }
-        });
+        let technology = role.unwrap_or_else(|| c.main_technology(i));
         let schema = read_source(
             path,
             encoding,

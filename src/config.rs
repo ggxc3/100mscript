@@ -245,6 +245,20 @@ impl Config {
             Mode::Zones
         })
     }
+
+    /// Primary scanner used for a row in the expanded input list. The two
+    /// scanners of a frequency job can have exactly the same file name.
+    pub fn main_technology(&self, source: usize) -> Technology {
+        match self.task() {
+            Mode::Frequencies => match self.frequency_inputs.get(source) {
+                Some(input) if input.technology == "5g" => Technology::Sa,
+                _ => Technology::Lte,
+            },
+            Mode::Zones if self.mobile_mode_enabled => Technology::Nsa,
+            Mode::Zones => self.sqc_technology.technology(),
+            _ => self.coverage.technology,
+        }
+    }
 }
 
 /// First-sheet preview, collected only for rows actually written. The

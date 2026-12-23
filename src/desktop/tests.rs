@@ -2621,6 +2621,18 @@ fn sqc_frequency_selects_both_sources_and_shows_all_fixes_on_map(cx: &mut TestAp
     v.frame(cx, |w, cx| {
         let config = v.desktop.read(cx).config(cx).unwrap();
         assert_eq!(config.frequency_inputs.len(), 2);
+        for (i, label) in ["LTE · Skúška.SQC", "5G NR · Skúška.SQC"]
+            .iter()
+            .enumerate()
+        {
+            assert_eq!(
+                measurement_name(
+                    &config.frequency_inputs[i].file_path,
+                    Some(config.main_technology(i))
+                ),
+                *label
+            );
+        }
         w.click(("sqc-frequency", 2usize), cx);
         let config = v.desktop.read(cx).config(cx).unwrap();
         assert_eq!(config.frequency_inputs.len(), 1);
@@ -2632,6 +2644,48 @@ fn sqc_frequency_selects_both_sources_and_shows_all_fixes_on_map(cx: &mut TestAp
         assert_eq!(w.find("map-surface").label(), Some("Mapa meraní · 4 body"));
         assert!(w.find("map-file").visible());
         assert_eq!(w.find("map-file").label(), Some("Všetky merania (2)"));
+    });
+}
+
+#[gpui_kit::test]
+fn sqc_review_explains_why_strong_nr_alone_does_not_pass_nsa(cx: &mut TestAppContext) {
+    let v = View::open(cx, (1290., 1050.), &[]);
+    let path = v.files.path().join("Bez potvrdenia.sqc");
+    let frames = romes::stream_with_lte_flag(255);
+    std::fs::write(&path, romes::archive(&[("test.RSCMD", &frames)])).unwrap();
+    v.frame(cx, |w, cx| {
+        v.desktop.update(cx, |app, cx| {
+            app.choose(Mode::Coverage, w, cx);
+            app.filters[Mode::Coverage as usize].disable_auto = true;
+            app.add(List::Main, vec![path], w, cx);
+        });
+    });
+    v.frame(cx, |w, cx| {
+        w.click(("technology", Technology::Nsa as usize), cx)
+    });
+    v.check(cx);
+    v.frame(cx, |w, cx| {
+        let app = v.desktop.read(cx);
+        let r = &app.checked_now(cx).unwrap().report;
+        assert!(app.embedded_lte());
+        assert!(r.blocked.is_none() && r.needs_confirmation());
+        assert_eq!(r.read, 2);
+        assert!(r.issues.is_empty());
+        assert_eq!(r.diagnostics.invalid, 2);
+        assert!(
+            r.diagnostics
+                .warnings
+                .iter()
+                .any(|w| w.contains("231/1") && w.contains("LTE"))
+        );
+        w.click("continue", cx);
+    });
+    v.calculate(cx);
+    v.frame(cx, |_, cx| {
+        let a = v.desktop.read(cx);
+        let done = a.result.as_ref().unwrap();
+        let d = done.summary.diagnostics.as_ref().unwrap();
+        assert!(done.warnings && d.missing_anchor > 0);
     });
 }
 

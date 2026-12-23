@@ -244,6 +244,54 @@ fn cli_preview_and_nsa_report_read_one_archive_in_place() {
 }
 
 #[test]
+fn missing_lte_confirmation_is_explained_for_the_affected_network_in_nsa_only() {
+    let dir = tempdir().unwrap();
+    let mut c = sample(&dir);
+    c.mode = Some(Mode::Coverage);
+    c.coverage.technology = Technology::Nsa;
+    c.mobile_time_tolerance_ms = 100;
+    let review = |c: &Config| {
+        measurements::inspect(c, &[], &|_| {}, &Cancellation::default())
+            .unwrap()
+            .0
+            .diagnostics
+    };
+    let warned = |d: &measurements::Diagnostics| {
+        d.warnings
+            .iter()
+            .any(|w| w.contains("231/1") && w.contains("LTE"))
+    };
+    assert!(!warned(&review(&c)));
+    c.mobile_time_tolerance_ms = 0;
+    assert!(warned(&review(&c)));
+    c.mobile_time_tolerance_ms = 100;
+    for flag in [0, 255] {
+        let data = romes::stream_with_lte_flag(flag);
+        fs::write(&c.file_path, romes::archive(&[("test.RSCMD", &data)])).unwrap();
+        let d = review(&c);
+        assert!(warned(&d));
+        assert!(d.warnings.iter().any(|w| w.contains("±100 ms")));
+        if flag == 255 {
+            assert!(
+                d.examples
+                    .iter()
+                    .any(|e| e.contains("LTE ·") && e.contains("príznak NR"))
+            );
+        }
+        let result = process(&c);
+        assert!(warned(result.diagnostics.as_ref().unwrap()));
+        assert!(
+            !read(&result.zones_file)
+                .iter()
+                .any(|r| r["Outside"] == "yes")
+        );
+        c.coverage.technology = Technology::Sa;
+        assert!(!warned(&review(&c)));
+        c.coverage.technology = Technology::Nsa;
+    }
+}
+
+#[test]
 fn nr_beam_signal_pairs_remain_separately_selectable() {
     let dir = tempdir().unwrap();
     let c = sample(&dir);

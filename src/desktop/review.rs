@@ -280,11 +280,13 @@ impl Desktop {
         v
     }
 
-    fn issue_rows(&self, r: &engine::Review, cx: &Cx) -> Div {
+    fn issue_rows(&self, checked: &Checked, cx: &Cx) -> Div {
         let p = Palette::new(cx);
+        let r = &checked.report;
         let d = &r.diagnostics;
         let mut list = col().gap_2();
-        for (i, issue) in r.issues.values().enumerate() {
+        for (i, (&(source, _, _), issue)) in r.issues.iter().enumerate() {
+            let name = measurement_name(&issue.file, Some(checked.config.main_technology(source)));
             let rows = issue
                 .examples
                 .iter()
@@ -307,10 +309,7 @@ impl Desktop {
                         row()
                             .gap_2()
                             .child(icon(Glyph::TriangleAlert, 16., p.warn))
-                            .child(
-                                label(format!("{} · {}", filename(&issue.file), issue.reason))
-                                    .flex_1(),
-                            )
+                            .child(label(format!("{name} · {}", issue.reason)).flex_1())
                             .child(tag(format!("Vyradené · {}", count(issue.count)), false, p)),
                     )
                     .child(label(format!(
@@ -339,15 +338,38 @@ impl Desktop {
         }
         let reported = r.unassigned + r.issues.values().map(|i| i.count).sum::<usize>();
         if d.invalid > reported {
-            list = list.child(notice(
-                format!(
-                    "Počet vyradených riadkov v doplnkových súboroch · {}. Príklady zo všetkých vstupov · {}",
-                    count(d.invalid - reported),
-                    d.examples.join(" · ")
-                ),
-                true,
-                p,
-            ));
+            let title = if self.embedded_lte() && !self.reporting() {
+                "LTE zo SQC"
+            } else {
+                "Doplnkové merania"
+            };
+            let mut aux =
+                panel(p)
+                    .p_3()
+                    .gap_1()
+                    .child(row().child(label(title)).child(spring()).child(tag(
+                        format!("Vyradené · {}", count(d.invalid - reported)),
+                        false,
+                        p,
+                    )));
+            let main = format!("{} · ", checked.config.coverage.technology.label());
+            for (reason, &n) in &d.invalid_by_reason {
+                if !reason.starts_with(&main) {
+                    aux = aux.child(
+                        row()
+                            .gap_2()
+                            .child(note(reason.clone(), p))
+                            .child(spring())
+                            .child(label(count(n))),
+                    );
+                }
+            }
+            if checked.config.task() == Mode::Coverage
+                && checked.config.coverage.technology == Technology::Nsa
+            {
+                aux = aux.child(note("Pri párovaní sa preskočia riadky LTE bez siete, času alebo platného príznaku 5G NR. Prázdne pole ani „---“ nepotvrdzuje 5G NSA.", p));
+            }
+            list = list.child(aux);
         }
         for (n, title, desc, warn) in [
             (
@@ -438,7 +460,7 @@ impl Desktop {
             if r.unassigned > 0 || repair.is_some() {
                 page = page.child(self.check_networks(r, cx));
             }
-            page = page.child(self.issue_rows(r, cx));
+            page = page.child(self.issue_rows(v, cx));
             let mut table = panel(p).px_4().py_2().child(
                 row()
                     .py_2()
@@ -502,7 +524,7 @@ impl Desktop {
                 .child(self.signal_pair(cx))
                 .child(note("Chýbajúce merania sa v štatistike počítajú ako nepokryté. Pri zdieľaní siete môže jedno meranie patriť viacerým operátorom.", p));
         } else {
-            page = page.child(self.issue_rows(r, cx));
+            page = page.child(self.issue_rows(v, cx));
             if r.corrected_mnc > 0 {
                 page = page.child(notice(
                     format!("Doplnené alebo upravené MNC · {}", count(r.corrected_mnc)),

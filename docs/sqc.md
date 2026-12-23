@@ -16,6 +16,8 @@
 
 Ak chcete vidieť polohu alebo zvoliť časový úsek, otvorte **Ukázať na mape** alebo **Čas → Vybrať na mape**. Keď sú aktívne oba skenery, pri názve súboru na mape nájdete aj technológiu. Poloha a signál sú z pôvodného merania pred aplikovaním filtrov.
 
+**Prečo môže byť pokrytie 5G NSA nulové aj pri silnom signáli 5G?** Pri výpočte trasy alebo štvorcov musí mať meranie 5G v nastavenom časovom okne aj potvrdenie od rovnakej siete v LTE. Skontrolujte v LTE príznak `5G NR`. Hodnota `yes` potvrdzuje NSA. Hodnota `no` ho nepotvrdzuje. Prázdne pole a `---` sa pri párovaní preskočia. Ak sa pre niektorú sieť nepodarí potvrdiť ani jedno vybrané meranie, v kontrole dát uvidíte jej MCC/MNC a použitú toleranciu. Pri hodnotení samotného 5G SA sa toto potvrdenie nevyžaduje.
+
 ## Kedy ešte potrebujete CSV
 
 - Tento import je overený na záznamoch ROMES so skenermi R&S LTE a 5G NR (TSME) a GPS. Rozpoznáva jeden záznam `.rscmd` v archíve, jeden prijímač GPS a po jednom skeneri príslušnej technológie. Iné verzie, viacero rovnakých skenerov alebo iné meracie profily môžu vyžadovať pôvodný export CSV.

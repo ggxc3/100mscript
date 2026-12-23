@@ -735,6 +735,19 @@ fn filename(path: &str) -> String {
         .into()
 }
 
+fn measurement_name(path: &str, tech: Option<Technology>) -> String {
+    let name = filename(path);
+    if !engine::is_sqc(path) {
+        return name;
+    }
+    let scanner = match tech {
+        Some(Technology::Sa | Technology::Nsa) => "5G NR",
+        Some(Technology::Gsm) => "GSM",
+        _ => "LTE",
+    };
+    format!("{scanner} · {name}")
+}
+
 impl Page {
     const STEPS: [Self; 5] = [
         Self::Welcome,

@@ -297,8 +297,8 @@ impl Diagnostics {
     pub(super) fn reject(&mut self, tech: Technology, path: &str, row: usize, reason: &str) {
         self.invalid += 1;
         let label = format!("{} · {reason}", tech.label());
+        self.note(path, row, if is_sqc(path) { &label } else { reason });
         *self.invalid_by_reason.entry(label).or_default() += 1;
-        self.note(path, row, reason);
     }
 
     pub(super) fn note(&mut self, path: &str, row: usize, reason: &str) {

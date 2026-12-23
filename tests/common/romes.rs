@@ -137,6 +137,12 @@ fn nr(ms: u32) -> Vec<u8> {
     b
 }
 pub fn stream() -> Vec<u8> {
+    stream_with_lte_flag(1)
+}
+
+pub fn stream_with_lte_flag(flag: u8) -> Vec<u8> {
+    let mut lte_info = info(false, 130, 12);
+    lte_info[69] = flag;
     // Network metadata follows the measurements, GPS crosses a second,
     // a port-only report reuses LTE levels, and the second NR snapshot
     // occurs physically before the first one.
@@ -150,7 +156,7 @@ pub fn stream() -> Vec<u8> {
         nr(109),
         fix(150, 17.10095, true),
         ports(160),
-        info(false, 130, 12),
+        lte_info,
         info(true, 180, 21),
     ]
     .concat()

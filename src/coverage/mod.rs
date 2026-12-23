@@ -304,7 +304,8 @@ fn read<'a>(
             review,
         )
         .context(CoverageInput::Main)?;
-    if c.task() == Mode::Coverage && opt.technology == Technology::Nsa {
+    let timed_nsa = c.task() == Mode::Coverage && opt.technology == Technology::Nsa;
+    if timed_nsa {
         geometry::synchronize(
             &loader,
             &mut batch,
@@ -314,6 +315,27 @@ fn read<'a>(
     }
     progress.step("Priradenie meraní", 62)?;
     let sites = geometry::locate(&mut batch, c, paths, grid.as_ref(), &mut out, stop)?;
+    // Only diagnose operators with a retained 5G measurement. A matching
+    // LTE indication outside the selected route/time range must not hide this.
+    if timed_nsa && !lte_paths.is_empty() {
+        let mut confirmed = BTreeMap::<Network, bool>::new();
+        for (i, s) in batch.ds.samples.iter().enumerate() {
+            if i.is_multiple_of(4096) {
+                stop.check()?;
+            }
+            let d = &batch.data[s.datum];
+            *confirmed.entry(d.network).or_default() |= d.nr;
+        }
+        let warnings = &mut out.diagnostics.as_mut().unwrap().warnings;
+        for ((mcc, mnc), ok) in confirmed {
+            if !ok {
+                warnings.push(format!(
+                    "5G NSA · {mcc}/{mnc} · Ani jedno meranie 5G nemá v okne ±{} ms potvrdenie z LTE tej istej siete. Skontrolujte čas a príznak „5G NR“ v meraní LTE.",
+                    c.mobile_time_tolerance_ms
+                ));
+            }
+        }
+    }
     Ok(Prepared {
         out,
         grid,

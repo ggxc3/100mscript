@@ -122,19 +122,8 @@ impl Raw {
                 Err(e) => (Observations::default(), Some(format!("{e:#}"))),
             };
             let networks = data.points.iter().filter_map(|p| p.network).collect();
-            let mut name = filename(&file.path);
-            if engine::is_sqc(&file.path) {
-                name = format!(
-                    "{} · {name}",
-                    match file.technology {
-                        Some(Technology::Sa | Technology::Nsa) => "5G NR",
-                        Some(Technology::Gsm) => "GSM",
-                        _ => "LTE",
-                    }
-                );
-            }
             files.push(SourceData {
-                name,
+                name: measurement_name(&file.path, file.technology),
                 data,
                 error,
                 networks,
