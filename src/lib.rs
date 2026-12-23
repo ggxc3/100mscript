@@ -28,6 +28,7 @@ mod progress;
 pub mod projection;
 mod record;
 mod route;
+mod sqc;
 mod standard;
 mod timing;
 pub use config::*;
@@ -40,13 +41,15 @@ use filters::Rule;
 pub use filters::{FilterCondition, Rule as FilterRule, default_filters, discover, inspect_filter};
 use input::*;
 pub use input::{
-    KEYS, Schema, preview, preview_as, suggest, suggest_for_technology, token, validate_mapping,
+    KEYS, Schema, preview, preview_as, preview_for, suggest, suggest_for_technology, token,
+    validate_mapping,
 };
 pub use observations::{MapInput, Observation, Observations, read_observations};
 pub use overview::{Channel, MapLayer, Marker, MarkerDetail, Reading};
 use progress::Reporter;
 pub use progress::{Activity, ActivityListener, Cancellation, Progress};
 use projection::Point;
+pub use sqc::{SqcStream, is_sqc, preview_sqc};
 pub use timing::{interval_fields, local_date, local_fields};
 
 fn number(s: &str) -> Option<f64> {
@@ -183,6 +186,25 @@ fn plan(cfg: &Config, target: Target) -> Result<Plan> {
                 .all(|v| *v >= 0. && (v * 1e6).is_finite()),
             "Neplatné BW"
         );
+        if c.frequency_inputs.is_empty() {
+            // A plain SQC path means all of its supported scanners, just as
+            // in the desktop file picker. An explicit selection takes priority.
+            let sources = unique(&c.input_file_paths, &c.file_path);
+            ensure!(
+                c.input_file_paths.is_empty() || sources.len() == c.input_file_paths.len(),
+                "Prázdne alebo dvakrát pridané meranie pre frekvencie."
+            );
+            for path in sources {
+                ensure!(
+                    is_sqc(&path),
+                    "Pri CSV zadajte technológiu a stĺpec v Hz cez frequency_inputs."
+                );
+                for schema in preview_sqc(&path)? {
+                    c.frequency_inputs
+                        .push(FrequencyInput::from_sqc(&path, &schema));
+                }
+            }
+        }
         c.frequency_inputs
             .iter()
             .map(|x| x.file_path.clone())
@@ -190,12 +212,17 @@ fn plan(cfg: &Config, target: Target) -> Result<Plan> {
     } else {
         unique(&c.input_file_paths, &c.file_path)
     };
-    ensure!(!paths.is_empty(), "Pridaj vstupný CSV súbor.");
+    ensure!(!paths.is_empty(), "Pridaj vstupné meranie CSV alebo SQC.");
     c.file_path = paths[0].clone();
     let nsa = if c.task().is_coverage() {
         coverage::prepare(&mut c, &paths)?
     } else if c.mobile_mode_enabled {
-        unique(&c.mobile_nsa_lte_file_paths, &c.mobile_nsa_lte_file_path)
+        let files = unique(&c.mobile_nsa_lte_file_paths, &c.mobile_nsa_lte_file_path);
+        if files.is_empty() && paths.iter().all(|p| is_sqc(p)) {
+            paths.clone()
+        } else {
+            files
+        }
     } else {
         vec![]
     };
@@ -222,6 +249,7 @@ fn plan(cfg: &Config, target: Target) -> Result<Plan> {
         &paths,
         &nsa,
         &filters,
+        if freq { &c.frequency_inputs } else { &[] },
     )?;
     Ok(Plan {
         config: c,
@@ -385,7 +413,7 @@ fn prepare_legacy(
         include_empty_zones: c.include_empty_zones,
         ..Default::default()
     };
-    progress.step("Načítanie CSV", 0)?;
+    progress.step("Načítanie meraní", 0)?;
     let mut table = load(paths, c, &mut summary, progress)?;
     if let Some(report) = &mut review {
         report.read = table.rows.len();
@@ -407,7 +435,7 @@ fn prepare_legacy(
         if !intervals.is_empty() {
             ensure!(
                 table.rows.iter().any(|r| r.time.is_some()),
-                "V CSV chýbajú použiteľné časové údaje."
+                "V meraniach chýbajú použiteľné časové údaje."
             )
         }
     }

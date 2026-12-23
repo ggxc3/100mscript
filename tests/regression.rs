@@ -85,5 +85,9 @@ mod mobile;
 mod observations;
 #[path = "common/overview.rs"]
 mod overview;
+#[path = "common/romes.rs"]
+mod romes;
+#[path = "common/sqc.rs"]
+mod sqc;
 #[path = "common/standard.rs"]
 mod standard;

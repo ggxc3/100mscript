@@ -46,7 +46,10 @@ pub struct Observations {
 
 pub fn read_observations(input: &MapInput, stop: &Cancellation) -> Result<Observations> {
     stop.check()?;
-    let schema = preview_as(&input.path, input.encoding)?;
+    let schema = match input.technology {
+        Some(tech) => preview_for(&input.path, input.encoding, tech)?,
+        None => preview_as(&input.path, input.encoding)?,
+    };
     let columns = &schema.columns;
     let inferred = match schema.technology.as_str() {
         "gsm" => Some(Technology::Gsm),
@@ -99,35 +102,44 @@ pub fn read_observations(input: &MapInput, stop: &Cancellation) -> Result<Observ
         power_column: columns.get(power).cloned().unwrap_or_default(),
         ..Default::default()
     };
-    visit_rows(&input.path, input.encoding, stop, |r| {
-        let gps = number(r.get(lon))
-            .zip(number(r.get(lat)))
-            .filter(|&(x, y)| x.abs() <= 180. && y.abs() <= 90. && (x, y) != (0., 0.));
-        let Some((longitude, latitude)) = gps else {
-            data.skipped_gps += 1;
-            return;
-        };
-        let Point(east, north) = projection::forward(Point(longitude, latitude));
-        if !east.is_finite() || !north.is_finite() {
-            data.skipped_gps += 1;
-            return;
-        }
-        let integer = |i| r.get(i).trim().parse::<u16>().ok();
-        let radio = |i| number(r.get(i)).map(|n| n as f32).filter(|n| n.is_finite());
-        data.points.push(Observation {
-            row: r.original,
-            east,
-            north,
-            latitude,
-            longitude,
-            time: timing::local(r.get(date), r.get(time)).or_else(|| timing::utc(r.get(utc))),
-            network: integer(mcc).zip(integer(mnc)),
-            power: radio(power),
-            sinr: radio(quality),
-            pci: integer(pci),
-            frequency: number(r.get(freq)),
-        });
-    })?;
+    visit_rows(
+        &input.path,
+        input.encoding,
+        tech.unwrap_or_default(),
+        stop,
+        |r| {
+            let gps = number(r.get(lon))
+                .zip(number(r.get(lat)))
+                .filter(|&(x, y)| x.abs() <= 180. && y.abs() <= 90. && (x, y) != (0., 0.));
+            let Some((longitude, latitude)) = gps else {
+                data.skipped_gps += 1;
+                return;
+            };
+            let Point(east, north) = projection::forward(Point(longitude, latitude));
+            if !east.is_finite() || !north.is_finite() {
+                data.skipped_gps += 1;
+                return;
+            }
+            let integer = |i| r.get(i).trim().parse::<u16>().ok();
+            let radio = |i| number(r.get(i)).map(|n| n as f32).filter(|n| n.is_finite());
+            data.points.push(Observation {
+                row: r.original,
+                east,
+                north,
+                latitude,
+                longitude,
+                time: r
+                    .time
+                    .or_else(|| timing::local(r.get(date), r.get(time)))
+                    .or_else(|| timing::utc(r.get(utc))),
+                network: integer(mcc).zip(integer(mnc)),
+                power: radio(power),
+                sinr: radio(quality),
+                pci: integer(pci),
+                frequency: number(r.get(freq)),
+            });
+        },
+    )?;
     stop.check()?;
     Ok(data)
 }

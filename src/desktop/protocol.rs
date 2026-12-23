@@ -33,9 +33,11 @@ impl InputDetails for Part {
 
     fn missing(self, tech: Technology) -> &'static str {
         match self {
-            Self::Main if tech == Technology::Lte => "Pridajte pôvodné meranie LTE v CSV.",
-            Self::Main => "Pridajte pôvodné meranie 5G v CSV.",
-            Self::Lte => "Pridajte doplnkové meranie LTE v CSV.",
+            Self::Main if tech == Technology::Lte => {
+                "Pridajte pôvodné meranie LTE v CSV alebo SQC."
+            }
+            Self::Main => "Pridajte pôvodné meranie 5G v CSV alebo SQC.",
+            Self::Lte => "Pridajte doplnkové meranie LTE v CSV alebo SQC.",
             Self::Gsm => "Pridajte meranie GSM v CSV.",
             Self::Grid => "Pridajte mriežku územia v CSV.",
             Self::Template => "Pridajte šablónu protokolu v XLSX.",
@@ -71,6 +73,9 @@ impl Desktop {
     }
 
     fn part_description(&self, part: Part) -> &'static str {
+        if part == Part::Lte && self.embedded_lte() {
+            return "Použije sa LTE z každého hlavného SQC. Ďalší súbor netreba.";
+        }
         let tech = self.coverage.technology;
         let points = self.task == Mode::Points;
         match part {
@@ -119,6 +124,7 @@ impl Desktop {
                     .map(|s| s.path.clone())
                     .unwrap_or_default(),
             ),
+            Part::Lte if self.embedded_lte() => self.part_files(Part::Main, cx),
             Part::Lte => (
                 self.coverage.lte.len(),
                 self.coverage.lte.first().cloned().unwrap_or_default(),
@@ -203,7 +209,10 @@ impl Desktop {
                 }
             }
             Part::Lte => {
-                if let Some(path) = f.lte.iter().find(|p| in_main(p)) {
+                if self.embedded_lte() {
+                    return None;
+                }
+                if let Some(path) = f.lte.iter().find(|p| in_main(p) && !engine::is_sqc(p)) {
                     return Some(format!(
                         "{} už je medzi meraniami 5G. Pridajte samostatný súbor LTE.",
                         filename(path)
@@ -309,7 +318,7 @@ impl Desktop {
         let p = Palette::new(cx);
         let id = part as usize;
         let populated = n > 0;
-        let open = self.expanded_input == Some(part);
+        let open = self.expanded_input == Some(part) && !(part == Part::Lte && self.embedded_lte());
         let title = part.title(self.coverage.technology);
         let pending = part == Part::Main && self.loading || part == Part::Grid && self.grid_loading;
         let failed = self.error.is_some() && self.error_part == Some(part);
@@ -334,10 +343,11 @@ impl Desktop {
                             .when(failed, |v| v.text_color(p.error)),
                     )
                     .child(tag(
-                        if part == Part::Template {
-                            "XLSX"
-                        } else {
-                            "CSV"
+                        match part {
+                            Part::Template => "XLSX",
+                            Part::Lte if self.embedded_lte() => "Zo SQC",
+                            Part::Main | Part::Lte => "CSV / SQC",
+                            _ => "CSV",
                         },
                         false,
                         p,
@@ -376,7 +386,8 @@ impl Desktop {
             });
 
         let mut line = row().gap_3().child(icon(glyph, 19., color)).child(details);
-        if populated && part.list().is_some() || part == Part::Template {
+        let embedded = part == Part::Lte && self.embedded_lte();
+        if populated && part.list().is_some() && !embedded || part == Part::Template {
             line = line.child(
                 tool(
                     ("part-detail", id),
@@ -422,7 +433,9 @@ impl Desktop {
                     })),
             );
         }
-        let pick_label = if populated && part.list().is_none() {
+        let pick_label = if embedded {
+            "Vybrať iné LTE"
+        } else if populated && part.list().is_none() {
             "Vymeniť"
         } else if populated {
             "Pridať"
@@ -439,7 +452,7 @@ impl Desktop {
             pick_label,
         )
         .outline()
-        .w(px(100.))
+        .w(px(if embedded { 154. } else { 100. }))
         .when(self.compact, |b| b.small())
         .accessibility_label(format!("{pick_label} · {title}"))
         .disabled(self.locked())

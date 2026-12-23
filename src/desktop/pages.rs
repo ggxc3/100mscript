@@ -9,11 +9,32 @@ pub(super) fn grid_like(s: &Source) -> bool {
 }
 
 impl Desktop {
+    pub(super) fn sqc_lte_note(&self, list: List, cx: &Cx) -> Div {
+        let p = Palette::new(cx);
+        row()
+            .gap_2()
+            .flex_wrap()
+            .child(tag("LTE zo SQC", true, p))
+            .child(note(
+                "Každé meranie 5G má vlastné LTE v tom istom súbore.",
+                p,
+            ))
+            .child(spring())
+            .child(
+                Button::new("other-lte")
+                    .small()
+                    .outline()
+                    .label("Vybrať iné LTE")
+                    .disabled(self.locked())
+                    .on_click(cx.listener(move |a, _, w, cx| a.pick(list, w, cx))),
+            )
+    }
+
     fn dropzone(&self, which: List, cx: &Cx) -> impl IntoElement {
         let p = Palette::new(cx);
         let id = which as usize;
         let button = match which {
-            List::Main => "Vybrať meranie CSV",
+            List::Main => "Vybrať CSV alebo SQC",
             List::Nsa | List::Lte => "Vybrať merania LTE",
             List::Gsm => "Vybrať merania GSM",
             List::Rules => "Pridať pravidlá zo súboru TXT",
@@ -218,10 +239,17 @@ impl Desktop {
             return self.protocol_hint(cx);
         }
         if self.sources.is_empty() {
-            return Some("Najprv pridajte meranie CSV.");
+            return Some("Najprv pridajte meranie CSV alebo SQC.");
         }
         if self.loading || self.task == Mode::Area && self.grid_loading {
             return Some("Kontrolujem stĺpce…");
+        }
+        if self
+            .sources
+            .iter()
+            .any(|s| s.error.is_some() && engine::is_sqc(&s.path))
+        {
+            return Some("Skontrolujte označené SQC a vybranú technológiu.");
         }
         if self.sources.iter().any(|s| s.error.is_some()) {
             return Some("Skontrolujte označené meranie alebo jeho kódovanie.");
@@ -237,6 +265,14 @@ impl Desktop {
                 return Some("Opravte výber merania alebo mriežky.");
             }
         }
+        if self.task.is_coverage()
+            && self.needs_lte()
+            && self.coverage.lte.is_empty()
+            && self.sources.iter().all(|s| !s.sqc.is_empty())
+            && !self.embedded_lte()
+        {
+            return Some("V meraní SQC chýba LTE. Pridajte zodpovedajúce LTE osobitne.");
+        }
         if self.task == Mode::Points
             && self.needs_lte()
             && !self.coverage.lte.is_empty()
@@ -244,14 +280,14 @@ impl Desktop {
         {
             return Some("Spárujte každé 5G meranie s jedným LTE súborom.");
         }
-        if self.task == Mode::Zones && self.mobile && self.nsa.is_empty() {
+        if self.task == Mode::Zones && self.mobile && self.nsa.is_empty() && !self.embedded_lte() {
             return Some("Pre synchronizáciu pridajte NSA LTE.");
         }
         if self.frequency()
-            && self
-                .sources
-                .iter()
-                .any(|s| s.technology.is_empty() || s.input(cx).frequency_column.is_empty())
+            && self.sources.iter().any(|s| {
+                s.technology.is_empty()
+                    || (s.sqc.is_empty() && s.input(cx).frequency_column.is_empty())
+            })
         {
             return Some("Pri každom súbore vyberte technológiu a frekvenciu v Hz.");
         }
@@ -265,6 +301,21 @@ impl Desktop {
                 .unwrap_or_default()
         } else {
             &[]
+        };
+        // A dual scanner recording is one item in this list but has two
+        // logical inputs (and two row counts) in frequency mode.
+        let counts: Vec<usize> = if self.frequency() && !counts.is_empty() {
+            let mut rows = counts.iter();
+            self.sources
+                .iter()
+                .map(|s| {
+                    rows.by_ref()
+                        .take(if s.technology == "both" { 2 } else { 1 })
+                        .sum()
+                })
+                .collect()
+        } else {
+            counts.to_vec()
         };
         let items: Vec<_> = match which {
             List::Main => self.sources.iter().map(|s| &s.path).collect(),
@@ -386,10 +437,27 @@ impl Desktop {
                                 }),
                         )
                         .when_some(source.and_then(|s| s.schema.as_ref()), |v, s| {
-                            v.child(tag(format!("{} stĺpcov", s.columns.len()), false, p))
-                                .when(s.technology != "unknown", |v| {
-                                    v.child(tag(s.technology.to_uppercase(), true, p))
-                                })
+                            let both = source.is_some_and(|s| {
+                                s.sqc.len() == 2 && (!self.frequency() || s.technology == "both")
+                            });
+                            if both {
+                                v.child(tag("SQC · LTE + 5G NR", true, p))
+                            } else if s.encoding == "sqc" {
+                                v.child(tag(
+                                    if s.technology == "5g" {
+                                        "SQC · 5G NR"
+                                    } else {
+                                        "SQC · LTE"
+                                    },
+                                    true,
+                                    p,
+                                ))
+                            } else {
+                                v.child(tag(format!("{} stĺpcov", s.columns.len()), false, p))
+                                    .when(s.technology != "unknown", |v| {
+                                        v.child(tag(s.technology.to_uppercase(), true, p))
+                                    })
+                            }
                         })
                         .when(
                             which == List::Main
@@ -460,6 +528,35 @@ impl Desktop {
                 }
                 if let Some(e) = &s.error {
                     item = item.child(note(e.clone(), p).text_color(p.error));
+                }
+                if self.frequency() && !s.sqc.is_empty() {
+                    let mut controls = row().gap_2().flex_wrap().child(label("Merania zo SQC"));
+                    for (n, (value, title)) in
+                        [("both", "LTE + 5G"), ("lte", "LTE"), ("5g", "5G NR")]
+                            .into_iter()
+                            .enumerate()
+                    {
+                        if s.sqc.len() < 2 && s.technology != value {
+                            continue;
+                        }
+                        let button = Button::new(("sqc-frequency", i * 3 + n))
+                            .label(title)
+                            .small()
+                            .disabled(locked)
+                            .on_click(cx.listener(move |app, _, w, cx| {
+                                app.sources[i].technology = value.into();
+                                app.rebuild(false, w, cx);
+                                app.change(cx);
+                                app.load_map_inputs(cx);
+                            }));
+                        controls = controls.child(if s.technology == value {
+                            button.primary()
+                        } else {
+                            button.outline()
+                        });
+                    }
+                    item = item
+                        .child(controls.child(note("Frekvencie v Hz sa načítajú automaticky.", p)));
                 }
                 if self.frequency()
                     && let (Some(f), Some(plmn)) = (&s.frequency, &s.plmn)
@@ -554,27 +651,27 @@ impl Desktop {
             Mode::Area => (
                 "Pridajte meranie a mriežku",
                 "Meranie určí silu signálu. Mriežka priradí body k zónam a doplní počet obyvateľov.",
-                "Pôvodné CSV z prístroja s polohou, sieťou a signálom. Vyberte jednu technológiu. Pri 5G NSA doplňte aj samostatný súbor LTE.",
+                "Vložte pôvodné meranie CSV alebo SQC z ROMES. Pri 5G NSA sa LTE načíta z rovnakého SQC. K CSV pridajte samostatné LTE.",
             ),
             Mode::Coverage => (
                 "Pridajte merania z jazdy",
                 "Úseky alebo štvorce vytvoríme z polôh v meraní. Mriežku netreba.",
-                "Pôvodné CSV s polohou, sieťou a signálom rovnakej technológie. Časti jazdy pridajte v poradí. Pri 5G NSA treba aj časy a samostatný súbor LTE.",
+                "Pridajte CSV alebo SQC v poradí jazdy. Pri 5G NSA sa z jedného SQC načítajú obe technológie. K CSV pridajte samostatné LTE.",
             ),
             Mode::Points => (
                 "Pridajte súbor pre každé stanovište",
                 "Z polôh v každom súbore určíme stred a vyhodnotíme body v zadanom polomere.",
-                "Jeden pôvodný súbor CSV s polohou, sieťou a signálom za každé miesto. Pri 5G NSA pridajte aj dvojice LTE v rovnakom poradí.",
+                "Na každé miesto vložte jeden súbor CSV alebo SQC. Pri 5G NSA doplňte k CSV aj LTE v rovnakom poradí. SQC môže obsahovať oboje.",
             ),
             Mode::Frequencies => (
                 "Pridajte merania LTE alebo 5G",
                 "Skontrolujeme priradenie operátora v strede a na okrajoch pásma.",
-                "Potrebná je frekvencia v Hz. Vyberte Frequency pre LTE alebo SSRef pre 5G. Číslo kanála má iný význam. PLMN môže doplniť kód siete.",
+                "Z jedného SQC sa dajú načítať LTE aj 5G. Pri CSV vyberte frekvenciu v Hz zo stĺpca Frequency pre LTE alebo SSRef pre 5G.",
             ),
             Mode::Zones => (
                 "Pridajte podklady pre pôvodné zóny",
                 "Zachová sa pôvodný spôsob výpočtu aj formát oboch CSV.",
-                "Merania musia obsahovať polohu, sieť, bunku, frekvenciu alebo kanál a výkon signálu.",
+                "Pridajte CSV alebo SQC s polohou, sieťou, bunkou, frekvenciou alebo kanálom a výkonom signálu.",
             ),
         };
         let mut v = col()
@@ -616,12 +713,40 @@ impl Desktop {
             v = v.child(self.geometry(cx));
         }
         if self.task == Mode::Zones {
-            v = v.child(self.toggle(
+            if self.has_sqc() {
+                let mut stream = row().gap_2().flex_wrap().child(label("Meranie zo SQC"));
+                for (id, kind, title) in
+                    [(0usize, SqcStream::Lte, "LTE"), (1, SqcStream::Nr, "5G NR")]
+                {
+                    let button = Button::new(("sqc-zone", id))
+                        .label(title)
+                        .disabled(self.locked() || self.mobile || !self.available_in_sqc(kind))
+                        .on_click(cx.listener(move |app, _, w, cx| {
+                            app.sqc_stream = kind;
+                            app.rebuild(false, w, cx);
+                            app.change(cx);
+                            app.load_map_inputs(cx);
+                        }));
+                    stream = stream.child(if self.zone_stream() == kind {
+                        button.primary()
+                    } else {
+                        button.outline()
+                    });
+                }
+                v = v.child(stream);
+            }
+            v = v.child(self.toggle_in(
                 "Synchronizovať 5G NR s NSA LTE",
-                "Podľa času a kódov siete priradíme príznak NR.",
+                "Porovnáme 5G s LTE podľa času a kódov siete. Zo SQC sa použijú oba záznamy.",
                 self.mobile,
                 cx,
-                |a, b| a.mobile = b,
+                |a, b, w, cx| {
+                    a.mobile = b;
+                    if a.has_sqc() {
+                        a.rebuild(false, w, cx);
+                        a.load_map_inputs(cx);
+                    }
+                },
             ));
             if self.mobile {
                 if self
@@ -633,7 +758,11 @@ impl Desktop {
                 }
                 v = v
                     .child(section("Doplnkové merania NSA LTE"))
-                    .child(self.file_list(List::Nsa, cx));
+                    .child(if self.embedded_lte() {
+                        self.sqc_lte_note(List::Nsa, cx)
+                    } else {
+                        self.file_list(List::Nsa, cx)
+                    });
             }
         }
         v.when(self.sources.is_empty(), |v| {
@@ -761,7 +890,16 @@ impl Desktop {
                 2
             };
             let result = if let Some(schema) = &s.schema {
-                if self.task.is_coverage() {
+                if self.frequency() && !s.sqc.is_empty() {
+                    s.sqc_frequencies().try_for_each(|(schema, input)| {
+                        let index = if input.technology == "lte" { 1 } else { 2 };
+                        engine::validate_mapping(
+                            schema,
+                            &self.columns[index].names(cx),
+                            Some(&input),
+                        )
+                    })
+                } else if self.task.is_coverage() {
                     engine::validate_coverage_mapping(schema, &self.coverage_mapping(cx))
                 } else {
                     engine::validate_mapping(
@@ -797,26 +935,31 @@ impl Desktop {
                             .when_some(s.schema.as_ref(), |v, schema| {
                                 v.child(
                                     note(
-                                        format!(
-                                            "{}  ·  hlavička v riadku {}",
-                                            schema.encoding.to_uppercase(),
-                                            schema.header_line + 1
-                                        ),
+                                        if engine::is_sqc(&s.path) {
+                                            "ROMES SQC · automatické načítanie".to_owned()
+                                        } else {
+                                            format!(
+                                                "{}  ·  hlavička v riadku {}",
+                                                schema.encoding.to_uppercase(),
+                                                schema.header_line + 1
+                                            )
+                                        },
                                         p,
                                     )
                                     .truncate(),
                                 )
                             }),
                     )
-                    .child(note("Kódovanie", p).flex_shrink_0())
-                    .child(
-                        div().w(px(150.)).flex_shrink_0().child(
-                            Select::new(&s.encoding)
-                                .accessibility_label(format!("Kódovanie · {name}"))
-                                .w_full()
-                                .disabled(self.locked() || self.loading),
-                        ),
-                    ),
+                    .when(!engine::is_sqc(&s.path), |v| {
+                        v.child(note("Kódovanie", p).flex_shrink_0()).child(
+                            div().w(px(150.)).flex_shrink_0().child(
+                                Select::new(&s.encoding)
+                                    .accessibility_label(format!("Kódovanie · {name}"))
+                                    .w_full()
+                                    .disabled(self.locked() || self.loading),
+                            ),
+                        )
+                    }),
             );
             if let Err(e) = result {
                 v = v.child(note(e, p).text_color(p.error));
@@ -868,7 +1011,7 @@ impl Desktop {
         }
         let unavailable = self.sources.is_empty() || self.loading;
         let hint = if self.sources.is_empty() {
-            "Ak chcete vybrať čas na mape, najprv pridajte CSV s polohou a časom merania."
+            "Ak chcete vybrať čas na mape, pridajte CSV alebo SQC s polohou a časom merania."
         } else if self.loading {
             "Načítavam vstupné súbory…"
         } else {

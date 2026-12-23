@@ -247,7 +247,7 @@ impl Desktop {
             "Ctrl +"
         };
         let shortcuts = format!(
-            "{cmd} O   Pridať CSV        {cmd} Enter   Pokračovať        {cmd} L   Denník        Esc   Späť"
+            "{cmd} O   Pridať meranie        {cmd} Enter   Pokračovať        {cmd} L   Denník        Esc   Späť"
         );
         col()
             .gap_5()
@@ -295,15 +295,16 @@ impl Desktop {
             .p_4()
             .child(section(format!("Podklady · {}", self.task_name())));
         if self.frequency() {
-            return v.child(note("Na každý vstup vyberte LTE alebo 5G. CSV musí mať polohu, údaje o sieti a bunke, výkon a fyzickú frekvenciu v Hz. Pre LTE je to zvyčajne Frequency, pre 5G SSRef. Číslo kanála nestačí. Môžete pridať obidve technológie naraz.",p));
+            return v.child(note("Pri SQC z ROMES môžete z jedného súboru vybrať LTE, 5G NR alebo obe technológie. Pri CSV nastavte technológiu a fyzickú frekvenciu v Hz. Pre LTE je to zvyčajne Frequency, pre 5G SSRef. Číslo kanála nestačí.",p));
         }
         if self.task == Mode::Zones {
-            return v.child(note("Pridajte pôvodné CSV s polohou, MCC, MNC, PCI, frekvenciou alebo kanálom, RSRP a SINR. Pri synchronizácii 5G pridajte aj LTE CSV s časom, kódmi siete a príznakom NR.",p));
+            return v.child(note("Pridajte SQC z ROMES a vyberte LTE alebo 5G NR. Pri synchronizácii sa použijú oba záznamy. Pri CSV treba polohu, MCC, MNC, PCI, frekvenciu alebo kanál, RSRP a SINR. Na synchronizáciu pridajte aj LTE CSV s časom a príznakom NR.",p));
         }
-        v=v.child(note("Použite pôvodný export z prístroja. Každé CSV potrebuje polohu (Latitude, Longitude), stĺpce siete (MCC, MNC), frekvenciu alebo kanál a výkon signálu. Pri 5G a LTE treba aj PCI. Ak hodnotíte kvalitu, pridajte SINR.",p));
+        v=v.child(note("SQC z ROMES vložte raz. Podľa výberu technológie načítame LTE alebo 5G NR. Pri NSA sa z rovnakého súboru použije aj LTE. Ak pridáte vlastné doplnkové LTE, nahradí automatický výber pre celú úlohu.",p))
+            .child(note("Pri CSV skontrolujte polohu (Latitude, Longitude), sieť (MCC, MNC), frekvenciu alebo kanál a výkon signálu. Pri 5G a LTE treba aj PCI. Ak hodnotíte kvalitu, pridajte SINR.",p));
         let f = &self.coverage;
         if !self.reporting() || f.technology != Technology::Lte {
-            v=v.child(note("5G · Napríklad SSRef, SSS-RSRP a SSS-SINR. Výkon a kvalita musia byť z rovnakého signálu. SA hodnotí 5G samostatne. Pri NSA ho potvrdzuje ďalší súbor LTE s príznakom 5G NR alebo NR.",p));
+            v=v.child(note("5G · Napríklad SSRef, SSS-RSRP a SSS-SINR. Výkon a kvalita musia byť z rovnakého signálu. SA hodnotí 5G samostatne. Pri NSA ho potvrdzuje LTE s príznakom 5G NR alebo NR.",p));
         }
         if !self.reporting() || self.needs_lte() || f.technology == Technology::Lte {
             v=v.child(note("LTE · Napríklad Frequency, RSRP a SINR. Na priradenie sietí pomocou filtrov v Hz je potrebná fyzická frekvencia.",p));
@@ -316,7 +317,7 @@ impl Desktop {
                 "Mriežka · Samostatné CSV so zónami 100 × 100 m. Obsahuje ID, POCET_OBYV, X_UTM a Y_UTM v UTM 34N. Ak vyberáte len jednu obec, treba aj stĺpec KOD_OBEC."
             }
             Mode::Points => {
-                "Stanovištia · Jedno CSV za každé miesto. Pri NSA patrí prvé LTE k prvému 5G, druhé k druhému a tak ďalej. Skontrolujte poradie podľa názvov."
+                "Stanovištia · Jedno SQC alebo CSV za každé miesto. Keď zadáte LTE osobitne, prvé LTE patrí k prvému 5G, druhé k druhému a tak ďalej."
             }
             _ => {
                 "Trasa · Pri častiach jednej jazdy zachovajte ich poradie. Pre NSA musia byť v oboch technológiách porovnateľné časy."

@@ -78,10 +78,11 @@ impl Desktop {
         self.change(cx);
     }
     pub(super) fn config(&self, cx: &App) -> Result<Config> {
-        ensure!(!self.sources.is_empty(), "Pridajte aspoň jeden CSV súbor.");
-        ensure!(!self.loading, "Načítavam hlavičky CSV…");
+        ensure!(!self.sources.is_empty(), "Pridajte meranie CSV alebo SQC.");
+        ensure!(!self.loading, "Načítavam merania…");
         let mut c = Config {
             mode: Some(self.task),
+            sqc_technology: self.zone_stream(),
             frequency_mode_enabled: self.frequency(),
             file_path: self.sources[0].path.clone(),
             input_file_paths: self.sources.iter().map(|s| s.path.clone()).collect(),
@@ -127,9 +128,12 @@ impl Desktop {
             }
             c.keep_original_rows = self.originals;
             if self.mobile {
-                ensure!(!self.nsa.is_empty(), "Pridajte aspoň jeden súbor NSA LTE.");
+                ensure!(
+                    !self.nsa.is_empty() || self.embedded_lte(),
+                    "Pridajte aspoň jeden súbor NSA LTE."
+                );
                 c.mobile_mode_enabled = true;
-                c.mobile_nsa_lte_file_paths = self.nsa.clone();
+                c.mobile_nsa_lte_file_paths = self.lte_inputs();
                 c.mobile_time_tolerance_ms = value(&self.form.tolerance, cx)
                     .parse::<i64>()
                     .ok()
@@ -146,6 +150,15 @@ impl Desktop {
                 .schema
                 .as_ref()
                 .with_context(|| format!("Skontrolujte vstupný súbor č. {}.", i + 1))?;
+            if self.frequency() && !s.sqc.is_empty() {
+                for (schema, input) in s.sqc_frequencies() {
+                    let kind = if input.technology == "lte" { 1 } else { 2 };
+                    engine::validate_mapping(schema, &columns[kind], Some(&input))
+                        .with_context(|| filename(&s.path))?;
+                    c.frequency_inputs.push(input);
+                }
+                continue;
+            }
             let mut input = None;
             let col = if self.frequency() {
                 let f = s.input(cx);
@@ -626,7 +639,7 @@ impl Desktop {
             format!("{geometry}  ·  {} m  ·  {options}", cfg.zone_size_m)
         };
         self.log(format!(
-            "Spúšťam {} · {} hlavných CSV · {} filtrov · {} intervalov",
+            "Spúšťam {} · {} hlavných meraní · {} filtrov · {} intervalov",
             if self.frequency() {
                 "frekvencie"
             } else if task.is_coverage() {

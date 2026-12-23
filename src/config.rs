@@ -137,6 +137,8 @@ pub struct Config {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<Mode>,
     pub coverage: CoverageOptions,
+    /// Stream to use in zones. Protocols and frequencies specify their own technology.
+    pub sqc_technology: crate::SqcStream,
     #[serde(deserialize_with = "nullable")]
     pub encoding_overrides: HashMap<String, Encoding>,
     #[serde(deserialize_with = "nullable")]
@@ -188,6 +190,7 @@ impl Default for Config {
         Self {
             mode: None,
             coverage: CoverageOptions::default(),
+            sqc_technology: Default::default(),
             encoding_overrides: Default::default(),
             frequency_column_mappings: Default::default(),
             frequency_5g_output_path: Default::default(),

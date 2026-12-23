@@ -211,6 +211,19 @@ impl Desktop {
         cx: &Cx,
         apply: impl Fn(&mut Self, bool) + 'static,
     ) -> Div {
+        self.toggle_in(title, sub, checked, cx, move |app, checked, _, _| {
+            apply(app, checked)
+        })
+    }
+
+    pub(super) fn toggle_in(
+        &self,
+        title: &'static str,
+        sub: &'static str,
+        checked: bool,
+        cx: &Cx,
+        apply: impl Fn(&mut Self, bool, &mut Window, &mut Cx) + 'static,
+    ) -> Div {
         let p = Palette::new(cx);
         row()
             .gap(px(12.))
@@ -228,8 +241,8 @@ impl Desktop {
                     .color(p.accent)
                     .disabled(self.locked())
                     .accessibility_label(title)
-                    .on_change(cx.listener(move |app, v: &bool, _, cx| {
-                        apply(app, *v);
+                    .on_change(cx.listener(move |app, v: &bool, w, cx| {
+                        apply(app, *v, w, cx);
                         app.change(cx);
                     })),
             )

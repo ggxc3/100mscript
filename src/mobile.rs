@@ -44,8 +44,14 @@ pub(super) fn sync(
     rules: &[Rule],
     progress: &Reporter,
 ) -> Result<usize> {
-    ensure!(!files.is_empty(), "Pridaj NSA LTE CSV.");
-    let mut lte = read_files(files, c, progress, ("Synchronizácia NSA LTE", 45, 48))?;
+    ensure!(!files.is_empty(), "Pridaj meranie NSA LTE v CSV alebo SQC.");
+    let mut lte = read_files(
+        files,
+        c,
+        Some(Technology::Lte),
+        progress,
+        ("Synchronizácia NSA LTE", 45, 48),
+    )?;
     for (s, path) in lte.schemas.iter_mut().zip(files) {
         let i = find(&s.columns, &["5G NR", "NR"]);
         ensure!(

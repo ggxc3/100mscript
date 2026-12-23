@@ -77,7 +77,17 @@ pub fn preview(path: &str) -> Result<Schema> {
     preview_as(path, Encoding::Auto)
 }
 pub fn preview_as(path: &str, encoding: Encoding) -> Result<Schema> {
-    read_source(path, encoding, 0, Sink::Preview, &|_| Ok(())).with_context(|| path.to_owned())
+    if is_sqc(path) {
+        return preview_sqc(path)?
+            .into_iter()
+            .next()
+            .context("V SQC chýba podporovaný skener.");
+    }
+    preview_for(path, encoding, Technology::Lte)
+}
+pub fn preview_for(path: &str, encoding: Encoding, tech: Technology) -> Result<Schema> {
+    read_source(path, encoding, tech, 0, Sink::Preview, &|_| Ok(()))
+        .with_context(|| path.to_owned())
 }
 // Infer the delimiter once from the header. Decimal commas in measurement
 // rows must never change how a subsequent block is decoded.
@@ -207,24 +217,49 @@ enum Sink<'a> {
 pub(super) fn visit_rows(
     path: &str,
     encoding: Encoding,
+    technology: Technology,
     stop: &Cancellation,
     mut visit: impl FnMut(&Row),
 ) -> Result<()> {
-    read_source(path, encoding, 0, Sink::Visit(&mut visit), &|_| {
-        stop.check()
-    })?;
+    read_source(
+        path,
+        encoding,
+        technology,
+        0,
+        Sink::Visit(&mut visit),
+        &|_| stop.check(),
+    )?;
     Ok(())
 }
 
 fn read_source(
     path: &str,
     encoding: Encoding,
+    technology: Technology,
     source: usize,
     mut sink: Sink<'_>,
     report: &dyn Fn(f64) -> Result<()>,
 ) -> Result<Schema> {
     let preview = matches!(sink, Sink::Preview);
     ensure!(Path::new(path).is_file(), "Vyber bežný súbor.");
+    if is_sqc(path) {
+        // A recording has no physical CSV header. Number samples per scanner.
+        let mut line = 0;
+        return sqc::read(path, technology, preview, report, |data, ms| {
+            line += 1;
+            let row = Row {
+                data,
+                source,
+                original: line,
+                time: Some(ms),
+            };
+            match &mut sink {
+                Sink::Table(rows) => rows.push(row),
+                Sink::Visit(visit) => visit(&row),
+                Sink::Preview => unreachable!(),
+            }
+        });
+    }
     let mut reader = BufReader::with_capacity(64 * 1024, fs::File::open(path)?);
     let len = reader.get_ref().metadata()?.len();
     let fraction = |bytes: u64| (bytes as f64 / len.max(1) as f64).min(1.);
@@ -562,6 +597,7 @@ impl Table {
 pub(super) fn read_files(
     paths: &[String],
     c: &Config,
+    role: Option<Technology>,
     progress: &Reporter,
     stage: (&'static str, usize, usize),
 ) -> Result<Table> {
@@ -574,8 +610,28 @@ pub(super) fn read_files(
             progress.step(phase, start + ((end - start) as f64 * completed) as usize)
         };
         progress.file(Some(path))?;
-        let schema = read_source(path, encoding, i, Sink::Table(&mut t.rows), &report)
-            .with_context(|| path.clone())?;
+        let technology = role.unwrap_or_else(|| {
+            if c.frequency_mode_enabled {
+                if c.frequency_inputs[i].technology == "5g" {
+                    Technology::Sa
+                } else {
+                    Technology::Lte
+                }
+            } else if c.mobile_mode_enabled {
+                Technology::Nsa
+            } else {
+                c.sqc_technology.technology()
+            }
+        });
+        let schema = read_source(
+            path,
+            encoding,
+            technology,
+            i,
+            Sink::Table(&mut t.rows),
+            &report,
+        )
+        .with_context(|| path.clone())?;
         t.schemas.push(schema);
         report(1.)?;
     }
@@ -647,7 +703,7 @@ pub(super) fn load(
     summary: &mut Summary,
     progress: &Reporter,
 ) -> Result<Table> {
-    let mut t = read_files(paths, c, progress, ("Načítanie CSV", 0, 25))?;
+    let mut t = read_files(paths, c, None, progress, ("Načítanie meraní", 0, 25))?;
     let mut cols = vec![];
     let mut seen = HashSet::new();
     for s in &t.schemas {

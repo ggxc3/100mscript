@@ -3,6 +3,8 @@
 
 # Private datasets and locally generated exports
 /data/
+*.[sS][qQ][cC]
+*.[rR][sS][cC][mM][dD]
 *_zones.csv
 *_zones.xlsx
 *_stats.csv

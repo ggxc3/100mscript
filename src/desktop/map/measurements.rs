@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 pub(super) type Network = (u16, u16);
 
-/// A result may outlive edits to the list or to a CSV on disk. Never
+/// A result may outlive edits to the list or to a file on disk. Never
 /// overlay the current import onto results from a different set of sources.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(in crate::desktop) struct Inputs {
@@ -20,7 +20,7 @@ impl Inputs {
         Some((metadata.len(), metadata.modified().ok()?))
     }
 
-    // Picking a time needs the CSVs but works before a grid is supplied.
+    // Picking a time needs measurements but works before a grid is supplied.
     pub(super) fn csv_version(&self) -> Option<Version> {
         self.files
             .iter()
@@ -122,8 +122,19 @@ impl Raw {
                 Err(e) => (Observations::default(), Some(format!("{e:#}"))),
             };
             let networks = data.points.iter().filter_map(|p| p.network).collect();
+            let mut name = filename(&file.path);
+            if engine::is_sqc(&file.path) {
+                name = format!(
+                    "{} · {name}",
+                    match file.technology {
+                        Some(Technology::Sa | Technology::Nsa) => "5G NR",
+                        Some(Technology::Gsm) => "GSM",
+                        _ => "LTE",
+                    }
+                );
+            }
             files.push(SourceData {
-                name: filename(&file.path),
+                name,
                 data,
                 error,
                 networks,
@@ -218,6 +229,24 @@ impl Desktop {
         let names = self.columns.each_ref().map(|m| m.names(cx));
         let mut files = vec![];
         for source in &self.sources {
+            if self.frequency() && !source.sqc.is_empty() {
+                for (_, input) in source.sqc_frequencies() {
+                    let (index, tech) = if input.technology == "lte" {
+                        (1, Technology::Lte)
+                    } else {
+                        (2, Technology::Sa)
+                    };
+                    let mut cols = names[index].clone();
+                    cols.insert("frequency".to_owned(), input.frequency_column);
+                    files.push(MapInput {
+                        path: input.file_path,
+                        technology: Some(tech),
+                        names: cols,
+                        ..Default::default()
+                    });
+                }
+                continue;
+            }
             let (mut cols, technology) = if self.task.is_coverage() {
                 let inferred = source.schema.as_ref().map(|s| s.technology.as_str());
                 let selected = match inferred {
@@ -242,7 +271,10 @@ impl Desktop {
                     _ => (Names::new(), None),
                 }
             } else {
-                (names[0].clone(), None)
+                (
+                    names[0].clone(),
+                    engine::is_sqc(&source.path).then(|| self.zone_stream().technology()),
+                )
             };
             if self.frequency()
                 && let Some(s) = &source.frequency
@@ -277,7 +309,9 @@ impl Desktop {
         }
         let mut add = |paths: &[String], tech, names: Names| {
             for path in paths {
-                if !files.iter().any(|f| &f.path == path) {
+                if !files.iter().any(|f| {
+                    &f.path == path && (!engine::is_sqc(path) || f.technology == Some(tech))
+                }) {
                     files.push(MapInput {
                         path: path.clone(),
                         technology: Some(tech),
@@ -288,7 +322,7 @@ impl Desktop {
             }
         };
         if self.task == Mode::Zones && self.mobile {
-            add(&self.nsa, Technology::Lte, Names::new());
+            add(&self.lte_inputs(), Technology::Lte, Names::new());
         }
         if self.task.is_coverage() {
             if self.coverage.technology == Technology::Nsa
@@ -296,7 +330,7 @@ impl Desktop {
                     && self.reporting()
                     && self.coverage.technology == Technology::Sa
             {
-                add(&self.coverage.lte, Technology::Lte, Names::new());
+                add(&self.lte_inputs(), Technology::Lte, Names::new());
             }
             if self.task == Mode::Area && self.reporting() {
                 let mut names = Names::new();

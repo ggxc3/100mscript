@@ -431,7 +431,13 @@ impl Loader<'_> {
         review: Option<(&mut Review, &[String])>,
     ) -> Result<Batch> {
         let Self { c, rules, progress } = *self;
-        let mut table = read_files(paths, c, progress, ("Načítanie meraní", stage.0, stage.1))?;
+        let mut table = read_files(
+            paths,
+            c,
+            Some(p.tech),
+            progress,
+            ("Načítanie meraní", stage.0, stage.1),
+        )?;
         let columns = table
             .schemas
             .iter()

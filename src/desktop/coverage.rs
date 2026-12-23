@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::TestSupportExt;
 use job::parse_number;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -299,21 +300,22 @@ impl Desktop {
             }
         }
         if self.needs_lte() {
-            opt.lte.input_file_paths = f.lte.clone();
+            opt.lte.input_file_paths = self.lte_inputs();
             let nr = value(&f.nr_column, cx);
             if !nr.is_empty() {
                 opt.lte.column_mapping_names.insert("nr".into(), nr);
             }
             if self.task == Mode::Points {
                 ensure!(
-                    f.lte.len() == self.sources.len() || !self.reporting() && f.lte.is_empty(),
+                    opt.lte.input_file_paths.len() == self.sources.len()
+                        || !self.reporting() && f.lte.is_empty(),
                     "Ku každému 5G súboru pridajte jeden LTE súbor."
                 );
             }
             if self.task == Mode::Area {
                 ensure!(
-                    !self.reporting() || !f.lte.is_empty(),
-                    "Pre protokol 5G pridajte LTE CSV."
+                    !self.reporting() || !opt.lte.input_file_paths.is_empty(),
+                    "Pre protokol 5G pridajte meranie LTE v CSV alebo SQC."
                 );
                 opt.lte.power_threshold = Some(parse_number(
                     &f.power[Technology::Lte as usize],
@@ -397,6 +399,9 @@ impl Desktop {
                         a.columns[3] = Columns::default();
                         a.rebuild(false, w, cx);
                         a.change(cx);
+                        if a.has_sqc() {
+                            a.load_map_inputs(cx);
+                        }
                     }
                 }));
             tech = tech.child(if self.coverage.technology == kind {
@@ -407,7 +412,16 @@ impl Desktop {
         }
         tech.when(
             !self.reporting() && !self.sources.is_empty() && !self.coverage.manual_tech,
-            |v| v.child(note("Podľa hlavičky CSV", p)),
+            |v| {
+                v.child(note(
+                    if self.has_sqc() {
+                        "Vyberte technológiu zo SQC"
+                    } else {
+                        "Podľa hlavičky CSV"
+                    },
+                    p,
+                ))
+            },
         )
     }
     pub(super) fn gsm_validation(&self, cx: &Cx) -> Div {
@@ -454,6 +468,9 @@ impl Desktop {
                 Mode::Area => {
                     "V tej istej zóne musí rovnakej sieti vyhovieť aj LTE s príznakom NR. Čas nerozhoduje."
                 }
+                Mode::Points if self.embedded_lte() => {
+                    "V každom SQC skontrolujeme príznak NR na LTE v zadanom polomere."
+                }
                 Mode::Points => {
                     "Ku každému hlavnému 5G súboru pridajte jeden LTE súbor v tom istom poradí. Stačí jedno NR áno v polomere."
                 }
@@ -464,11 +481,21 @@ impl Desktop {
             v = v.child(label("Overenie NSA cez LTE")).child(note(rule, p));
         }
         if self.needs_lte() {
-            v = v
-                .child(section("Podporné merania LTE"))
-                .child(self.file_list(List::Lte, cx));
-            if f.lte.is_empty() && tech == Technology::Nsa {
-                v = v.child(note("Bez LTE bude všetko NSA nepokryté. Nameraný signál 5G zostane vo výsledkoch.", p).text_color(p.error));
+            v = v.child(section("Podporné merania LTE"));
+            if self.embedded_lte() {
+                v = v.child(self.sqc_lte_note(List::Lte, cx));
+            } else {
+                v = v.child(self.file_list(List::Lte, cx));
+            }
+            if f.lte.is_empty() && !self.embedded_lte() && tech == Technology::Nsa {
+                let hint = if self.has_sqc() && self.sources.iter().any(|s| s.sqc.is_empty()) {
+                    "Pri kombinácii CSV a SQC pridajte všetky zodpovedajúce LTE osobitne. Bez LTE bude všetko NSA nepokryté."
+                } else if self.has_sqc() {
+                    "Automatické párovanie vyžaduje LTE a 5G v každom SQC. Pridajte zodpovedajúce LTE osobitne."
+                } else {
+                    "Bez LTE bude všetko NSA nepokryté. Nameraný signál 5G zostane vo výsledkoch."
+                };
+                v = v.child(note(hint, p).text_color(p.error));
             }
 
             v = v.child(self.lte_pairs(cx));
@@ -481,11 +508,18 @@ impl Desktop {
         let f = &self.coverage;
         let tech = f.technology;
         let mut v = col().gap_2();
+        // Wait for the file checks before diagnosing a missing signal column.
+        if self.loading
+            || self.sources.is_empty()
+            || self.sources.iter().any(|s| s.schema.is_none())
+        {
+            return v;
+        }
         if tech == Technology::Gsm {
             v = v.child(self.gsm_validation(cx));
         } else if !f.use_sinr || !self.columns[3].names(cx).contains_key("sinr") {
             if f.use_sinr {
-                v = v.child(notice("Stĺpec kvality SINR sa nenašiel. Vyberte ho v ponuke Stĺpce a kódovanie alebo vypnite kontrolu kvality, ak to metodika povoľuje.", true, p));
+                v = v.child(notice("Stĺpec kvality SINR sa nenašiel. Vyberte ho v ponuke Stĺpce a kódovanie alebo vypnite kontrolu kvality, ak to metodika povoľuje.", true, p).id("missing-sinr").test_support());
             }
             v = v.child(self.quality_toggle(cx));
         }
@@ -498,6 +532,7 @@ impl Desktop {
         let mut v = col();
         if self.task == Mode::Points
             && !self.sources.is_empty()
+            && !self.embedded_lte()
             && (self.reporting() || !f.lte.is_empty())
         {
             let mut pairs = panel(p).gap_2().p_3().child(label("Dvojice 5G a LTE"));

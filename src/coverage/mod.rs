@@ -88,6 +88,15 @@ pub(super) fn prepare(c: &mut Config, paths: &[String]) -> Result<Vec<String>> {
     if !old_lte.is_empty() {
         opt.lte.input_file_paths = old_lte;
     }
+    // A ROMES recording contains the anchors for its own NR samples. Preserve
+    // the order of the stations and never guess a pairing for mixed inputs.
+    if opt.lte.input_file_paths.is_empty()
+        && (tech == Technology::Nsa
+            || tech == Technology::Sa && task == Mode::Area && !opt.template_path.trim().is_empty())
+        && paths.iter().all(|p| is_sqc(p))
+    {
+        opt.lte.input_file_paths = paths.to_vec();
+    }
     for list in [&mut opt.lte.input_file_paths, &mut opt.gsm.input_file_paths] {
         let cleaned = unique(list, "");
         ensure!(
@@ -157,7 +166,14 @@ pub(super) fn prepare(c: &mut Config, paths: &[String]) -> Result<Vec<String>> {
             || tech == Technology::Sa && task == Mode::Area && report,
         "Doplnkové LTE súbory patria k NSA alebo protokolu 5G."
     );
-    extra.extend(lte.iter().chain(gsm).cloned());
+    // Only the two radio streams of the same recording can share a path.
+    // The primary already protects the file from output collisions.
+    extra.extend(
+        lte.iter()
+            .filter(|file| !(is_sqc(file) && paths.contains(file)))
+            .chain(gsm)
+            .cloned(),
+    );
     let mut used = paths.to_vec();
     for file in &extra {
         for input in &used {

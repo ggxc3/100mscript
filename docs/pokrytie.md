@@ -2,14 +2,14 @@
 
 [Spustenie](../README.md) · [Pôvodné zóny a frekvencie](spracovanie.md) · [Príklady](../examples/AKO_ZACAT.txt)
 
-Z meracieho systému vyexportujte CSV so súradnicami GPS. Na úvodnej obrazovke vyberte **Zóny a merania** pre mapu a CSV alebo [**Protokoly**](#protokoly-v-exceli) pre vyplnený Excel. Pôvodný záznam ROMES bez exportu sa priamo nenačítava. Vstupom pre nový protokol sú vždy jednotlivé merania.
+Vyberte [meranie ROMES v SQC](sqc.md) alebo CSV so súradnicami GPS. Na úvodnej obrazovke vyberte **Zóny a merania** pre mapu a CSV alebo [**Protokoly**](#protokoly-v-exceli) pre vyplnený Excel. Ak máte v SQC 5G aj LTE, pri NSA stačí vybrať súbor raz. Vstupom pre nový protokol sú vždy jednotlivé merania.
 
 | Čo ste merali | Čo vybrať | Čo predstavuje jedno miesto |
 |---|---|---|
 | Cestu alebo železnicu | **Trasa alebo štvorce → Úseky po trase** | Jeden dĺžkový úsek. Prvý nesie číslo 0. |
 | Meranie v pravidelnom rastri bez zoznamu obyvateľov | **Trasa alebo štvorce → Štvorce** | Jeden štvorec v S-JTSK s vybranou veľkosťou. |
 | Obec, územie alebo obyvateľstvo | **Obec alebo územie** | Jedno ID z dodanej mriežky UTM 34N so stredmi po 100 m. |
-| Konkrétne miesta | **Stanovištia** | Jeden hlavný CSV súbor. Pri NSA je k nemu možné priradiť jeden súbor LTE. |
+| Konkrétne miesta | **Stanovištia** | Jeden súbor SQC alebo CSV za miesto. Pre NSA sa použije LTE z toho istého SQC alebo zo samostatného súboru. |
 
 Na kontrolu frekvencií a okrajov pásma slúži samostatný režim **Frekvencie LTE + 5G**. Na zopakovanie staršieho výpočtu vrátane starých stĺpcov a dopĺňania meraní vyberte **Pôvodné zóny**.
 
@@ -120,17 +120,19 @@ Na celkové hodnoty použi `*_stats.csv`. Obsahuje počty aj percentá po techno
 
 ## Protokoly v Exceli
 
-Na úvode vyberte **Protokoly → Protokol obce** alebo **Protokol stanovíšť**. Každý postup má svoje vlastné podklady. Použite **pôvodné merania CSV z prístroja**. Výsledkové CSV so zónami ani súhrn štatistík sem nepatria. Ak máte v zónach vhodné hlavné merania, môžete ich výslovne prevziať cez **Prevziať hlavné merania zo zón**. Filtre, stĺpce, časové obmedzenia a prahy si skontrolujte osobitne.
+Na úvode vyberte **Protokoly → Protokol obce** alebo **Protokol stanovíšť**. Každý postup má svoje vlastné podklady. Použite **pôvodné merania SQC alebo CSV z prístroja**. Výsledkové CSV so zónami ani súhrn štatistík sem nepatria. Ak máte v zónach vhodné hlavné merania, môžete ich výslovne prevziať cez **Prevziať hlavné merania zo zón**. Filtre, stĺpce, časové obmedzenia a prahy si skontrolujte osobitne.
 
 1. Zvoľte hlavné meranie **LTE**, **5G SA** alebo **5G NSA**. Zoznam povinných riadkov sa prispôsobí. Počítadlo sleduje druhy podkladov. V jednom riadku meraní môžete mať viac súborov.
 2. Pre **obec** vždy vložte aj mriežku CSV a jednu šablónu obce XLSX. Pole **Meraná obec** vyplní názov v zošite. Územie obmedzuje iba **Kód obce** podľa `KOD_OBEC`, aj s prípadnými úvodnými nulami. Bez kódu sa spracujú všetky navštívené zóny. Pre **stanovištia** pridajte iba merania podľa tabuľky a jednu šablónu stanovíšť XLSX. Pri NSA skontrolujte poradie každej dvojice.
 3. Vyberte **Skontrolovať podklady**. Ak aplikácia označí riadok, cez **Upraviť** zmeníte zoznam meraní a cez **Vymeniť** zmeníte mriežku alebo šablónu. Pri doplnkovom LTE a GSM sú v rozbalenom riadku aj voľby kontroly stĺpcov.
 4. Po kontrole overte prahy a vyberte **Pripraviť protokol**. Náhľad vychádza z riadkov skutočne vyplnených v kópii prvého hárka. Pri stanovištiach ukáže najviac päť miest, v zošite sú všetky vyhodnotené miesta. Skontrolujte aj prípadné upozornenia.
-5. Cez **Uložiť protokol → Uložiť XLSX** uložíte jeden nový zošit. Predvolene vznikne vedľa prvého hlavného merania. Zdrojová šablóna aj CSV ostanú zachované. Pre mapu prejdite do **Výberu úlohy** a vyberte príslušnú úlohu z časti **Zóny a merania**.
+5. Cez **Uložiť protokol → Uložiť XLSX** uložíte jeden nový zošit. Predvolene vznikne vedľa prvého hlavného merania. Zdrojová šablóna aj merania ostanú zachované. Pre mapu prejdite do **Výberu úlohy** a vyberte príslušnú úlohu z časti **Zóny a merania**.
 
 **Pri zmene technológie alebo prepnutí voľby Protokol DB** vyberte šablónu XLSX znova. Aplikácia zruší jej výber vo formulári. Súbor na disku, pridané merania, mriežka aj pripravený výsledok zostanú zachované.
 
-| Variant | Hlavné meranie | Doplnkové CSV | Význam tabuľky 5G |
+Pri zázname s oboma skenermi sa v riadku **LTE** zobrazí **Zo SQC**. Platí to aj pri protokole obce s 5G SA, kde treba vyplniť samostatnú tabuľku LTE. GSM sa pridáva ako CSV.
+
+| Variant | Hlavné meranie | Doplnkové merania | Význam tabuľky 5G |
 |---|---|---|---|
 | Obec, LTE | LTE | GSM | Vyhovujúce LTE s kladným NR. V štatistikách je táto časť označená `NR z LTE`. |
 | Obec, 5G SA | 5G | LTE a GSM | Priame 5G bez podmienky LTE. |

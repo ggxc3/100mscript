@@ -24,7 +24,7 @@ pub fn outputs(c: &Config) -> [String; 2] {
     } else if c.mobile_mode_enabled && !suffix.ends_with("_mobile") {
         suffix.push_str("_mobile")
     }
-    let first = if c.task() == Mode::Frequencies {
+    let first = if c.task() == Mode::Frequencies && !c.frequency_inputs.is_empty() {
         c.frequency_inputs.first().map(|f| f.file_path.as_str())
     } else {
         c.input_file_paths
@@ -32,7 +32,15 @@ pub fn outputs(c: &Config) -> [String; 2] {
             .map(|p| p.trim())
             .find(|p| !p.is_empty())
     };
-    let mut path = PathBuf::from(first.unwrap_or(c.file_path.trim()));
+    let first = first.unwrap_or(c.file_path.trim());
+    if c.task() == Mode::Zones && !c.mobile_mode_enabled && is_sqc(first) {
+        suffix.push_str(if c.sqc_technology == SqcStream::Lte {
+            "_lte"
+        } else {
+            "_5g"
+        });
+    }
+    let mut path = PathBuf::from(first);
     path.set_extension("");
     let base = format!("{}{suffix}", path.display());
     let values = if c.task() == Mode::Frequencies {
@@ -171,6 +179,7 @@ pub(super) fn check(
     paths: &[String],
     nsa: &[String],
     filters: &[String],
+    frequencies: &[FrequencyInput],
 ) -> Result<()> {
     for source in paths.iter().chain(nsa).chain(filters) {
         ensure!(
@@ -179,8 +188,15 @@ pub(super) fn check(
         );
     }
     for (i, p) in paths.iter().enumerate() {
-        for q in &paths[..i] {
-            ensure!(!same(p, q)?, "Rovnaké CSV je vybrané dvakrát: {p}")
+        for (j, q) in paths[..i].iter().enumerate() {
+            if p == q
+                && is_sqc(p)
+                && !frequencies.is_empty()
+                && frequencies[i].technology != frequencies[j].technology
+            {
+                continue;
+            }
+            ensure!(!same(p, q)?, "Rovnaké meranie je vybrané dvakrát: {p}")
         }
     }
     check_paths(dest, paths.iter().chain(nsa).chain(filters))

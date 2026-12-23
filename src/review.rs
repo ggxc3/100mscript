@@ -218,7 +218,7 @@ pub fn inspect(
         }
         if ds.samples.is_empty() {
             report.diagnostics.warnings.push(
-                "Žiadne merania s polohou a výkonom. Skontrolujte stĺpce, čas a vstupné CSV."
+                "Žiadne merania s polohou a výkonom. Skontrolujte stĺpce, čas a vstupné súbory."
                     .into(),
             );
         }

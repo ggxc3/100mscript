@@ -285,8 +285,9 @@ impl Desktop {
             || version != inputs.csv_version().as_ref()
         {
             cut.reset();
-            cut.problem =
-                Some("CSV sa zmenilo alebo je nedostupné. Obnovte merania a vyberte body znova.");
+            cut.problem = Some(
+                "Meranie sa zmenilo alebo je nedostupné. Obnovte merania a vyberte body znova.",
+            );
             cx.notify();
             return;
         }
@@ -301,7 +302,7 @@ impl Desktop {
         };
         if window.validate().is_err() {
             cut.problem =
-                Some("Nepodarilo sa overiť dátumy merania. Skontrolujte časové stĺpce v CSV.");
+                Some("Nepodarilo sa overiť dátumy merania. Skontrolujte dátum a čas v meraní.");
             cx.notify();
             return;
         }

@@ -122,6 +122,11 @@ pub(super) fn stamp(t: &mut Table, per_source: bool) {
         vec![locate(&t.columns); t.schemas.len()]
     };
     t.rows.par_iter_mut().for_each(|r| {
+        // SQC already supplied the original UTC instant including milliseconds.
+        // Parsing its display clock again would merge both autumn 02:xx hours.
+        if r.time.is_some() {
+            return;
+        }
         let [date, time, utc_col] = indices[r.source];
         r.time = local(r.get(date), r.get(time)).or_else(|| utc(r.get(utc_col)));
     });

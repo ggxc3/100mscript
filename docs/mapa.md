@@ -2,7 +2,7 @@
 
 [Začiatok](../README.md) · [Pokrytie](pokrytie.md) · [Pôvodné zóny a frekvencie](spracovanie.md)
 
-Pre mapu zvoľte na úvode **Zóny a merania**. Pri protokoloch môžete vybrať čas priamo nad ich vlastnými meraniami cez **Čas → Vybrať na mape**. V kroku **Súbory** použite **Ukázať na mape** (pri menšom okne **Mapa**). CSV môžete pretiahnuť aj priamo na mapu. Na základnú kontrolu stačia dva stĺpce GPS. Otvorenie mapy nič neexportuje.
+Pre mapu zvoľte na úvode **Zóny a merania**. Pri protokoloch môžete vybrať čas priamo nad ich vlastnými meraniami cez **Čas → Vybrať na mape**. V kroku **Súbory** použite **Ukázať na mape** (pri menšom okne **Mapa**). CSV alebo [SQC](sqc.md) môžete pretiahnuť aj priamo na mapu. Pri CSV stačia na základnú kontrolu dva stĺpce GPS. Ak úloha využíva obe technológie z jedného SQC, v zozname meraní ich odlíšite podľa označenia LTE a 5G NR. Otvorenie mapy nič neexportuje.
 
 | Pohľad | Čo skontroluješ |
 |---|---|

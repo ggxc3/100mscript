@@ -10,6 +10,7 @@ Vstupné body `src/main.rs` a `src/cli.rs` používajú rovnakú knižnicu `meas
 |---|---|
 | `src/config.rs`, `src/lib.rs` | Konfigurácia, kontroly pred spustením, riadenie spracovania, výsledky |
 | `src/input.rs`, `src/encoding.rs`, `src/record.rs` | Náhľad hlavičky, kódovania, čítanie po blokoch a mapovanie schém |
+| `src/sqc/` | [Priamy import ROMES SQC](sqc.md), čítanie RSCMD, poloha a čas, LTE a 5G NR v spoločnej schéme meraní |
 | `src/filters.rs`, `src/mobile.rs` | TXT pravidlá, párovanie 5G NR a NSA LTE |
 | `src/timing.rs`, `src/projection.rs`, `src/route.rs` | Časové pásmo a výrezy, prevody súradníc, spoločná geometria trás |
 | `src/standard.rs`, `src/frequency.rs` | Pôvodné zóny, frekvencie a kontrola BW |

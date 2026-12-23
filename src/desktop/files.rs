@@ -1,25 +1,44 @@
 use super::*;
 use rfd::AsyncFileDialog;
 
+#[derive(Clone)]
+struct CachedFile {
+    size: u64,
+    time: SystemTime,
+    charset: Encoding,
+    schemas: Vec<Arc<Schema>>,
+}
 #[derive(Clone, Default)]
-pub(super) struct Cache(HashMap<String, (u64, SystemTime, Encoding, Arc<Schema>)>);
+pub(super) struct Cache(HashMap<String, CachedFile>);
 impl Cache {
-    fn fetch(&mut self, path: &str, encoding: Encoding, force: bool) -> Result<Arc<Schema>> {
+    fn fetch(&mut self, path: &str, encoding: Encoding, force: bool) -> Result<Vec<Arc<Schema>>> {
         let meta = std::fs::metadata(path).with_context(|| filename(path))?;
         let modified = meta.modified()?;
         if !force
-            && let Some((size, time, charset, schema)) = self.0.get(path)
-            && *charset == encoding
-            && *size == meta.len()
-            && *time == modified
+            && let Some(entry) = self.0.get(path)
+            && entry.charset == encoding
+            && entry.size == meta.len()
+            && entry.time == modified
         {
-            return Ok(schema.clone());
+            return Ok(entry.schemas.clone());
         }
         self.0.remove(path);
-        let schema = Arc::new(engine::preview_as(path, encoding)?);
+        let schema = if engine::is_sqc(path) {
+            engine::preview_sqc(path)?
+                .into_iter()
+                .map(Arc::new)
+                .collect()
+        } else {
+            vec![Arc::new(engine::preview_as(path, encoding)?)]
+        };
         self.0.insert(
             path.into(),
-            (meta.len(), modified, encoding, schema.clone()),
+            CachedFile {
+                size: meta.len(),
+                time: modified,
+                charset: encoding,
+                schemas: schema.clone(),
+            },
         );
         Ok(schema)
     }
@@ -47,6 +66,7 @@ impl Source {
             path,
             encoding,
             schema: None,
+            sqc: vec![],
             error: None,
             technology: String::new(),
             frequency: None,
@@ -67,6 +87,11 @@ impl Source {
             .as_ref()
             .is_some_and(|s| Arc::ptr_eq(s, &schema))
         {
+            return;
+        }
+        if !self.sqc.is_empty() {
+            self.schema = Some(schema);
+            self.error = None;
             return;
         }
         let freq = self.frequency.as_ref().and_then(|v| selected(v, cx));
@@ -99,6 +124,45 @@ impl Source {
             technology: self.technology.clone(),
             frequency_column: get(&self.frequency),
             plmn_column: get(&self.plmn),
+        }
+    }
+
+    pub(super) fn sqc_frequencies(&self) -> impl Iterator<Item = (&Schema, FrequencyInput)> {
+        self.sqc
+            .iter()
+            .filter(|s| self.technology == "both" || self.technology == s.technology)
+            .map(|schema| {
+                (
+                    schema.as_ref(),
+                    FrequencyInput::from_sqc(&self.path, schema),
+                )
+            })
+    }
+
+    fn select_sqc(&mut self, task: Mode, tech: Technology, w: &mut Window, cx: &mut Cx) {
+        if self.sqc.is_empty() {
+            return;
+        }
+        let wanted = match (task, tech) {
+            (Mode::Frequencies, _) if self.technology == "5g" => "5g",
+            (Mode::Frequencies, _) | (_, Technology::Lte) => "lte",
+            (_, Technology::Gsm) => "gsm",
+            _ => "5g",
+        };
+        if let Some(schema) = self
+            .sqc
+            .iter()
+            .find(|schema| schema.technology == wanted)
+            .cloned()
+        {
+            self.set_schema(schema, w, cx);
+        } else {
+            self.schema = None;
+            self.error = Some(match wanted {
+                "gsm" => "SQC obsahuje záznamy skenerov LTE alebo 5G. Pre GSM vyberte samostatné CSV.",
+                "lte" => "V tomto SQC chýba LTE. Vyberte 5G alebo iné meranie.",
+                _ => "V tomto SQC chýba 5G NR. Vyberte LTE alebo iné meranie.",
+            }.into());
         }
     }
 }
@@ -148,6 +212,46 @@ impl Columns {
     }
 }
 impl Desktop {
+    pub(super) fn has_sqc(&self) -> bool {
+        self.sources.iter().any(|s| engine::is_sqc(&s.path))
+    }
+    pub(super) fn available_in_sqc(&self, stream: SqcStream) -> bool {
+        let wanted = match stream {
+            SqcStream::Lte => "lte",
+            SqcStream::Nr => "5g",
+        };
+        self.sources
+            .iter()
+            .filter(|s| !s.sqc.is_empty())
+            .all(|s| s.sqc.iter().any(|schema| schema.technology == wanted))
+    }
+    pub(super) fn embedded_lte(&self) -> bool {
+        !self.sources.is_empty()
+            && self.sources.iter().all(|s| !s.sqc.is_empty())
+            && self.available_in_sqc(SqcStream::Lte)
+            && if self.task == Mode::Zones {
+                self.nsa.is_empty()
+            } else {
+                self.coverage.lte.is_empty()
+            }
+    }
+    pub(super) fn lte_inputs(&self) -> Vec<String> {
+        if self.embedded_lte() {
+            self.sources.iter().map(|s| s.path.clone()).collect()
+        } else if self.task == Mode::Zones {
+            self.nsa.clone()
+        } else {
+            self.coverage.lte.clone()
+        }
+    }
+    pub(super) fn zone_stream(&self) -> SqcStream {
+        if self.mobile {
+            SqcStream::Nr
+        } else {
+            self.sqc_stream
+        }
+    }
+
     pub(super) fn refresh_filters(&mut self) {
         match engine::default_filters() {
             Ok(v) => {
@@ -159,6 +263,35 @@ impl Desktop {
     }
     pub(super) fn rebuild(&mut self, reset: bool, window: &mut Window, cx: &mut Cx) {
         let old = self.coverage.technology;
+        let task = self.task;
+        if task == Mode::Zones
+            && !self.mobile
+            && !self.available_in_sqc(self.sqc_stream)
+            && let Some(stream) = [SqcStream::Lte, SqcStream::Nr]
+                .into_iter()
+                .find(|&s| self.available_in_sqc(s))
+        {
+            self.sqc_stream = stream;
+        }
+        let tech = if task == Mode::Zones {
+            self.zone_stream().technology()
+        } else if !self.reporting() && !self.coverage.manual_tech {
+            match self
+                .sources
+                .first()
+                .and_then(|s| s.sqc.first().or(s.schema.as_ref()))
+                .map(|s| s.technology.as_str())
+            {
+                Some("5g") => Technology::Sa,
+                Some("lte") => Technology::Lte,
+                _ => old,
+            }
+        } else {
+            old
+        };
+        for s in &mut self.sources {
+            s.select_sqc(task, tech, window, cx);
+        }
         if !self.reporting()
             && !self.coverage.manual_tech
             && let Some(s) = self.sources.first().and_then(|s| s.schema.as_ref())
@@ -173,10 +306,16 @@ impl Desktop {
             let mut items = vec![];
             let mut seen = HashSet::new();
             for s in &self.sources {
-                if matches!(i, 1 | 2) && s.technology != *key {
-                    continue;
-                }
-                if let Some(schema) = &s.schema {
+                let schema = if matches!(i, 1 | 2) && !s.sqc.is_empty() {
+                    s.sqc.iter().find(|v| {
+                        v.technology == *key && (s.technology == "both" || s.technology == *key)
+                    })
+                } else if matches!(i, 1 | 2) && s.technology != *key {
+                    None
+                } else {
+                    s.schema.as_ref()
+                };
+                if let Some(schema) = schema {
                     for col in &schema.columns {
                         if seen.insert(engine::token(col)) {
                             items.push(col.clone());
@@ -273,8 +412,19 @@ impl Desktop {
                 let mut errors = vec![];
                 for (s, res) in app.sources.iter_mut().zip(results) {
                     match res {
-                        Ok(schema) => s.set_schema(schema, window, cx),
+                        Ok(schemas) if engine::is_sqc(&s.path) => {
+                            if s.technology.is_empty() || schemas.len() == 1 {
+                                s.technology = if schemas.len() > 1 {
+                                    "both".into()
+                                } else {
+                                    schemas[0].technology.clone()
+                                };
+                            }
+                            s.sqc = schemas;
+                        }
+                        Ok(schemas) => s.set_schema(schemas[0].clone(), window, cx),
                         Err(e) => {
+                            s.sqc.clear();
                             s.schema = None;
                             s.error = Some(e.clone());
                             errors.push(format!("{} · {e}", filename(&s.path)));
@@ -311,10 +461,12 @@ impl Desktop {
             List::Lte => ("Vyberte doplnkové merania LTE", "csv"),
             List::Gsm => ("Vyberte doplnkové merania GSM", "csv"),
         };
-        let mut dialog = AsyncFileDialog::new()
-            .set_title(title)
-            .set_parent(window)
-            .add_filter(ext.to_uppercase(), &[ext]);
+        let dialog = AsyncFileDialog::new().set_title(title).set_parent(window);
+        let mut dialog = if matches!(kind, List::Main | List::Lte | List::Nsa) {
+            dialog.add_filter("Merania CSV a SQC", &["csv", "sqc"])
+        } else {
+            dialog.add_filter(ext.to_uppercase(), &[ext])
+        };
         if let Some(parent) = self
             .sources
             .first()
@@ -356,10 +508,11 @@ impl Desktop {
         let mut invalid = 0;
         for file in files {
             let ext = if kind == List::Rules { "txt" } else { "csv" };
-            if !file
-                .extension()
-                .is_some_and(|s| s.eq_ignore_ascii_case(ext))
-            {
+            if !file.extension().is_some_and(|s| {
+                s.eq_ignore_ascii_case(ext)
+                    || matches!(kind, List::Main | List::Lte | List::Nsa)
+                        && s.eq_ignore_ascii_case("sqc")
+            }) {
                 invalid += 1;
                 continue;
             }
@@ -394,12 +547,12 @@ impl Desktop {
         if invalid > 0 {
             let need = match kind {
                 List::Rules => "Pravidlá sietí musia byť v súbore TXT.",
-                List::Lte | List::Nsa => "Sem patria pôvodné merania LTE v súbore CSV.",
+                List::Lte | List::Nsa => "Sem patria merania LTE v súbore CSV alebo SQC.",
                 List::Gsm => "Sem patria pôvodné merania GSM v súbore CSV.",
                 List::Main if self.reporting() => {
-                    "Sem patrí pôvodné meranie CSV. Excel vložte do riadka Šablóna protokolu."
+                    "Sem patrí meranie CSV alebo SQC. Excel vložte do riadka Šablóna protokolu."
                 }
-                List::Main => "Sem patria merania z prístroja v súbore CSV.",
+                List::Main => "Sem patria merania z prístroja v súbore CSV alebo SQC.",
             };
             self.fail(format!("{need} Počet vynechaných súborov · {invalid}"));
             cx.notify();
@@ -552,7 +705,7 @@ impl Desktop {
         let dialog = AsyncFileDialog::new()
             .set_title("Vymeniť meranie")
             .set_parent(w)
-            .add_filter("CSV", &["csv"]);
+            .add_filter("Merania CSV a SQC", &["csv", "sqc"]);
         self.busy_dialog = true;
         cx.notify();
         cx.spawn_in(w, async move |this, cx| {

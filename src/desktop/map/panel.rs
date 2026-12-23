@@ -384,7 +384,7 @@ impl Desktop {
     pub(super) fn raw_filters(&self, raw: &Raw, p: Palette, cx: &Cx) -> Div {
         let selected = raw.file;
         let network = raw.network;
-        let mut files = vec![format!("Všetky súbory ({})", raw.files.len())];
+        let mut files = vec![format!("Všetky merania ({})", raw.files.len())];
         files.extend(
             raw.files
                 .iter()
@@ -674,7 +674,7 @@ impl Desktop {
                 action("map-time", Glyph::Clock, "Časový výrez")
                     .outline()
                     .tooltip(if mismatch {
-                        "Vstupy sa zmenili. Prejdite na Merania a vyberte výrez z aktuálnych CSV."
+                        "Vstupy sa zmenili. Prejdite na Merania a vyberte výrez z aktuálnych meraní."
                     } else {
                         "Vybrať dva GPS body a vynechať čas medzi nimi"
                     })
@@ -1034,8 +1034,8 @@ impl Desktop {
             if self.loading || self.map.reader.is_some() {
                 side = side.child(note("Načítavam GPS body…", p));
             } else if self.sources.is_empty() {
-                side = side.child(note("Presuňte CSV na mapu alebo ho vyberte z disku. Na zobrazenie stačí poloha GPS.", p)).child(
-                    action("map-add", Glyph::Files, "Vybrať CSV")
+                side = side.child(note("Presuňte na mapu CSV alebo SQC s polohou GPS. Súbor môžete vybrať aj z disku.", p)).child(
+                    action("map-add", Glyph::Files, "Vybrať meranie")
                         .outline()
                         .disabled(self.locked())
                         .on_click(cx.listener(|a, _, w, cx| a.pick(List::Main, w, cx))),
@@ -1107,7 +1107,7 @@ impl Desktop {
         if let Some(r) = raw {
             side = side
                 .child(rule(p))
-                .child(label("Vstupné CSV"))
+                .child(label("Vstupné merania"))
                 .child(self.raw_filters(r, p, cx))
                 .child(note(
                     "Body pred filtrami, výrezmi a priemerovaním. Výber na mape nemení výpočet.",

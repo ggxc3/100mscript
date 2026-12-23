@@ -180,7 +180,7 @@ impl Desktop {
                     self.map
                         .failure
                         .as_deref()
-                        .unwrap_or("Nepodarilo sa načítať merania. Skontrolujte vstupné CSV.")
+                        .unwrap_or("Nepodarilo sa načítať merania. Skontrolujte vstupné súbory.")
                         .to_owned(),
                     p,
                 )

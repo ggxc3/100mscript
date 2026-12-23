@@ -2,7 +2,7 @@
 
 # 100mscript
 
-100mscript spracúva exporty meraní GSM, LTE a 5G NR z CSV. Pracuje lokálne. Výpočty aj exporty sú v Ruste a desktopové rozhranie používa GPUI. Rovnaké jadro používa aj nástroj `measure` na dávkové spracovanie.
+100mscript načíta **LTE a 5G NR priamo zo [záznamu ROMES SQC](docs/sqc.md)**. Prijíma aj pôvodné exporty GSM, LTE a 5G NR v CSV. Pracuje lokálne. Výpočty aj exporty sú v Ruste a desktopové rozhranie používa GPUI. Rovnaké jadro používa aj nástroj `measure` na dávkové spracovanie.
 
 ## Čo chcete vytvoriť?
 
@@ -10,15 +10,15 @@ Na úvode vyberte výstup. **Zóny a merania** zobrazia mapu a pripravia dva sú
 
 | Úloha | Čo pripraviť | Výsledok |
 |---|---|---|
-| **Obec alebo územie** | Meranie CSV a samostatná mriežka územia UTM 34N v CSV | Mapa, zóny a štatistiky vrátane obyvateľov |
+| **Obec alebo územie** | Meranie SQC alebo CSV a samostatná mriežka územia UTM 34N v CSV | Mapa, zóny a štatistiky vrátane obyvateľov |
 | **Trasa alebo štvorce** | Merania jednej technológie s polohou, pri jazde v poradí | Mapa, úseky alebo štvorce a štatistiky vonku a vnútri |
 | **Stanovištia** | Jeden súbor merania za každé miesto | Mapa, výsledky v zadanom polomere a súhrn |
 | **Protokol obce** | Merania LTE a GSM, mriežka CSV a šablóna obce XLSX. Pre priame 5G aj meranie 5G | Excel s tabuľkami GSM, LTE a 5G NR |
-| **Protokol stanovíšť** | Jedno meranie LTE alebo 5G za každé miesto a šablóna stanovíšť XLSX. Pri NSA aj zodpovedajúce LTE v rovnakom poradí | Excel s riadkom za každé miesto |
+| **Protokol stanovíšť** | Jedno meranie LTE alebo 5G za každé miesto a šablóna stanovíšť XLSX. Pri NSA aj LTE z rovnakého SQC alebo z dvojice súborov | Excel s riadkom za každé miesto |
 | **Frekvencie LTE + 5G** | Meranie LTE alebo 5G, prípadne obe. Potrebné sú fyzické frekvencie v Hz | Dve CSV s najsilnejším meraním za každú frekvenciu |
 | **Pôvodné zóny** | Merania s kanálom, PCI a signálom | Pôvodný formát `*_zones.csv` a `*_stats.csv` |
 
-Pre **5G NSA** pridajte aj samostatný záznam LTE s príznakom NR. V kroku s podkladmi otvorí **Čo má byť v súboroch?** vysvetlenie stĺpcov pre vybranú úlohu.
+Ak máte obe technológie v jednom **SQC**, vyberte súbor iba raz. Pri **5G NSA** sa použije aj jeho LTE s príznakom NR. Ak v meraní LTE chýba, pridajte ho zvlášť. Pri **protokole obce** je naďalej potrebné aj samostatné GSM v CSV. V kroku s podkladmi otvorí **Čo má byť v súboroch?** vysvetlenie stĺpcov pre vybranú úlohu.
 
 ## Prvé spustenie
 
@@ -27,15 +27,15 @@ Rozbaľte celý ZIP pre Windows x64 a otvorte `100mscript.exe`. Prenosný balík
 ### Ako vytvoriť protokol
 
 1. V časti **Protokoly** vyberte **Protokol obce** alebo **Protokol stanovíšť**. Vyberte hlavné meranie LTE, 5G SA alebo 5G NSA. Pri obci s priamym 5G zvoľte DB len pre vzor s nepokrytím vnútri budov.
-2. Vložte pôvodné exporty z prístroja, každý do svojho riadka. Každý riadok predstavuje jeden druh podkladu. Pridajte vzor XLSX. Pri obci môžete zadať názov do Excelu a obmedziť výpočet kódom obce. [Podklady a rozloženie šablón](docs/pokrytie.md#protokoly-v-exceli).
+2. Vložte SQC alebo pôvodné exporty CSV z prístroja. Ak sa pri LTE zobrazí **Zo SQC**, tento riadok už máte vyplnený. Každý riadok predstavuje jeden druh podkladu. Pridajte vzor XLSX. Pri obci môžete zadať názov do Excelu a obmedziť výpočet kódom obce. [Podklady a rozloženie šablón](docs/pokrytie.md#protokoly-v-exceli).
 3. Vyberte **Skontrolovať podklady**. Overte priradenie sietí a prípadné upozornenia. V nastaveniach skontrolujte prahy a korekcie a vyberte **Pripraviť protokol**.
 4. Porovnajte náhľad s riadkami šablóny. Pri stanovištiach náhľad zobrazí prvých päť miest. Cez **Uložiť protokol → Uložiť XLSX** uložíte celý zošit. Pôvodná šablóna ostane nezmenená.
 
 ### Ako vytvoriť zóny a prezrieť merania na mape
 
 1. Vo **Výbere úlohy** vyberte obec, trasu alebo stanovištia v časti **Zóny a merania**. Pod oboma skupinami sú aj nástroje **Frekvencie LTE + 5G** a **Pôvodné zóny**.
-2. **Súbory.** Vyberte CSV alebo ho presuňte do poľa s meraním. Pri území pridajte samostatnú mriežku. Ak sú súbory naopak, použite **Zameniť súbory**. Pri meraní nájdete **Stĺpce**, **Filtre**, **Čas** a [mapu pôvodných meraní](docs/mapa.md). Pri kontrole frekvencií vyberte hodnoty v Hz, napríklad `Frequency` alebo `SSRef`.
-3. **Kontrola dát.** Stlačte **Skontrolovať dáta**. Pri chybách skontrolujte názov súboru, čísla riadkov a príčinu. Ak vypnuté pravidlo vie doplniť sieť, môžete ho zapnúť a porovnať počty po opakovanej kontrole. Pri pokračovaní s upozorneniami sa vyradené merania nepoužijú. Zdrojové CSV ostáva nezmenené.
+2. **Súbory.** Vyberte súbor SQC alebo CSV, prípadne ho presuňte do poľa s meraním. Pri území pridajte samostatnú mriežku. Ak sú súbory naopak, použite **Zameniť súbory**. Pri meraní nájdete **Stĺpce**, **Filtre**, **Čas** a [mapu pôvodných meraní](docs/mapa.md). Pri kontrole frekvencií vyberte hodnoty v Hz, napríklad `Frequency` alebo `SSRef`.
+3. **Kontrola dát.** Stlačte **Skontrolovať dáta**. Pri chybách skontrolujte názov súboru, čísla riadkov a príčinu. Ak vypnuté pravidlo vie doplniť sieť, môžete ho zapnúť a porovnať počty po opakovanej kontrole. Pri pokračovaní s upozorneniami sa vyradené merania nepoužijú. Zdrojové súbory ostávajú nezmenené.
 4. **Nastavenia.** Zvoľte prahy podľa metodiky. Pri pokrytí hneď vidíte požiadavku na výkon vonku a vnútri. Pri 5G skontrolujte dvojicu stĺpcov RSRP a SINR. Zmena stĺpcov, filtrov či rozsahu spôsobí novú kontrolu. Ďalšie možnosti vysvetľuje [návod pre merania, QGIS a Excel](docs/pokrytie.md).
 5. **Výsledky.** Po výpočte vyberte sieť, ktorú chcete vidieť na mape. Stĺpec **Nevyhoveli** znamená, že máme meranie, ktoré nesplnilo podmienky. Pri **Bez meraní** silu signálu nepoznáme. Obe skupiny sa v pokrytí počítajú medzi nepokryté miesta.
 

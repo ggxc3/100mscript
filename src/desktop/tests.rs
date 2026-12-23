@@ -2194,7 +2194,7 @@ fn changing_protocol_technology_detects_wrong_files_and_keeps_other_inputs(
         w.click(("technology", Technology::Nsa as usize), cx);
         assert_eq!(
             v.desktop.read(cx).file_hint(cx),
-            Some("Pridajte doplnkové meranie LTE v CSV.")
+            Some("Pridajte doplnkové meranie LTE v CSV alebo SQC.")
         );
         v.desktop.update(cx, |a, cx| {
             a.add_part(Part::Lte, std::slice::from_ref(&lte), w, cx);
@@ -2565,5 +2565,235 @@ fn freemap_preserves_results_and_zones_across_views(cx: &mut TestAppContext) {
         w.click("results-map", cx);
         assert!(w.find("map-names").visible());
         assert!(w.find("map-freemap-credit").visible());
+    });
+}
+
+#[path = "../../tests/common/romes.rs"]
+mod romes;
+
+fn sqc_view(cx: &mut TestAppContext, task: Mode) -> View {
+    let v = View::open(cx, (1290., 1050.), &[]);
+    let path = v.files.path().join("Skúška.SQC");
+    std::fs::write(&path, romes::recording()).unwrap();
+    v.frame(cx, |w, cx| {
+        v.desktop.update(cx, |app, cx| {
+            app.choose(task, w, cx);
+            app.filters[task as usize].disable_auto = true;
+            app.add(List::Main, vec![path], w, cx);
+        });
+    });
+    v.frame(cx, |_, cx| {
+        let app = v.desktop.read(cx);
+        assert!(app.sources[0].error.is_none(), "{:?}", app.sources[0].error);
+        assert_eq!(app.sources[0].sqc.len(), 2);
+    });
+    v
+}
+
+#[gpui_kit::test]
+fn sqc_zones_can_switch_stream_synchronize_and_export_in_place(cx: &mut TestAppContext) {
+    let v = sqc_view(cx, Mode::Zones);
+    v.frame(cx, |w, cx| {
+        let config = v.desktop.read(cx).config(cx).unwrap();
+        assert_eq!(config.sqc_technology, SqcStream::Lte);
+        assert_eq!(config.column_mapping_names["frequency"], "EARFCN");
+        w.click(("sqc-zone", 1usize), cx);
+        let config = v.desktop.read(cx).config(cx).unwrap();
+        assert_eq!(config.sqc_technology, SqcStream::Nr);
+        assert_eq!(config.column_mapping_names["frequency"], "NR-ARFCN");
+        w.click(("sqc-zone", 0usize), cx);
+        w.click("Synchronizovať 5G NR s NSA LTE", cx);
+        let config = v.desktop.read(cx).config(cx).unwrap();
+        assert_eq!(config.sqc_technology, SqcStream::Nr);
+        assert_eq!(config.mobile_nsa_lte_file_paths, config.input_file_paths);
+    });
+    let summary = v.finished(cx);
+    assert!(summary.exported_rows > 0);
+    assert_eq!(
+        std::fs::read(v.files.path().join("Skúška.SQC")).unwrap(),
+        romes::recording()
+    );
+}
+
+#[gpui_kit::test]
+fn sqc_frequency_selects_both_sources_and_shows_all_fixes_on_map(cx: &mut TestAppContext) {
+    let v = sqc_view(cx, Mode::Frequencies);
+    v.frame(cx, |w, cx| {
+        let config = v.desktop.read(cx).config(cx).unwrap();
+        assert_eq!(config.frequency_inputs.len(), 2);
+        w.click(("sqc-frequency", 2usize), cx);
+        let config = v.desktop.read(cx).config(cx).unwrap();
+        assert_eq!(config.frequency_inputs.len(), 1);
+        assert_eq!(config.frequency_inputs[0].frequency_column, "SSRef");
+        w.click(("sqc-frequency", 0usize), cx);
+        w.click("raw-map", cx);
+    });
+    v.frame(cx, |w, _| {
+        assert_eq!(w.find("map-surface").label(), Some("Mapa meraní · 4 body"));
+        assert!(w.find("map-file").visible());
+        assert_eq!(w.find("map-file").label(), Some("Všetky merania (2)"));
+    });
+}
+
+#[gpui_kit::test]
+fn sqc_quality_warning_waits_for_the_column_preview(cx: &mut TestAppContext) {
+    let v = sqc_view(cx, Mode::Coverage);
+    v.frame(cx, |w, cx| {
+        assert!(w.try_find("missing-sinr").is_none());
+        v.desktop.update(cx, |app, cx| {
+            app.loading = true;
+            app.columns[3] = Columns::default();
+            cx.notify();
+        });
+    });
+    v.frame(cx, |w, cx| {
+        assert!(w.try_find("missing-sinr").is_none());
+        v.desktop.update(cx, |app, cx| {
+            app.loading = false;
+            cx.notify();
+        });
+    });
+    v.frame(cx, |w, _| assert!(w.find("missing-sinr").visible()));
+}
+
+#[gpui_kit::test]
+fn sqc_map_selects_the_actual_millisecond_bounds_without_csv(cx: &mut TestAppContext) {
+    let v = sqc_view(cx, Mode::Coverage);
+    v.frame(cx, |w, cx| {
+        w.click("time", cx);
+        w.click("time-map", cx);
+    });
+    v.frame(cx, |w, cx| {
+        v.click_fix("Skúška.SQC", 0, w, cx);
+        v.click_fix("Skúška.SQC", 1, w, cx);
+        assert_eq!(w.find("cut-count").label(), Some("2 z 2"));
+        w.click("cut-apply", cx);
+        let config = v.desktop.read(cx).config(cx).unwrap();
+        assert_eq!(
+            config.time_windows,
+            [TimeWindow {
+                start: "16.02.2026 08:00:01.010".into(),
+                end: "16.02.2026 08:00:01.060".into()
+            }]
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn sqc_coverage_uses_both_streams_only_for_nsa_and_gsm_needs_csv(cx: &mut TestAppContext) {
+    let v = sqc_view(cx, Mode::Points);
+    v.frame(cx, |w, cx| {
+        w.click(("technology", Technology::Sa as usize), cx);
+        let cfg = v.desktop.read(cx).config(cx).unwrap();
+        assert!(cfg.coverage.lte.input_file_paths.is_empty());
+        assert_eq!(cfg.column_mapping_names["frequency"], "SSRef");
+        w.click(("technology", Technology::Gsm as usize), cx);
+        assert!(
+            v.desktop.read(cx).sources[0]
+                .error
+                .as_ref()
+                .unwrap()
+                .contains("GSM")
+        );
+        w.click(("technology", Technology::Lte as usize), cx);
+        assert!(v.desktop.read(cx).sources[0].error.is_none());
+        assert_eq!(
+            v.desktop.read(cx).config(cx).unwrap().column_mapping_names["frequency"],
+            "Frequency"
+        );
+        w.click(("technology", Technology::Nsa as usize), cx);
+        let cfg = v.desktop.read(cx).config(cx).unwrap();
+        assert_eq!(cfg.coverage.lte.input_file_paths, cfg.input_file_paths);
+        assert_eq!(cfg.column_mapping_names["frequency"], "SSRef");
+    });
+    let result = v.finished(cx);
+    assert_eq!(result.exported_zones, 1);
+}
+
+#[gpui_kit::test]
+fn sqc_station_protocol_uses_lte_from_the_same_file(cx: &mut TestAppContext) {
+    use protocol::Part;
+    let v = View::open(cx, (1320., 1480.), &[]);
+    let template = station_template(v.files.path());
+    let main = v.files.path().join("stanovisko.sqc");
+    std::fs::write(&main, romes::recording()).unwrap();
+    v.frame(cx, |w, cx| {
+        w.click(("step", 0usize), cx);
+        w.click(("protocol", 1usize), cx);
+        w.click(("technology", Technology::Nsa as usize), cx);
+        v.desktop.update(cx, |app, cx| {
+            app.filters[Mode::Points as usize].disable_auto = true;
+            app.add_part(Part::Main, std::slice::from_ref(&main), w, cx);
+            app.add_part(Part::Template, &[template], w, cx);
+        });
+    });
+    v.frame(cx, |w, cx| {
+        replace(w, cx, "Polomer stanovišťa", "100");
+        let app = v.desktop.read(cx);
+        assert!(app.embedded_lte());
+        let job = app.config(cx).unwrap();
+        assert_eq!(job.input_file_paths.len(), 1);
+        assert_eq!(job.coverage.lte.input_file_paths, job.input_file_paths);
+    });
+    let s = v.finished(cx);
+    assert_eq!(s.exported_zones, 1);
+    assert!(matches!(
+        s.workbook_rows.as_slice(),
+        [engine::WorkbookRow::Station {
+            station: 1,
+            nr: Some(true),
+            ..
+        }]
+    ));
+    let output = umya_spreadsheet::reader::xlsx::read(s.workbook_file).unwrap();
+    assert_eq!(output.sheet(0).unwrap().cell("H3").unwrap().value(), "yes");
+    assert_eq!(std::fs::read(main).unwrap(), romes::recording());
+}
+
+#[gpui_kit::test]
+fn sqc_single_nr_scanner_requests_an_anchor_for_nsa_only(cx: &mut TestAppContext) {
+    let v = View::open(cx, (1290., 1050.), &[]);
+    let nr = v.files.path().join("nr.sqc");
+    let lte = v.files.path().join("lte.sqc");
+    std::fs::write(&nr, romes::single_scanner(true)).unwrap();
+    std::fs::write(&lte, romes::single_scanner(false)).unwrap();
+    v.frame(cx, |w, cx| {
+        v.desktop.update(cx, |a, cx| {
+            a.choose(Mode::Coverage, w, cx);
+            a.filters[Mode::Coverage as usize].disable_auto = true;
+            a.add(List::Main, vec![nr], w, cx);
+        });
+    });
+    v.frame(cx, |w, cx| {
+        let a = v.desktop.read(cx);
+        assert_eq!(a.coverage.technology, Technology::Sa);
+        assert_eq!(a.file_hint(cx), None);
+        w.click(("technology", Technology::Nsa as usize), cx);
+        assert!(
+            v.desktop
+                .read(cx)
+                .file_hint(cx)
+                .unwrap()
+                .contains("chýba LTE")
+        );
+        v.desktop
+            .update(cx, |a, cx| a.add(List::Lte, vec![lte.clone()], w, cx));
+        let a = v.desktop.read(cx);
+        assert_eq!(a.file_hint(cx), None);
+        assert_eq!(
+            a.config(cx).unwrap().coverage.lte.input_file_paths,
+            vec![lte.to_str().unwrap()]
+        );
+    });
+    assert_eq!(v.finished(cx).exported_zones, 1);
+    v.frame(cx, |w, cx| {
+        v.desktop.update(cx, |a, cx| a.choose(Mode::Zones, w, cx));
+        let a = v.desktop.read(cx);
+        assert_eq!(a.zone_stream(), SqcStream::Nr);
+        assert_eq!(a.file_hint(cx), None);
+        assert_eq!(
+            a.config(cx).unwrap().column_mapping_names["frequency"],
+            "NR-ARFCN"
+        );
     });
 }

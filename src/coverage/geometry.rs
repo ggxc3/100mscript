@@ -66,7 +66,7 @@ pub(super) fn locate(
             ds.samples
                 .iter()
                 .any(|s| ds.table.rows[s.index].time.is_some()),
-            "V CSV chýbajú použiteľné časové údaje."
+            "V meraniach chýbajú použiteľné časové údaje."
         );
     }
     let line = c.task() == Mode::Coverage && c.zone_mode == "segments";
@@ -285,6 +285,7 @@ pub(super) fn synchronize(
     let mut t = read_files(
         paths,
         c,
+        Some(Technology::Lte),
         loader.progress,
         ("Synchronizácia NSA LTE", 41, 55),
     )?;

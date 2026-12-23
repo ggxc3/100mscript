@@ -6,7 +6,9 @@ Tento dokument opisuje **Pôvodné zóny** a **Frekvencie LTE + 5G**. Prvý rež
 
 ## Vstupy a mapovanie
 
-Jeden fyzický riadok predstavuje jeden záznam. Oddeľovač sa určí raz pre každý súbor podľa hlavičky. Podporovaná je bodkočiarka, čiarka a tabulátor. Text s oddeľovačom uzavri do úvodzoviek a úvodzovku v takom poli zdvoj. Desatinná čiarka aj bodka fungujú pri číselných hodnotách. Úvodné poznámky, BOM a prázdne riadky môžu predchádzať hlavičke.
+Pri [priamom importe SQC](sqc.md) sa najskôr načítajú záznamy vybraného skenera. Zvyšok spracovania vrátane filtrov, časových výrezov a priemerovania je spoločný s CSV.
+
+Pri CSV predstavuje jeden fyzický riadok jeden záznam. Oddeľovač sa určí raz pre každý súbor podľa hlavičky. Podporovaná je bodkočiarka, čiarka a tabulátor. Text s oddeľovačom uzavri do úvodzoviek a úvodzovku v takom poli zdvoj. Desatinná čiarka aj bodka fungujú pri číselných hodnotách. Úvodné poznámky, BOM a prázdne riadky môžu predchádzať hlavičke.
 
 Pri pridávaní CSV aplikácia prečíta úvodnú vzorku veľkosti najviac 1 MiB. Hlavička by mala byť v nej. Pri ďalšom pridávaní dokáže použiť uložený náhľad, ak sa nezmenila veľkosť, čas úpravy ani výber kódovania. Pri spracovaní prečíta súbor celý, vrátane neskorších nepomenovaných stĺpcov `extra_col_1`, `extra_col_2` a ďalších. Samotné riadky merania môžu byť dlhšie než jeden blok.
 
@@ -33,7 +35,7 @@ Prednosť má platná dvojica `Date` a `Time` v pásme `Europe/Bratislava`. Dát
 
 Hlavným vstupom býva 5G NR. Pridaj jeden alebo viac súbežne meraných NSA LTE súborov. Každý potrebuje použiteľný čas, MCC, MNC a príznak `5G NR` alebo `NR` v rovnakom riadku. Aspoň jeden záznam v spoločných NSA dátach musí mať kladný príznak. Rovnaké filtre sa použijú na hlavné aj pomocné súbory.
 
-Pre príslušné MCC a MNC sa hľadá zhoda v časovom okne. Predvolená tolerancia je ±1000 ms vrátane hraníc. Pri chýbajúcom operátorovi v hlavnom zázname sa používa spoločná časová os všetkých NSA záznamov. `yes` v okne má prednosť pred `no` aj pri viacerých zariadeniach. Kladné hodnoty zahŕňajú `yes`, `true`, `1` a `áno`. Chýbajúca zhoda konkrétneho merania dostane `no`. Ak v niektorom hlavnom CSV nemá zhodu vôbec žiadny riadok, aplikácia ho označí a spracovanie zastaví.
+Pre príslušné MCC a MNC sa hľadá zhoda v časovom okne. Predvolená tolerancia je ±1000 ms vrátane hraníc. Pri chýbajúcom operátorovi v hlavnom zázname sa používa spoločná časová os všetkých NSA záznamov. `yes` v okne má prednosť pred `no` aj pri viacerých zariadeniach. Kladné hodnoty zahŕňajú `yes`, `true`, `1` a `áno`. Chýbajúca zhoda konkrétneho merania dostane `no`. Ak v niektorom hlavnom meraní nemá zhodu vôbec žiadny riadok, aplikácia ho označí a spracovanie zastaví.
 
 ### Časové výrezy
 
@@ -131,7 +133,7 @@ Tento režim nepoužíva prahy pokrytia, dopĺňanie prázdnych zón, vlastných
 
 ## Mapa meraní a výsledkov
 
-Na karte **[Mapa](mapa.md)** otvor **Merania** aj pred spustením výpočtu. **Výsledky** obsahujú polohy a hodnoty posledného úspešného exportu. **Spolu** pridá k výsledku modré body z pôvodných CSV. Pri zmene vstupov obnov merania a zopakuj výpočet. Podklad Slovenska aj metrickú mriežku môžeš nezávisle vypnúť.
+Na karte **[Mapa](mapa.md)** otvor **Merania** aj pred spustením výpočtu. **Výsledky** obsahujú polohy a hodnoty posledného úspešného exportu. **Spolu** pridá k výsledku modré body z pôvodných meraní. Pri zmene vstupov obnov merania a zopakuj výpočet. Podklad Slovenska aj metrickú mriežku môžeš nezávisle vypnúť.
 
 Mapa používa S-JTSK s rovnakou mierkou na oboch osiach. Mierka vľavo dole zodpovedá vzdialenosti medzi čiarami pomocnej mriežky. Kruhy označujú úseky a štvorce zóny. Značka má veľkosť vhodnú na čítanie. Samostatný obrys ukazuje hranice štvorca v nastavenej veľkosti aj pri umiestnení značky na prvom bode. Prázdne miesta medzi bodmi sa nespájajú čiarou.
 

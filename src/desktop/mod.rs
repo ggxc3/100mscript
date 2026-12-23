@@ -9,8 +9,8 @@ use gpui_kit::{
     prelude::*,
 };
 use measurements::{
-    self as engine, Config, CustomOperator, Encoding, FrequencyInput, Mode, Names, Schema, Summary,
-    Technology, TimeWindow,
+    self as engine, Config, CustomOperator, Encoding, FrequencyInput, Mode, Names, Schema,
+    SqcStream, Summary, Technology, TimeWindow,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -85,6 +85,8 @@ struct Source {
     encoding: Choice,
     path: String,
     schema: Option<Arc<Schema>>,
+    // Keep both scanner schemas when the same file supplies LTE and NR.
+    sqc: Vec<Arc<Schema>>,
     error: Option<String>,
     technology: String,
     frequency: Option<Choice>,
@@ -228,6 +230,7 @@ pub struct Workspace {
     coverage: coverage::CoverageForm,
     zone: usize,
     sources: Vec<Source>,
+    sqc_stream: SqcStream,
     nsa: Vec<String>,
     filters: [FilterSelection; 5],
     selection: HashSet<(List, String)>,
@@ -269,6 +272,7 @@ impl Workspace {
             coverage: coverage::CoverageForm::new(window, cx),
             zone: 0,
             sources: vec![],
+            sqc_stream: SqcStream::Lte,
             nsa: vec![],
             filters: Default::default(),
             selection: HashSet::new(),
@@ -586,6 +590,10 @@ impl Desktop {
             self.selection.clear();
             self.coverage.clear_span();
             self.advanced = false;
+            if self.has_sqc() {
+                self.rebuild(false, w, cx);
+                self.load_map_inputs(cx);
+            }
         }
         self.change(cx);
         self.navigate(Page::Files, cx);

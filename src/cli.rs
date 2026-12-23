@@ -1,6 +1,6 @@
 //! Command line entry point for batch jobs and regression comparisons.
 use anyhow::{Context, Result, ensure};
-use measurements::{Config, destinations, preview, run};
+use measurements::{Config, destinations, is_sqc, preview, preview_sqc, run};
 use std::path::Path;
 
 fn main() -> Result<()> {
@@ -8,9 +8,18 @@ fn main() -> Result<()> {
     let path = args.next();
     let config: Config = match path.as_deref() {
         Some("--preview") => {
-            ensure!(args.len() > 0, "Vyber aspoň jeden CSV súbor na náhľad.");
+            ensure!(
+                args.len() > 0,
+                "Vyber aspoň jedno meranie CSV alebo SQC na náhľad."
+            );
             for p in args {
-                println!("{}", serde_json::to_string(&preview(&p)?)?);
+                if is_sqc(&p) {
+                    for schema in preview_sqc(&p)? {
+                        println!("{}", serde_json::to_string(&schema)?);
+                    }
+                } else {
+                    println!("{}", serde_json::to_string(&preview(&p)?)?);
+                }
             }
             return Ok(());
         }
@@ -20,7 +29,8 @@ fn main() -> Result<()> {
         }
         Some("--help" | "-h") => {
             println!(
-                "measure [config.json | -]\nmeasure --preview FILE.csv ...\n\
+                "measure [config.json | -]\nmeasure --preview FILE.csv FILE.sqc ...\n\
+                 Pre SQC vypíše jednu schému pre každý skener. V zónach určuje sqc_technology hodnotu lte alebo 5g.\n\
                  Bez argumentov alebo s - číta konfiguráciu JSON zo stdin.\n\
                  Pokrytie: mode = coverage (trasa, štvorce), area (územie) alebo points (stanovištia).\n\
                  coverage.technology = gsm, lte, 5g_sa alebo 5g_nsa. Príklady sú v docs/pokrytie.md.\n\

@@ -8,7 +8,15 @@ po 100 m. Ukážkové CSV sú v priečinku examples.
 
 Zóny a merania zobrazia mapu a pripravia dve CSV. Na obec potrebujete
 meranie a samostatnú mriežku CSV. Na trasu stačí meranie. Pri stanovištiach
-vložte jeden súbor za každé miesto. Pre 5G NSA doplňte aj merania LTE.
+vložte jeden súbor za každé miesto. Pre 5G NSA treba aj LTE.
+
+Máte meranie z ROMES vo formáte SQC?
+
+Vyberte ho priamo ako hlavné meranie. Ak obsahuje LTE aj 5G NR, vložte
+ho iba raz. Pri 5G NSA aplikácia použije aj LTE z toho istého súboru.
+V nástroji Frekvencie môžete spracovať obe technológie naraz.
+Pri protokole obce pridajte aj GSM v CSV, mriežku a šablónu XLSX.
+Pri inej zostave skenerov môžete naďalej použiť exporty CSV.
 
 Protokoly vyplnia jednu kópiu vzoru Excelu. Začnite priamo pôvodnými
 meraniami z prístroja. Zóny vopred vytvárať nemusíte.

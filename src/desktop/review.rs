@@ -214,7 +214,7 @@ impl Desktop {
                     )
                     .child(label(explanation))
                     .child(evidence(&s.examples, s.recovered, i, p, cx))
-                    .child(note("Filter môže zmeniť aj už priradené siete. Zopakujeme kontrolu všetkých riadkov. Zdrojové CSV ostane rovnaké.", p))
+                    .child(note("Filter môže zmeniť aj už priradené siete. Zopakujeme kontrolu všetkých riadkov. Pôvodný súbor ostane rovnaký.", p))
                     .child(
                         row().gap_2().flex_wrap().child(btn).child(
                             action(("rule-info", i), Glyph::FileText, if detail.is_some() {"Skryť podmienky"} else { "Podmienky filtra" })

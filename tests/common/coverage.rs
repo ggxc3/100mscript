@@ -1531,3 +1531,22 @@ fn report_review_rejects_duplicate_area_operators_and_occupied_station_cells() {
     check(&c, "vzorec na riadku 6");
     assert!(destinations(&c).iter().all(|p| !Path::new(p).exists()));
 }
+
+#[test]
+fn sqc_fills_nsa_workbooks_for_station_and_area_with_a_separate_gsm_input() {
+    let dir = tempdir().unwrap();
+    let mut c = protocol(&dir);
+    c.file_path = put(&dir, "station.sqc", romes::recording());
+    c.coverage.lte.input_file_paths.clear();
+    let result = process(&c);
+    assert!(result.exported_zones > 0);
+    assert!(!workbook(&c).is_empty());
+    c.mode = Some(Mode::Points);
+    c.coverage.grid_file_path.clear();
+    c.coverage.gsm.input_file_paths.clear();
+    c.coverage.template_path = template(&dir, true);
+    c.coverage.radius_m = 100.;
+    let result = process(&c);
+    assert_eq!(result.exported_zones, 1);
+    assert!(!workbook(&c).is_empty());
+}
