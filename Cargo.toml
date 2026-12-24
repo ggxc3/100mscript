@@ -13,9 +13,10 @@ include = [
     "/Cargo.toml", "/Cargo.lock", "/build.rs", "/README.md",
     "/src/**/*.rs", "/tests/**/*.rs",
     "/assets/icon.icns", "/assets/icon.ico", "/assets/icon.png",
+    "/assets/fonts/InterVariable.ttf", "/assets/fonts/Inter-LICENSE",
     "/assets/freemap/freemap-[0-8].zip", "/assets/tunely.json",
     "/assets/area.svg", "/assets/route.svg", "/assets/points.svg", "/assets/hills.svg",
-    "/docs/mapa.md", "/docs/pokrytie.md", "/docs/rust-gpui.md",
+    "/docs/mapa.md", "/docs/pokrytie.md", "/docs/protokol-pdf.md", "/docs/rust-gpui.md",
     "/docs/spracovanie.md", "/docs/sqc.md", "/docs/zony-app-licencia.md",
     "/scripts/*.py", "/scripts/freemap/*.rs", "/scripts/package-macos.sh",
     "/filters/Filter_pre_231-*.txt", "/filtre_5G/Filter_pre_231-*.txt",
@@ -43,7 +44,7 @@ path = "scripts/freemap/main.rs"
 default = ["desktop"]
 desktop = [
     "dep:gpui-kit", "dep:rfd", "dep:winresource",
-    "dep:image",
+    "dep:image", "dep:krilla", "dep:ttf-parser",
 ]
 ui-tests = ["desktop", "gpui-kit/test-support"]
 
@@ -55,6 +56,8 @@ geographiclib-rs = { version = "0.2.7", default-features = false }
 gpui-kit = { version = "1.0", optional = true }
 image = { version = "0.25", default-features = false, optional = true }
 jiff = { version = "1.1", features = ["tzdb-bundle-always"] }
+krilla = { version = "0.8.2", optional = true }
+ttf-parser = { version = "0.25", optional = true }
 quick-xml = "0.41"
 rayon = "1"
 regex = "1"

@@ -1,7 +1,6 @@
 //! Paint the reference layer below the survey. Text is laid out separately
 //! so the selected measurement always has room, even on a dense city block.
 use super::*;
-use gpui_kit::{FillOptions, FillRule, LineCap, LineJoin, PathStyle, StrokeOptions};
 
 struct Label {
     rank: u8,
@@ -13,7 +12,7 @@ struct Label {
 pub(super) struct Drawing {
     pub view: View,
     pub dark: bool,
-    shapes: Vec<(gpui_kit::Path, Hsla)>,
+    shapes: Vec<(InkPath, Hsla)>,
     land_count: usize,
     labels: Vec<Label>,
 }
@@ -32,17 +31,14 @@ pub(super) fn land_color(kind: Kind, dark: bool) -> u32 {
     if dark { night } else { day }
 }
 
-fn stroke(width: f32) -> PathBuilder {
-    PathBuilder::stroke(px(width)).with_style(PathStyle::Stroke(StrokeOptions {
-        line_width: width,
-        line_cap: LineCap::Round,
-        line_join: LineJoin::Round,
-        ..Default::default()
-    }))
-}
-
 impl Drawing {
-    pub fn build<'a>(view: View, features: impl Iterator<Item = &'a Feature>, p: Palette) -> Self {
+    pub fn build<'a>(
+        view: View,
+        features: impl Iterator<Item = &'a Feature>,
+        p: Palette,
+        medium: Medium,
+    ) -> Self {
+        let stroke = |w| medium.stroke(w, true);
         let scale = view.scale as f32;
         let clip = view.extent().pad(12. / view.scale);
         let mut layers: [Vec<&Feature>; KINDS.len()] = std::array::from_fn(|_| Vec::new());
@@ -110,9 +106,7 @@ impl Drawing {
             }
             // Exterior rings and holes have opposite winding. Overlapping
             // land cover of the same kind must not punch transparent holes.
-            let mut path = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
-                fill_rule: FillRule::NonZero,
-            }));
+            let mut path = medium.fill();
             let mut outline = (kind == Building && scale >= 0.65).then(|| stroke(0.85));
             for f in layer {
                 if f.extent.span() * view.scale < 1.0 {
@@ -233,7 +227,7 @@ impl Drawing {
             }
             let line = |w| {
                 if scale < 0.012 {
-                    PathBuilder::stroke(px(w))
+                    medium.stroke(w, false)
                 } else {
                     stroke(w)
                 }
@@ -248,11 +242,11 @@ impl Drawing {
                 _ => None,
             };
             if let Some((line, gap)) = dash {
-                surface = surface.dash_array(&[px(line), px(gap)]);
+                surface = surface.dashed(line, gap);
             }
             if kind == Rail && scale >= 0.15 {
                 edge = Some((stroke(width + 1.2), face));
-                surface = stroke((width - 0.8).max(0.8)).dash_array(&[px(6.), px(5.)]);
+                surface = stroke((width - 0.8).max(0.8)).dashed(6., 5.);
             }
             for f in layer {
                 let show_name = !f.name.is_empty()
@@ -335,15 +329,15 @@ impl Drawing {
         d
     }
 
-    fn add(&mut self, builder: PathBuilder, ink: Hsla) {
-        if let Ok(path) = builder.build() {
+    fn add(&mut self, builder: Builder, ink: Hsla) {
+        if let Some(path) = builder.build() {
             self.shapes.push((path, ink));
         }
     }
 
-    pub fn paint(&self, relief: &relief::Shading, p: Palette, w: &mut Window) {
+    pub fn paint(&self, relief: &relief::Shading, p: Palette, w: &mut Painter) {
         let frame = self.view.frame;
-        w.paint_quad(fill(frame, color(p.dark, 0xf6f5ee, 0x202c2e)));
+        w.rect(frame, color(p.dark, 0xf6f5ee, 0x202c2e), 0.);
         let (land, lines) = self.shapes.split_at(self.land_count);
         for (path, ink) in land {
             w.paint_path(path.clone(), *ink);
@@ -359,8 +353,7 @@ impl Drawing {
         symbols: &Symbols,
         reserved: impl Iterator<Item = Frame>,
         p: Palette,
-        w: &mut Window,
-        cx: &mut App,
+        w: &mut Painter,
     ) {
         let frame = self.view.frame;
         // The compass and interactive tunnel labels take priority over the
@@ -401,8 +394,7 @@ impl Drawing {
             {
                 continue;
             }
-            let mut style = w.text_style();
-            style.color = match kind {
+            let ink = match kind {
                 Landmark | Church | Tower => color(p.dark, 0x784c7c, 0xecc5f1),
                 Transit | Halt => color(p.dark, 0x305a93, 0xb6d8ff),
                 River | Stream | Spring => color(p.dark, 0x176089, 0xa7daf7),
@@ -411,12 +403,10 @@ impl Drawing {
                 _ if place => p.ink,
                 _ => color(p.dark, 0x525e5b, 0xd1dadf),
             };
-            let ink = style.color;
             if name.is_empty() {
                 let box_ = Bounds::new(*at, size(px(1.), px(1.))).dilate(px(7.));
                 if !taken.iter().any(|b| b.intersects(&box_)) && !symbols.intersects(box_) {
-                    dot(
-                        w,
+                    w.dot(
                         *at,
                         if *kind == Tree { 2.4 } else { 3.3 },
                         ink.opacity(0.7),
@@ -426,23 +416,17 @@ impl Drawing {
                 }
                 continue;
             }
-            style.font_weight = if place {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::MEDIUM
-            };
-            let run = style.to_run(name.len());
-            let line = w.text_system().shape_line(
-                name.to_string().into(),
-                px(match rank {
+            let line = w.label(
+                name,
+                match rank {
                     0 => 15.,
                     1 => 14.,
                     2..=4 => 12.5,
                     11.. => 10.,
                     _ => 11.5,
-                }),
-                &[run],
-                None,
+                },
+                place,
+                ink,
             );
             let x = at.x - line.width * 0.5;
             let mut positions = [
@@ -474,14 +458,15 @@ impl Drawing {
             taken.push(bounds.dilate(px(if poi { 21. } else { 14. })));
             if poi {
                 landmarks += 1;
-                dot(w, *at, 4.2, p.bg, true);
-                dot(w, *at, 2.9, ink, true);
+                w.dot(*at, 4.2, p.bg, true);
+                w.dot(*at, 2.9, ink, true);
             }
-            w.paint_quad(
-                fill(bounds, p.bg.opacity(if place || poi { 0.86 } else { 0.72 }))
-                    .corner_radii(px(4.)),
+            w.rect(
+                bounds,
+                p.bg.opacity(if place || poi { 0.86 } else { 0.72 }),
+                4.,
             );
-            let _ = line.paint(point(x, y), px(17.), gpui_kit::TextAlign::Left, None, w, cx);
+            w.text(point(x, y), 17., &line);
         }
     }
 }

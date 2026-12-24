@@ -95,6 +95,32 @@ Pole **Kód obce** je voliteľný filter. Používa presné znenie stĺpca `KOD_
 
 Vlož jeden hlavný súbor pre každé stanovište. Pri NSA skontroluj dvojice 5G a LTE podľa poradia, tlačidlom pri dvojici môžeš LTE presunúť vyššie. Pri každom súbore sa po filtrovaní vypočíta priemer GPS. Vzdialenosť sa meria geodeticky na WGS 84. Počítajú sa body vo zvolenom polomere vrátane hranice, predvolene **1,5 m**. LTE a 5G majú vlastné stredy. Dva súbory na rovnakom mieste ostanú dve samostatné stanovištia.
 
+## Aspoň jedna sieť
+
+Na obrazovke **Výsledky** je nad operátormi aj spoločné pokrytie. Tlačidlom **Na mape** zobrazíte, na ktorých miestach vyhovela aspoň jedna sieť. Po kliknutí na značku uvidíte, ktoré siete vyhoveli v zvolenom prostredí.
+
+Pre každú technológiu sa najprv dokončí výpočet jednotlivých sietí vrátane filtrov, prahov, korekcií a prípadného potvrdenia LTE. Až potom sa spoja ich výsledky v rovnakej zóne, na rovnakom úseku alebo stanovišti. Pri 5G NSA musí meranie 5G aj príslušné potvrdenie LTE patriť tej istej sieti. Exteriér a interiér sa počítajú osobitne.
+
+Príklad pre tri navštívené zóny jednej obce a jednu technológiu
+
+| Zóna | Obyvatelia | Sieť A vonku | Sieť B vonku | Aspoň jedna sieť vonku |
+|---|---:|---|---|---|
+| 1 | 90 | Áno | Áno | Áno |
+| 2 | 10 | Nie | Áno | Áno |
+| 3 | 25 | Nie | Bez merania | Nie |
+
+Pokryté sú 2 z 3 zón (66,67 %) a 100 zo 125 obyvateľov (80 %). V prvej zóne sa 90 obyvateľov počíta len raz. Výsledok za obyvateľov sa pri nulovom počte obyvateľov neuvádza.
+
+**Základom sú navštívené zóny danej technológie.** Ak ste prešli len časťou obce, výsledok opisuje práve túto časť. Na vyhodnotenie jednej obce použite **Kód obce**. Pri viacerých navštívených obciach sa vďaka stĺpcu `KOD_OBEC` zobrazí aj rozpis za každú obec. Riadky bez vyplneného kódu sa v takom rozpise ukážu osobitne. Bez stĺpca s kódmi je dostupné spoločné hodnotenie celého merania.
+
+### Uloženie a rozsah
+
+- **Uložiť výsledky → Jednotliví operátori** zachová pôvodné CSV. Toto je predvolená voľba.
+- **Aspoň jedna sieť** uloží spoločné hodnotenie. **Obe hodnotenia** pridajú k nemu aj riadky jednotlivých sietí. V [nastavení stĺpcov](spracovanie.md#výber-stĺpcov-pri-ukladaní) odporúčame ponechať `Scope`, `Technology`, `ID` a pri obciach `KOD_OBEC`.
+- V rozšírenom CSV má `Scope` hodnotu `operator` pre sieť, `any_network` pre spoločný výsledok a v štatistikách aj `municipality` pre rozpis viacerých obcí. Jednotlivé druhy riadkov nesčítavajte. Na mapu v QGIS stačí filter `"Scope" = 'any_network' AND "Technology" = 'LTE'`.
+- V spoločnom riadku podrobného CSV sú počty meraných a vyhovujúcich sietí v `Networks_measured`, `Networks_outside`, `Networks_inside`. Výsledok vyjadrujú `Outside` a `Inside`. Údaje konkrétnej bunky a siete vrátane MCC, MNC, výkonu a SINR zostávajú v spoločnom riadku prázdne. Pri území sa indikácia NR odvodená z LTE nachádza v stĺpcoch LTE, v súhrne má samostatné hodnotenie.
+- [Protokol PDF](protokol-pdf.md) má vlastný výber tabuliek a mapy. Bunky dodanej šablóny XLSX zostávajú v pôvodnom rozložení.
+
 ## Výstupy pre QGIS
 
 V QGIS pridaj vrstvu s oddeleným textom. Otvor `*_zones.csv` v UTF-8, zvoľ bodkočiarku, desatinnú bodku a geometriu bodu. Nastav **X = X_SJTSK**, **Y = Y_SJTSK** a **EPSG 5514** (S-JTSK / Krovak East North). Záporné hodnoty sú v tomto systéme očakávané. Alternatívou sú `Longitude` ako X a `Latitude` ako Y v EPSG 4326.
@@ -126,7 +152,7 @@ Na úvode vyberte **Protokoly → Protokol obce** alebo **Protokol stanovíšť*
 2. Pre **obec** vždy vložte aj mriežku CSV a jednu šablónu obce XLSX. Pole **Meraná obec** vyplní názov v zošite. Územie obmedzuje iba **Kód obce** podľa `KOD_OBEC`, aj s prípadnými úvodnými nulami. Bez kódu sa spracujú všetky navštívené zóny. Pre **stanovištia** pridajte iba merania podľa tabuľky a jednu šablónu stanovíšť XLSX. Pri NSA skontrolujte poradie každej dvojice.
 3. Vyberte **Skontrolovať podklady**. Ak aplikácia označí riadok, cez **Upraviť** zmeníte zoznam meraní a cez **Vymeniť** zmeníte mriežku alebo šablónu. Pri doplnkovom LTE a GSM sú v rozbalenom riadku aj voľby kontroly stĺpcov.
 4. Po kontrole overte prahy a vyberte **Pripraviť protokol**. Náhľad vychádza z riadkov skutočne vyplnených v kópii prvého hárka. Pri stanovištiach ukáže najviac päť miest, v zošite sú všetky vyhodnotené miesta. Skontrolujte aj prípadné upozornenia.
-5. Cez **Uložiť protokol → Uložiť XLSX** uložíte jeden nový zošit. Predvolene vznikne vedľa prvého hlavného merania. Zdrojová šablóna aj merania ostanú zachované. Pre mapu prejdite do **Výberu úlohy** a vyberte príslušnú úlohu z časti **Zóny a merania**.
+5. Cez **Uložiť protokol → Uložiť XLSX** uložíte jeden nový zošit. Predvolene vznikne vedľa prvého hlavného merania. Zdrojová šablóna aj merania ostanú zachované. Cez **Pozrieť na mape** skontrolujte výsledok priamo v tomto postupe. **Protokol PDF** uloží samostatný dokument, voliteľne aj s aktuálnym výrezom mapy.
 
 **Pri zmene technológie alebo prepnutí voľby Protokol DB** vyberte šablónu XLSX znova. Aplikácia zruší jej výber vo formulári. Súbor na disku, pridané merania, mriežka aj pripravený výsledok zostanú zachované.
 

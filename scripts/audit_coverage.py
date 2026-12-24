@@ -126,6 +126,65 @@ def read(path):
         return list(reader)
 
 
+def municipality(i):
+    return f"{1 + i % 3:06}"
+
+
+def check_union(root, cfg, baseline, winners, sites, scope):
+    # Repeat the calculation with a short, deliberately unordered selection.
+    # Independently union site IDs after evaluating each operator, not before.
+    columns = ["ID", "MNC", "Outside", "Inside", "KOD_OBEC", "Networks_measured",
+               "Networks_outside", "Networks_inside", "Scope"]
+    cfg = dict(cfg, coverage_export=scope, output_columns={"zones": columns[::-1]})
+    p = subprocess.run([CLI, "-"], input=json.dumps(cfg), text=True, capture_output=True,
+                       encoding="utf-8", timeout=60, cwd=root)
+    assert p.returncode == 0, (cfg, p.stderr)
+    output = json.loads(p.stdout)
+    for key in ("coverage_stats", "overall_coverage", "municipal_coverage"):
+        assert output[key] == baseline[key]
+    rows = read(root / "zones.csv")
+    assert len(rows) == output["exported_rows"] == len(sites) * (5 if scope == "both" else 1)
+    assert list(rows[0]) == columns
+    combined = [row for row in rows if row["Scope"] == "any_network"]
+    assert len(combined) == len(sites)
+    assert {int(row["ID"]) - 100 for row in combined} == sites
+    for row in combined:
+        site = int(row["ID"]) - 100
+        passing = [ok for (i, _), (_, _, ok) in winners.items() if i == site]
+        assert row["MNC"] == "" and row["KOD_OBEC"] == municipality(site)
+        assert int(row["Networks_measured"]) == len(passing)
+        for side, field in enumerate(("outside", "inside")):
+            networks = sum(side in sides for sides in passing)
+            assert row[field.title()] == ("yes" if networks else "no")
+            assert int(row["Networks_" + field]) == networks
+
+    stats = [row for row in read(root / "stats.csv") if row["Scope"] != "operator"]
+    towns = sorted({municipality(i) for i in sites})
+    assert [r["code"] for r in output["municipal_coverage"]] == towns
+    summaries = output["overall_coverage"] + output["municipal_coverage"]
+    assert len(stats) == len(summaries) == len(towns) + 1
+    for record, summary in zip(stats, summaries):
+        code = summary.get("code", "")
+        area = {i for i in sites if not code or municipality(i) == code}
+        assert record["Scope"] == ("municipality" if code else "any_network")
+        assert record["KOD_OBEC"] == code and record["MCC"] == record["MNC"] == ""
+        assert int(record["Zones"]) == summary["zones"] == len(area)
+        total = sum(PEOPLE[i] for i in area)
+        assert int(record["Residents"]) == summary["residents"] == total
+        for side, field in enumerate(("outside", "inside")):
+            ok = {i for (i, _), (_, _, passing) in winners.items() if side in passing} & area
+            people = sum(PEOPLE[i] for i in ok)
+            for key, n, d in ((field, len(ok), len(area)), ("residents_" + field, people, total)):
+                assert int(record[key.capitalize()]) == summary[key] == n
+                pct = summary[key + "_percent"]
+                value = record[key.capitalize() + "_percent"]
+                if d:
+                    assert abs(pct - n * 100 / d) < 1e-8
+                    assert abs(float(value) - pct) <= .005001
+                else:
+                    assert value == "" and pct is None
+
+
 def check(root, inputs, technology, sinr, corrections):
     source = "5g" if technology.startswith("5g") else technology
     samples, paths = inputs[source]
@@ -192,14 +251,16 @@ def check(root, inputs, technology, sinr, corrections):
             for key, n, d in [(column, len(covered), len(sites)), ("residents_" + column, count, total)]:
                 assert abs(float(record[key.capitalize() + "_percent"]) - n * 100 / d) <= .005001
                 assert abs(summary[key + "_percent"] - n * 100 / d) < 1e-8
+    check_union(root, cfg, output, winners, sites, "both" if sinr else "any_network")
     return len(rows)
 
 
 def main():
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
-        write_csv(root / "grid.csv", [["ID", "POCET_OBYV", "X_UTM", "Y_UTM"]] +
-                  [[100 + i, PEOPLE[i], x, y] for i, (x, y, _, _) in enumerate(CENTRES)], "\t")
+        write_csv(root / "grid.csv", [["ID", "POCET_OBYV", "X_UTM", "Y_UTM", "KOD_OBEC"]] +
+                  [[100 + i, PEOPLE[i], x, y, municipality(i)]
+                   for i, (x, y, _, _) in enumerate(CENTRES)], "\t")
         runs = rows = 0
         for seed in [149, 439, 612]:
             inputs = {t: fixture(root, t, seed + i) for i, t in enumerate(["gsm", "lte", "5g"])}
@@ -209,6 +270,7 @@ def main():
                         rows += check(root, inputs, technology, sinr, corrections)
                         runs += 1
         print(f"Verified {runs} coverage exports and {rows} rows against independent averages and population counts.")
+        print(f"Verified {runs} more exports with selected columns and overlapping coverage across three villages.")
 
 
 if __name__ == "__main__":

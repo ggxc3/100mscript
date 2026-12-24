@@ -311,6 +311,7 @@ impl Desktop {
                 }
             }
             Page::Output
+            | Page::Pdf
             | Page::Results
             | Page::Reset
             | Page::Help
@@ -390,6 +391,7 @@ impl Desktop {
         let approved = std::mem::take(&mut self.collisions);
         let dest = draft.destinations(&cfg);
         let protocol = draft.protocol_only();
+        let scope = cfg.coverage_export;
         self.work(
             Operation::Save,
             if protocol {
@@ -428,6 +430,10 @@ impl Desktop {
                         done.summary.frequency_5g_file.clone_from(&dest[0]);
                         done.summary.frequency_lte_file.clone_from(&dest[1]);
                     } else {
+                        if done.task().is_coverage() {
+                            (done.summary.exported_rows, done.summary.generated_rows) =
+                                done.summary.coverage_csv_counts(scope);
+                        }
                         done.summary.zones_file.clone_from(&dest[0]);
                         done.summary.stats_file.clone_from(&dest[1]);
                     }
@@ -448,7 +454,7 @@ impl Desktop {
         )
     }
 
-    fn work<T: Send + 'static>(
+    pub(super) fn work<T: Send + 'static>(
         &mut self,
         operation: Operation,
         phase: &'static str,
@@ -681,20 +687,22 @@ impl Desktop {
             },
             move |progress, stop| {
                 verified.verify(&cfg)?;
-                let (summary, layers, draft, version) = if protocol {
-                    let (summary, draft) = engine::calculate_protocol(&cfg, progress, stop)?;
-                    (summary, Vec::new(), draft, None)
+                let version = snapshot.version();
+                let (summary, mut layers, draft) = if protocol {
+                    engine::calculate_protocol_with_map(&cfg, progress, stop)?
                 } else {
-                    let version = snapshot.version();
-                    let (summary, layers, draft) =
-                        engine::calculate_with_map(&cfg, progress, stop)?;
-                    let version = version.filter(|s| Some(s) == snapshot.version().as_ref());
-                    (summary, layers, draft, version)
+                    engine::calculate_with_map(&cfg, progress, stop)?
                 };
+                let version = version.filter(|s| Some(s) == snapshot.version().as_ref());
+                if task.is_coverage() {
+                    let primary = cfg.coverage.technology.label();
+                    layers.sort_by_key(|layer| layer.technology != Some(primary));
+                }
+                let csv = csv_options::Selection::new(draft.csv_headers()?);
                 verified.verify(&cfg)?;
-                Ok((summary, layers, draft, version, verified))
+                Ok((summary, layers, draft, version, verified, csv))
             },
-            move |app, (summary, layers, draft, map_version, version), job, cx| {
+            move |app, (summary, layers, draft, map_version, version, csv), job, cx| {
                 let seconds = job
                     .steps
                     .last()
@@ -705,16 +713,15 @@ impl Desktop {
                 app.result_details = false;
                 app.log_summary(&summary, seconds);
                 app.result = Some(Finished {
+                    snapshot: None,
+                    pdf: None,
+                    csv,
                     version,
                     draft: Arc::new(draft),
                     saved: vec![],
                     warnings,
                     route,
-                    map: if protocol {
-                        None
-                    } else {
-                        map::Plot::new(layers, task, segmented, zone_size, used_filters)
-                    },
+                    map: map::Plot::new(layers, task, segmented, zone_size, used_filters),
                     map_inputs,
                     map_version,
                     settings,

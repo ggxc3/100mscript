@@ -7,7 +7,7 @@ mod controls;
 mod format;
 mod relief;
 mod style;
-pub(super) use controls::credit;
+pub(super) use self::controls::credit;
 use format::{ARCHIVES, KINDS, Kind, Kind::*, SIZE, TileId, UNITS};
 
 const NATIONAL_SCALE: f64 = 0.0105;
@@ -207,7 +207,7 @@ impl Atlas {
         ids
     }
 
-    pub fn paint(&mut self, view: View, p: Palette, window: &mut Window) {
+    pub fn paint(&mut self, view: View, p: Palette, window: &mut Painter) {
         // A pressed button, selected point or a blinking cursor should not
         // rebuild thousands of street and building outlines.
         if self
@@ -218,7 +218,7 @@ impl Atlas {
             self.prepare_relief(view, p.dark);
             let ids = self.visible(view);
             let features = ids.iter().flat_map(|key| self.tiles[key].iter());
-            self.drawing = Some(style::Drawing::build(view, features, p));
+            self.drawing = Some(style::Drawing::build(view, features, p, window.medium()));
         }
         if let Some(drawing) = &self.drawing {
             drawing.paint(&self.relief, p, window);
@@ -230,11 +230,10 @@ impl Atlas {
         symbols: &Symbols,
         reserved: impl Iterator<Item = Frame>,
         p: Palette,
-        window: &mut Window,
-        cx: &mut App,
+        window: &mut Painter,
     ) {
         if let Some(drawing) = &self.drawing {
-            drawing.paint_labels(symbols, reserved, p, window, cx);
+            drawing.paint_labels(symbols, reserved, p, window);
         }
     }
 }

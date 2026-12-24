@@ -504,6 +504,9 @@ impl Desktop {
                     "Pri označenom meraní vyberte Upraviť. Skontrolujte súbor, jeho stĺpce a nastavenia merania."
                 }
             },
+            Page::Pdf => {
+                "Skontrolujte označené pole a cestu k súboru PDF. Výpočet máte stále k dispozícii."
+            }
             Page::Output if self.reporting() => {
                 "Zvoľte iný názov kópie XLSX alebo zatvorte otvorený výstup v Exceli. Protokol zostal v aplikácii."
             }
@@ -736,6 +739,35 @@ impl Desktop {
                     }
                 }
             }
+            Page::Pdf => {
+                let replace = !self.collisions.is_empty();
+                if replace {
+                    v = v.child(
+                        Button::new("pdf-keep")
+                            .outline()
+                            .label("Zmeniť cestu")
+                            .on_click(cx.listener(|a, _, _, cx| {
+                                a.collisions.clear();
+                                cx.notify()
+                            })),
+                    );
+                }
+                v = v.child(
+                    action(
+                        if replace { "pdf-confirm" } else { "pdf-export" },
+                        Glyph::Download,
+                        if replace {
+                            "Prepísať PDF"
+                        } else {
+                            "Uložiť PDF"
+                        },
+                    )
+                    .primary()
+                    .large()
+                    .disabled(self.locked())
+                    .on_click(cx.listener(move |a, _, _, cx| a.save_pdf(replace, cx))),
+                );
+            }
             Page::Output => {
                 if !self.collisions.is_empty() {
                     v = v
@@ -777,7 +809,9 @@ impl Desktop {
                         )
                         .large()
                         .primary()
-                        .disabled(self.locked())
+                        .disabled(
+                            self.locked() || self.result.as_ref().is_some_and(|r| !r.csv.valid()),
+                        )
                         .on_click(cx.listener(|a, _, _, cx| a.save(false, cx))),
                     );
                 }
@@ -812,6 +846,7 @@ impl Desktop {
                 Page::Log => self.log_page(cx),
                 Page::About => self.about_page(cx),
                 Page::Output => self.output_page(cx),
+                Page::Pdf => self.pdf_page(cx),
                 Page::Results => self.result_page(cx),
                 Page::Help => self.help_page(cx),
                 Page::Reset => self.reset_page(cx),
@@ -940,14 +975,16 @@ impl Render for Desktop {
             }))
             .on_key_down(cx.listener(|a, e: &KeyDownEvent, w, cx| {
                 if a.page == Page::Map {
-                    if a.zone_search.read(cx).focus_handle(cx).is_focused(w) {
+                    if a.zone_search.read(cx).focus_handle(cx).is_focused(w)
+                        || a.map_color.read(cx).focus_handle(cx).is_focused(w)
+                    {
                         if e.keystroke.key == "escape" {
                             a.focus.focus(w, cx);
                         }
                         return;
                     }
                     match e.keystroke.key.as_str() {
-                        "escape" => a.close_map(cx),
+                        "escape" => a.escape_map(cx),
                         "left" => a.move_map_selection(-1, cx),
                         "right" => a.move_map_selection(1, cx),
                         "+" | "=" => a.map_zoom(2., cx),

@@ -1,0 +1,381 @@
+use super::*;
+
+/// This form belongs to one completed result, like its editable CSV choices.
+/// Paths, optional names and signature lines never migrate to another job.
+pub(in crate::desktop) struct Form {
+    pub path: Field,
+    pub saved: Option<String>,
+    organization: Field,
+    reference: Field,
+    author: Field,
+    location: Field,
+    measured: Field,
+    map: bool,
+    sources: bool,
+    scope: CoverageExport,
+}
+
+impl Form {
+    fn new(done: &Finished, w: &mut Window, cx: &mut Cx) -> Self {
+        let c = done.config();
+        let base = engine::outputs(c);
+        let path = Path::new(&base[0]);
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let stem = stem
+            .strip_suffix("_zones")
+            .or_else(|| stem.strip_suffix("_frequencies_5g"))
+            .unwrap_or(&stem);
+        let target = path.with_file_name(format!("{stem}_protokol.pdf"));
+        Self {
+            path: field(&target.to_string_lossy(), "Cesta k súboru .pdf", w, cx),
+            saved: None,
+            organization: field("", "Organizácia alebo pracovisko", w, cx),
+            reference: field("", "Evidenčné číslo", w, cx),
+            author: field("", "Meno a priezvisko", w, cx),
+            location: field(
+                &c.coverage.municipality,
+                "Obec, trasa alebo lokalita",
+                w,
+                cx,
+            ),
+            measured: field("", "Dátum alebo obdobie merania", w, cx),
+            map: done.map.is_some(),
+            sources: false,
+            scope: CoverageExport::Both,
+        }
+    }
+
+    fn info(&self, cx: &App) -> Result<Info> {
+        let read = |field: &Field, limit: usize, title: &str| -> Result<String> {
+            let v = value(field, cx)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            ensure!(
+                v.chars().count() <= limit,
+                "Pole „{title}“ môže mať najviac {limit} znakov, aby sa zmestilo do protokolu."
+            );
+            Ok(v)
+        };
+        Ok(Info {
+            organization: read(&self.organization, 74, "Organizácia")?,
+            author: read(&self.author, 48, "Vyhotovil / vyhotovila")?,
+            reference: read(&self.reference, 36, "Číslo protokolu")?,
+            location: read(&self.location, 52, "Miesto merania")?,
+            measured: read(&self.measured, 46, "Termín merania")?,
+            issued: jiff::ZonedDateTime::now().strftime("%d.%m.%Y").to_string(),
+            sources: self.sources,
+            scope: self.scope,
+        })
+    }
+}
+
+impl Desktop {
+    pub(in crate::desktop) fn include_map(&mut self) {
+        if let Some(form) = self.pdf_form_mut() {
+            form.map = true;
+        }
+    }
+    pub(in crate::desktop) fn pdf_button(&self, id: &'static str, cx: &Cx) -> Button {
+        action(id, Glyph::FileOutput, "Protokol PDF")
+            .outline()
+            .disabled(self.locked())
+            .tooltip("Uložiť výsledky a aktuálny výrez mapy do tlačového PDF")
+            .on_click(cx.listener(|a, _, w, cx| {
+                if let Some(done) = &mut a.result {
+                    if done.pdf.is_none() {
+                        done.pdf = Some(Form::new(done, w, cx));
+                    }
+                    let scope = done.pdf.as_ref().unwrap().scope;
+                    a.default_pdf_layer(scope);
+                    a.navigate(Page::Pdf, cx);
+                }
+            }))
+    }
+
+    fn pdf_form(&self) -> Option<&Form> {
+        self.result.as_ref()?.pdf.as_ref()
+    }
+    fn pdf_form_mut(&mut self) -> Option<&mut Form> {
+        self.result.as_mut()?.pdf.as_mut()
+    }
+
+    fn pdf_dialog(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.locked() {
+            return;
+        }
+        let Some(form) = self.pdf_form() else { return };
+        let path = value(&form.path, cx);
+        let mut dialog = rfd::AsyncFileDialog::new()
+            .set_parent(w)
+            .set_file_name(filename(&path))
+            .add_filter("Protokol PDF", &["pdf"]);
+        if let Some(dir) = Path::new(&path).parent().filter(|d| d.is_dir()) {
+            dialog = dialog.set_directory(dir)
+        }
+        self.busy_dialog = true;
+        cx.notify();
+        cx.spawn_in(w, async move |this, cx| {
+            let file = dialog.save_file().await;
+            let _ = this.update_in(cx, |app, w, cx| {
+                app.busy_dialog = false;
+                if let Some(file) = file
+                    && let Some(form) = app.pdf_form()
+                {
+                    let mut path = file.path().to_owned();
+                    if path.extension().is_none() {
+                        path.set_extension("pdf");
+                    }
+                    form.path.update(cx, |v, cx| {
+                        v.set_value(path.to_string_lossy().into_owned(), w, cx)
+                    });
+                    app.change(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(in crate::desktop) fn save_pdf(&mut self, replace: bool, cx: &mut Cx) {
+        if self.page != Page::Pdf || self.locked() {
+            return;
+        }
+        let Some(done) = self.result.as_ref() else {
+            return;
+        };
+        let Some(form) = done.pdf.as_ref() else {
+            return;
+        };
+        let dest = value(&form.path, cx);
+        let info = match form.info(cx) {
+            Ok(info) => info,
+            Err(e) => {
+                self.fail(e);
+                cx.notify();
+                return;
+            }
+        };
+        let report = Report {
+            info,
+            config: done.config().clone(),
+            summary: done.summary.clone(),
+            map: if form.map {
+                self.protocol_map(Palette::new(cx))
+            } else {
+                None
+            },
+            warnings: done.warnings,
+        };
+        let draft = done.draft.clone();
+        let mut protected = self.protected_inputs(cx);
+        protected.extend(done.saved.iter().cloned());
+        let approved = std::mem::take(&mut self.collisions);
+        self.work(
+            Operation::Save,
+            "Pripravujem protokol PDF",
+            move |progress, stop| {
+                let exists = draft.check_pdf(&dest, &protected)?;
+                if exists && (!replace || approved != [dest.as_str()]) {
+                    return Ok((dest, true));
+                }
+                let data = report.build(progress, stop)?;
+                progress(engine::Activity::Phase("Ukladám protokol PDF", 97));
+                draft.save_pdf(&dest, &data, &approved, &protected, stop)?;
+                Ok((dest, false))
+            },
+            |app, (path, collision), _, cx| {
+                if collision {
+                    app.collisions = vec![path];
+                    app.focus_page = true;
+                    cx.notify();
+                    return;
+                }
+                if let Some(form) = app.pdf_form_mut() {
+                    form.saved = Some(path)
+                }
+                app.navigate(Page::Results, cx);
+                app.flash("Protokol PDF je uložený.", cx);
+            },
+            cx,
+        )
+    }
+    pub(in crate::desktop) fn pdf_page(&self, cx: &Cx) -> Div {
+        let p = Palette::new(cx);
+        let Some(form) = self.pdf_form() else {
+            return col();
+        };
+        let mut v = col().gap_4().child(intro(
+            "Protokol PDF",
+            "Tabuľky za celý výpočet, podmienky merania a priestor na podpis. PDF uložíte samostatne.",
+            p,
+        ));
+        if let Some(path) = self.collisions.first() {
+            v=v.child(notice(format!("Tento súbor už existuje. Skontrolujte cestu a potvrďte prepísanie alebo ju zmeňte.\n{path}"),true,p));
+        }
+        if !self.current_result(cx) {
+            v=v.child(notice("Protokol vychádza z posledného dokončeného výpočtu. Novšie zmeny vstupov v ňom nie sú zahrnuté.",true,p));
+        }
+        v = v.child(
+            col().gap_2().child(label("Kam uložiť PDF")).child(
+                row()
+                    .gap_2()
+                    .child(
+                        div().min_w_0().flex_1().child(
+                            Input::new(&form.path)
+                                .id("pdf-path")
+                                .aria_label("Kam uložiť PDF"),
+                        ),
+                    )
+                    .child(
+                        action("pdf-browse", Glyph::FolderOpen, "Vybrať súbor")
+                            .outline()
+                            .on_click(cx.listener(|a, _, w, cx| a.pdf_dialog(w, cx))),
+                    ),
+            ),
+        );
+        let mut options = panel(p).p_4().gap_3();
+        if self
+            .result
+            .as_ref()
+            .is_some_and(|r| !r.summary.overall_coverage.is_empty())
+        {
+            let mut list = row().gap_2().flex_wrap();
+            for (i, (scope, name)) in [
+                (CoverageExport::Both, "Oboje"),
+                (CoverageExport::AnyNetwork, "Aspoň jedna sieť"),
+                (CoverageExport::Operators, "Operátori"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let b = Button::new(("pdf-scope", i))
+                    .label(name)
+                    .small()
+                    .on_click(cx.listener(move |a, _, _, cx| {
+                        if let Some(f) = a.pdf_form_mut() {
+                            f.scope = scope;
+                        }
+                        a.default_pdf_layer(scope);
+                        a.change(cx)
+                    }));
+                list = list.child(if scope == form.scope {
+                    b.primary()
+                } else {
+                    b.outline()
+                });
+            }
+            options = options
+                .child(
+                    row()
+                        .gap_3()
+                        .flex_wrap()
+                        .child(label("Tabuľky pokrytia"))
+                        .child(spring())
+                        .child(list),
+                )
+                .child(rule(p));
+        }
+        if let Some(view) = self.protocol_map(p) {
+            let include = Switch::new("pdf-map")
+                .checked(form.map)
+                .color(p.accent)
+                .accessibility_label("Vložiť mapu")
+                .on_change(cx.listener(|app, on: &bool, _, cx| {
+                    if let Some(form) = app.pdf_form_mut() {
+                        form.map = *on;
+                    }
+                    app.change(cx)
+                }));
+            let layer = col()
+                .flex_1()
+                .gap_1()
+                .child(label("Vložiť mapu"))
+                .child(note(view.description(), p))
+                .child(note(view.counts(), p));
+            let edit = self
+                .jump("pdf-edit-map", Glyph::Map, "Upraviť mapu", Page::Map, cx)
+                .outline();
+            options = options
+                .child(row().gap_2().child(include).child(layer).child(edit))
+                .child(note(
+                    "Po úprave mapy sa vždy použije vybraný výrez, vrstva a farby.",
+                    p,
+                ));
+        } else {
+            options = options.child(note("Vo výsledkoch chýbajú body na mape. PDF bude obsahovať tabuľky a podmienky vyhodnotenia.",p));
+        }
+        options = options.child(rule(p)).child(
+            row()
+                .gap_2()
+                .child(
+                    Switch::new("pdf-sources")
+                        .checked(form.sources)
+                        .color(p.accent)
+                        .accessibility_label("Uviesť názvy súborov")
+                        .on_change(cx.listener(|a, on: &bool, _, cx| {
+                            if let Some(f) = a.pdf_form_mut() {
+                                f.sources = *on
+                            }
+                            a.change(cx)
+                        })),
+                )
+                .child(label("Uviesť názvy vstupných súborov bez ciest")),
+        );
+        let editor = |title: &'static str, f: &Field| {
+            col()
+                .flex_1()
+                .min_w_0()
+                .gap_1()
+                .child(label(title))
+                .child(Input::new(f).id(title).aria_label(title))
+        };
+        v.child(options).child(
+            col()
+                .gap_2()
+                .child(section("Údaje do protokolu"))
+                .child(note(
+                    "Všetky polia sú voliteľné. Dátum vyhotovenia doplníme automaticky.",
+                    p,
+                ))
+                .child(
+                    row()
+                        .gap_3()
+                        .child(editor("Miesto merania", &form.location))
+                        .child(editor("Termín merania", &form.measured)),
+                )
+                .child(
+                    row()
+                        .gap_3()
+                        .child(editor("Organizácia", &form.organization))
+                        .child(editor("Číslo protokolu", &form.reference)),
+                )
+                .child(editor("Vyhotovil / vyhotovila", &form.author)),
+        )
+    }
+    pub(in crate::desktop) fn saved_pdf(&self, path: &str, p: Palette, cx: &Cx) -> Div {
+        let file = path.to_owned();
+        row()
+            .gap_2()
+            .p_3()
+            .rounded(px(9.))
+            .bg(p.tinted)
+            .child(icon(Glyph::CircleCheck, 17., p.accent))
+            .child(
+                col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(label("Uložený protokol PDF"))
+                    .child(note(file.clone(), p).truncate().text_ellipsis_middle()),
+            )
+            .child(
+                Button::new("pdf-open")
+                    .small()
+                    .outline()
+                    .label("Otvoriť PDF")
+                    .on_click(move |_, _, cx| cx.open_with_system(Path::new(&file))),
+            )
+            .child(self.copy_button("pdf-copy", path.to_owned(), cx))
+            .child(self.folder_button("pdf-folder", path.to_owned()))
+    }
+}

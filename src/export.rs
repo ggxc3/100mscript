@@ -1,6 +1,8 @@
 use super::*;
 use std::path::PathBuf;
 use tempfile::NamedTempFile;
+mod columns;
+pub use columns::CsvHeader;
 
 pub fn outputs(c: &Config) -> [String; 2] {
     let mut suffix = c.output_suffix.trim().to_owned();
@@ -294,6 +296,47 @@ impl Draft {
             .collect())
     }
 
+    /// A protocol is an independent export. Reserve the original inputs and
+    /// any currently open workspaces even if the form has since been edited.
+    pub fn check_pdf(&self, dest: &str, protected: &[String]) -> Result<bool> {
+        let file = Path::new(dest);
+        ensure!(
+            file.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf")),
+            "Pre protokol vyberte súbor s príponou .pdf."
+        );
+        check_destination(
+            dest,
+            self.inputs.iter().chain(protected).map(String::as_str),
+        )?;
+        Ok(file.try_exists()?)
+    }
+
+    pub fn save_pdf(
+        &self,
+        dest: &str,
+        bytes: &[u8],
+        approved: &[String],
+        protected: &[String],
+        stop: &Cancellation,
+    ) -> Result<()> {
+        use std::io::Write;
+        stop.check()?;
+        ensure!(
+            bytes.starts_with(b"%PDF-"),
+            "Nepodarilo sa vytvoriť protokol PDF."
+        );
+        ensure!(
+            !self.check_pdf(dest, protected)? || approved.iter().any(|d| d == dest),
+            "Súbor už existuje. Potvrďte jeho nahradenie."
+        );
+        let paths = [dest.to_owned()];
+        let mut files = Files::new(&paths)?;
+        files.0[0].write_all(bytes)?;
+        stop.start_commit()?;
+        files.commit_checked(&paths, Some(approved))
+    }
+
     /// Validate again after the confirmation dialog, including aliases of
     /// inputs and rules. Never replace a newly appearing, unconfirmed file.
     pub fn save(
@@ -303,23 +346,28 @@ impl Draft {
         protected: &[String],
         stop: &Cancellation,
     ) -> Result<()> {
-        use std::io::{Read, Write};
         stop.check()?;
         let paths = &self.checked_paths(config, protected)?;
         let mut copies = Files::new(paths)?;
         let mut buffer = vec![0u8; 256 * 1024];
-        for ((source, target), path) in self.files.0.iter().zip(&mut copies.0).zip(paths) {
-            let mut reader = source.reopen()?;
-            loop {
-                stop.check()?;
-                let bytes = reader.read(&mut buffer)?;
-                if bytes == 0 {
-                    break;
-                }
-                target
-                    .write_all(&buffer[..bytes])
-                    .with_context(|| format!("Zápis do {path}"))?;
+        for (i, ((source, target), path)) in self
+            .files
+            .0
+            .iter()
+            .zip(&mut copies.0)
+            .zip(paths)
+            .enumerate()
+        {
+            let csv = !self.protocol_only() && i < 2;
+            if csv
+                && (config.task().is_coverage()
+                    || config.output_columns.for_task(config.task())[i].is_some())
+            {
+                columns::project(source, target, config, i, true, stop)
+            } else {
+                columns::copy(source, target, &mut buffer, stop)
             }
+            .with_context(|| format!("Zápis do {path}"))?;
         }
         check_paths(paths, self.inputs.iter().chain(protected))?;
         stop.start_commit()?;

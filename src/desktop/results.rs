@@ -157,12 +157,27 @@ impl Desktop {
             Mode::Frequencies => "Frekvencie LTE + 5G",
         };
         let name = title;
-        let mut v = col().gap_4().child(intro(name, done.settings.clone(), p));
+        let mut v = col().gap_4().child(
+            row()
+                .gap_3()
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .child(intro(name, done.settings.clone(), p)),
+                )
+                .child(self.pdf_button("results-pdf", cx).large()),
+        );
+        if let Some(path) = done.pdf.as_ref().and_then(|f| f.saved.as_deref()) {
+            v = v.child(self.saved_pdf(path, p, cx));
+        }
         if !same {
             v = v.child(notice("Zobrazujete posledný dokončený výpočet. Pre aktuálne vstupy a nastavenia zopakujte kontrolu dát a výpočet.", true, p));
         }
         if protocol {
-            v = v.child(self.protocol_card(done, cx));
+            v = v
+                .child(self.protocol_card(done, cx))
+                .child(self.comparison(done, cx));
         } else if done.task().is_coverage() {
             v = v.child(self.comparison(done, cx));
         } else {
@@ -268,7 +283,14 @@ impl Desktop {
                     p,
                 ))
                 .child(tag(
-                    if done.saved.is_empty() {
+                    if done.saved.is_empty() && done.pdf.as_ref().is_some_and(|f| f.saved.is_some())
+                    {
+                        if protocol {
+                            "XLSX zatiaľ neuložené"
+                        } else {
+                            "CSV zatiaľ neuložené"
+                        }
+                    } else if done.saved.is_empty() {
                         "Zatiaľ neuložené"
                     } else {
                         "Uložené"
@@ -430,12 +452,16 @@ impl Desktop {
                 .child(choice),
         );
         let mut index = 0usize;
-        for group in done
+        for (group_index, group) in done
             .summary
             .coverage_stats
             .chunk_by(|a, b| a.technology == b.technology)
+            .enumerate()
         {
             let first = &group[0];
+            if let Some(total) = done.summary.overall_coverage.get(group_index) {
+                out = out.child(self.overall_result(done, total, group_index, p, cx));
+            }
             let has_people = done.task() == Mode::Area && group.iter().any(|s| s.residents > 0);
             let widths = if self.compact {
                 [100., 73., 80., 90., 98.]
@@ -751,5 +777,154 @@ impl Desktop {
         col().gap_2().child(section("Náhľad protokolu")).child(note(caption,p)).child(table)
             .when(empty,|v| v.child(note("Pri chýbajúcom meraní sa v šablóne zapisujú náhradné hodnoty a frekvencia 0 MHz.",p)))
             .when(no_people,|v|v.child(note("Pomlčka označuje zóny bez obyvateľov. Podiel sa nedá určiť, v Exceli sa zapíše 0.",p)))
+    }
+}
+impl Desktop {
+    fn overall_result(
+        &self,
+        done: &Finished,
+        t: &engine::CoverageTotals,
+        i: usize,
+        p: Palette,
+        cx: &Cx,
+    ) -> Div {
+        use gpui_kit::component::scroll::ScrollableElement;
+        let (good, percent, residents, percent_people) = if self.indoor {
+            (
+                t.inside,
+                t.inside_percent,
+                t.residents_inside,
+                t.residents_inside_percent,
+            )
+        } else {
+            (
+                t.outside,
+                t.outside_percent,
+                t.residents_outside,
+                t.residents_outside_percent,
+            )
+        };
+        let unit = if done.task() == Mode::Points {
+            "stanovíšť"
+        } else if done.segmented() {
+            "úsekov"
+        } else if done.task() == Mode::Area {
+            "navštívených zón"
+        } else {
+            "zón"
+        };
+        let label_text = format!("Aspoň jedna sieť · {}", t.technology);
+        let metric = format!("{} %", decimal(percent));
+        let detail = format!("{} z {} {unit}", count(good), count(t.zones));
+        let layer = done
+            .map
+            .as_ref()
+            .and_then(|m| m.find_combined(&t.technology));
+        let mut v = col().rounded(px(11.)).p_3().bg(p.tinted).gap_2().child(
+            row()
+                .gap_3()
+                .child(
+                    col()
+                        .gap_1()
+                        .flex_1()
+                        .child(
+                            label(label_text.clone())
+                                .text_color(p.accent)
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
+                        .child(
+                            row()
+                                .gap_2()
+                                .flex_wrap()
+                                .child(heading(metric.clone()))
+                                .child(note(detail.clone(), p)),
+                        ),
+                )
+                .when_some(layer, |v, layer| {
+                    v.child(
+                        action(("overall-map", i), Glyph::Map, "Na mape")
+                            .small()
+                            .outline()
+                            .accessibility_label(format!("{label_text} · {metric} · {detail}"))
+                            .on_click(cx.listener(move |a, _, _, cx| a.open_layer(layer, cx))),
+                    )
+                }),
+        );
+        if let Some(share) = percent_people {
+            v = v.child(label(format!(
+                "Pokrytí obyvatelia · {residents} z {} ({} %)",
+                t.residents,
+                decimal(share)
+            )));
+        }
+        let towns = done
+            .summary
+            .municipal_coverage
+            .iter()
+            .filter(|town| town.totals.technology == t.technology)
+            .collect::<Vec<_>>();
+        if towns.len() == 1 {
+            v = v.child(note(format!("Kód obce · {}", towns[0].code), p));
+        } else if towns.len() > 1 {
+            let mut list = col().gap_1().flex_shrink_0();
+            for town in &towns {
+                let t = &town.totals;
+                let (zones, share, people, pct) = if self.indoor {
+                    (
+                        t.inside,
+                        t.inside_percent,
+                        t.residents_inside,
+                        t.residents_inside_percent,
+                    )
+                } else {
+                    (
+                        t.outside,
+                        t.outside_percent,
+                        t.residents_outside,
+                        t.residents_outside_percent,
+                    )
+                };
+                let residents = pct.map_or_else(
+                    || "Bez obyvateľov".into(),
+                    |pct| format!("{people}/{} obyv. ({} %)", t.residents, decimal(pct)),
+                );
+                list = list.child(
+                    row()
+                        .gap_2()
+                        .py_1()
+                        .child(
+                            label(if town.code.is_empty() {
+                                "Bez kódu".into()
+                            } else {
+                                town.code.clone()
+                            })
+                            .w(px(100.)),
+                        )
+                        .child(
+                            note(format!("{zones}/{} zón ({} %)", t.zones, decimal(share)), p)
+                                .flex_1(),
+                        )
+                        .child(note(residents, p)),
+                );
+            }
+            v = v
+                .child(rule(p))
+                .child(label("Pokrytie podľa kódu obce"))
+                .child(
+                    div()
+                        .id(("towns", i))
+                        .max_h(px(138.))
+                        .child(list)
+                        .overflow_y_scrollbar(),
+                );
+        }
+        if i == 0 {
+            v=v.child(note(if done.task()==Mode::Area {
+                "Stačí, aby v zóne vyhovela jedna sieť. Zónu a jej obyvateľov počítame iba raz. Nenavštívené zóny nie sú zahrnuté."
+            } else {
+                "Miesto je pokryté, ak na ňom vyhovela aspoň jedna sieť. Prekrytie sietí sa počíta iba raz."
+            },p));
+        }
+        v
     }
 }

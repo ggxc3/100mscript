@@ -17,6 +17,17 @@ pub enum Reading {
         /// Qualifying LTE anchor outside and inside. Only present for NSA.
         lte: Option<(bool, bool)>,
     },
+    /// A qualifying LTE cell carrying the NR indication in this network.
+    Indication {
+        outside: bool,
+        inside: bool,
+    },
+    /// Numbers of distinct networks, with no synthetic power or radio identity.
+    Combined {
+        measured: usize,
+        outside: usize,
+        inside: usize,
+    },
     Generated,
     Frequencies {
         strongest: f64,
@@ -97,6 +108,13 @@ pub struct MapLayer {
     pub technology: Option<&'static str>,
     pub points: Vec<Marker>,
     pub channels: BTreeMap<(i64, i64), Vec<Channel>>,
+}
+impl MapLayer {
+    pub fn combined(&self) -> bool {
+        self.points
+            .first()
+            .is_some_and(|p| matches!(p.reading, Reading::Combined { .. }))
+    }
 }
 
 #[derive(Default)]

@@ -29,7 +29,7 @@ pub(super) fn segment(clip: Extent, a: XY, b: XY) -> Option<(XY, XY)> {
     Some((at(lo), at(hi)))
 }
 
-pub(super) fn polygon(path: &mut PathBuilder, corners: &[XY], view: View) -> bool {
+pub(super) fn polygon(path: &mut Builder, corners: &[XY], view: View) -> bool {
     if corners.len() < 3 {
         return false;
     }
@@ -84,7 +84,7 @@ pub(super) fn polygon(path: &mut PathBuilder, corners: &[XY], view: View) -> boo
     true
 }
 
-fn scale_bar(view: View, grid: bool, p: Palette, window: &mut Window, cx: &mut App) {
+fn scale_bar(view: View, grid: bool, p: Palette, w: &mut Painter, style: Style) {
     let frame = view.frame;
     let s = view.scale;
     let target = 52. / s;
@@ -115,7 +115,7 @@ fn scale_bar(view: View, grid: bool, p: Palette, window: &mut Window, cx: &mut A
                     bounds.origin.y += t;
                     bounds.size.height = px(1.);
                 }
-                window.paint_quad(fill(bounds, p.line.opacity(0.72)));
+                w.rect(bounds, style.ink(Key::Grid, p).opacity(0.72), 0.);
                 offset += interval;
             }
         }
@@ -127,63 +127,40 @@ fn scale_bar(view: View, grid: bool, p: Palette, window: &mut Window, cx: &mut A
     } else {
         format!("{step:.3} m").replace('.', ",")
     };
-    let mut style = window.text_style();
-    style.color = p.subtle;
-    style.font_weight = FontWeight::SEMIBOLD;
-    let run = style.to_run(scale.len());
-    let line = window
-        .text_system()
-        .shape_line(scale.into(), px(11.), &[run], None);
+    let line = w.label(&scale, 11., true, p.subtle);
     let x = frame.left() + px(14.);
     let y = frame.bottom() - px(12.);
     let width = px(interval as f32);
-    window.paint_quad(
-        fill(
-            Bounds::new(
-                point(x - px(6.), y - px(10.)),
-                size(width + line.width + px(20.), px(19.)),
-            ),
-            p.panel.opacity(0.94),
-        )
-        .corner_radii(px(5.)),
+    w.rect(
+        Bounds::new(
+            point(x - px(6.), y - px(10.)),
+            size(width + line.width + px(20.), px(19.)),
+        ),
+        p.panel.opacity(0.94),
+        5.,
     );
     for end in [x, x + width] {
-        window.paint_quad(fill(
+        w.rect(
             Bounds::new(point(end, y - px(4.)), size(px(1.5), px(7.))),
             p.subtle,
-        ));
+            0.,
+        );
     }
-    window.paint_quad(fill(
-        Bounds::new(point(x, y), size(width, px(1.5))),
-        p.subtle,
-    ));
-    let _ = line.paint(
-        point(x + width + px(7.), y - px(8.)),
-        px(15.),
-        gpui_kit::TextAlign::Left,
-        None,
-        window,
-        cx,
-    );
+    w.rect(Bounds::new(point(x, y), size(width, px(1.5))), p.subtle, 0.);
+    w.text(point(x + width + px(7.), y - px(8.)), 15., &line);
 }
 
-// These are only display colours for measured signal strength. No calculation
-// thresholds are applied to an unfiltered input.
-pub(super) fn power_color(power: Option<f32>, p: Palette) -> Hsla {
-    let (light, dark) = match power {
-        Some(n) if n >= -90. => (0x08538b, 0x71ddff),
-        Some(n) if n >= -105. => (0x1e90bb, 0x489fd4),
-        Some(n) if n >= -120. => (0x8c61b2, 0xbc93eb),
-        Some(_) => (0xb45b12, 0xffb565),
-        None => return p.subtle,
-    };
-    rgb(if p.dark { dark } else { light }).into()
-}
-
-struct Scene {
+/// Sendable immutable view. Results and any matching raw fixes share their
+/// backing arrays with the GUI. A new calculation owns a new snapshot.
+#[derive(Clone)]
+pub(in crate::desktop) struct Snapshot {
     camera: Camera,
+    frame: Frame,
+    palette: Palette,
+    style: Style,
+    label_widths: Option<Arc<canvas::Widths>>,
+    caption_counts: Option<String>,
     raw: Option<Raw>,
-    cut: Option<time::Overlay>,
     plot: Option<Plot>,
     inspect_raw: bool,
     grid: bool,
@@ -191,12 +168,13 @@ struct Scene {
     shapes: bool,
     signal: bool,
     reference: Option<reference::Outlines>,
-    atlas: Rc<RefCell<basemap::Atlas>>,
     tunnels: bool,
-    tunnel_labels: Rc<RefCell<tunnels::Labels>>,
 }
-impl Scene {
-    fn draw_shapes(&self, plot: &Plot, view: View, p: Palette, w: &mut Window) {
+#[path = "print.rs"]
+mod print;
+
+impl Snapshot {
+    fn draw_shapes(&self, plot: &Plot, view: View, p: Palette, w: &mut Painter) {
         let span = plot.size_m * view.scale;
         if !self.shapes || plot.segmented || span < 5. {
             return;
@@ -210,12 +188,17 @@ impl Scene {
             {
                 continue;
             }
-            let active = !self.inspect_raw
+            let active = self.style.highlight
+                && !self.inspect_raw
                 && plot.selected == i
                 && self.reference.as_ref().is_none_or(|r| r.selected.is_none());
-            let color = Outcome::of(m.reading, plot.filters, plot.indoor).color(p);
-            let mut fill_path = PathBuilder::fill();
-            let mut stroke = PathBuilder::stroke(px(if active { 2.1 } else { 1.1 }));
+            let outcome = Outcome::of(m.reading, plot.filters, plot.indoor);
+            let color = self.style.outcome(outcome, p);
+            let mut fill_path = w.medium().fill();
+            let mut stroke = w.medium().stroke(
+                f32::from(self.style.line) + if active { 1.1 } else { 0.1 },
+                false,
+            );
             let circle;
             let square;
             let corners: &[XY] = if plot.task == Mode::Points {
@@ -232,37 +215,38 @@ impl Scene {
                 &square
             };
             if polygon(&mut fill_path, corners, view)
-                && let Ok(path) = fill_path.build()
+                && let Some(path) = fill_path.build()
             {
-                let opacity = if matches!(m.reading, Reading::Generated) {
-                    0.06
-                } else if plot.task == Mode::Area && self.raw.is_none() && span < 135. {
-                    // Keep the streets and buildings visible below the
-                    // comparison layer. Use a stronger colour at town scale.
-                    if span >= 32. {
-                        if active { 0.34 } else { 0.21 }
-                    } else if active {
-                        0.94
-                    } else {
-                        0.74
-                    }
-                } else if active {
-                    0.22
+                let opacity = if matches!(
+                    m.reading,
+                    Reading::Generated | Reading::Combined { measured: 0, .. }
+                ) {
+                    6
                 } else {
-                    0.13
+                    plot.fill_percent(view.scale, self.raw.is_none(), active)
                 };
-                w.paint_path(path, color.opacity(opacity));
+                let opacity = f32::from(self.style.opacity.unwrap_or(opacity)) * 0.01;
+                if opacity > 0. {
+                    w.paint_path(path, color.opacity(opacity))
+                }
             }
             if polygon(&mut stroke, corners, view)
-                && let Ok(path) = stroke.build()
+                && let Some(path) = stroke.build()
             {
                 w.paint_path(path, color.opacity(if active { 1. } else { 0.7 }));
             }
         }
     }
-    fn paint(&self, frame: Frame, p: Palette, w: &mut Window, cx: &mut App) {
+    fn paint(
+        &self,
+        frame: Frame,
+        w: &mut Painter,
+        atlas: &mut basemap::Atlas,
+        cut: Option<&time::Overlay>,
+    ) -> tunnels::Labels {
+        let p = self.palette;
         if frame.size.width < px(1.) || frame.size.height < px(1.) {
-            return;
+            return Vec::new();
         }
         let view = self.camera.view(frame);
         let tunnels = self.tunnels && tunnels::visible(view).next().is_some();
@@ -284,149 +268,238 @@ impl Scene {
             if let Some(cell) = self.reference.as_ref().and_then(|r| r.selected) {
                 occupied.mark(view.screen(cell.projected()));
             }
-            if let Some(cut) = &self.cut {
+            if let Some(cut) = cut {
                 for (_, center) in cut.markers(view).into_iter().flatten() {
                     occupied.mark(center);
                 }
             }
             occupied
         });
-        self.atlas.borrow_mut().paint(view, p, w);
+        atlas.paint(view, p, w);
         let labels = if tunnels {
-            tunnels::paint(view, symbols.as_ref(), p, w, cx)
+            tunnels::paint(
+                view,
+                symbols.as_ref(),
+                p,
+                w,
+                self.style.ink(Key::Tunnels, p),
+            )
         } else {
             Vec::new()
         };
         if let Some(symbols) = &symbols {
-            self.atlas.borrow().paint_labels(
-                symbols,
-                labels.iter().map(|(bounds, _)| *bounds),
-                p,
-                w,
-                cx,
-            );
+            atlas.paint_labels(symbols, labels.iter().map(|(bounds, _)| *bounds), p, w);
         }
-        *self.tunnel_labels.borrow_mut() = labels;
         if let Some(reference) = &self.reference {
-            reference.draw(self.raw.as_ref(), view, p, w);
+            reference.draw(self.raw.as_ref(), view, p, w, self.style);
         }
         if let Some(plot) = &self.plot {
             self.draw_shapes(plot, view, p, w);
         }
         let mut selected = None;
         if let Some(plot) = &self.plot {
-            let radius = (view.scale * plot.size_m * 0.32).clamp(2.2, 6.) as f32;
-            let round = plot.segmented || plot.task == Mode::Points;
+            let radius = plot.marker_radius(view.scale);
+            let stamp = self.result_stamp(plot, radius);
+            let full_cell = self.shapes
+                && self.style.results.unchanged()
+                && self.style.opacity.is_none()
+                && self.raw.is_none()
+                && plot.task == Mode::Area
+                && (9.0..32.0).contains(&(view.scale * plot.size_m));
             for (i, m) in plot.points().iter().enumerate() {
                 let at = view.screen((m.east, m.north));
                 if !frame.contains(&at) {
                     continue;
                 }
-                let color = Outcome::of(m.reading, plot.filters, plot.indoor).color(p);
-                let gap = matches!(m.reading, Reading::Generated);
-                let full_cell = self.shapes
-                    && self.raw.is_none()
-                    && plot.task == Mode::Area
-                    && (9.0..32.0).contains(&(view.scale * plot.size_m));
-                if !full_cell {
-                    dot(w, at, radius + 1., p.bg, round);
-                    dot(w, at, radius, color, round);
+                let outcome = Outcome::of(m.reading, plot.filters, plot.indoor);
+                let color = self.style.outcome(outcome, p);
+                let mark = (self.style.marks || outcome == Outcome::Gap).then_some(outcome);
+                if full_cell && outcome != Outcome::Gap {
+                    stamp.mark(w, at, color, mark);
+                } else {
+                    stamp.draw(w, at, color, p, mark, false);
                 }
-                if gap {
-                    if full_cell {
-                        dot(w, at, 4., color, false);
-                    }
-                    dot(w, at, radius * 0.56, p.panel, round);
-                } else if radius >= 3.3 || full_cell {
-                    let mark = Hsla::from(rgb(if p.dark { 0x172b28 } else { 0xffffff }));
-                    match Outcome::of(m.reading, plot.filters, plot.indoor) {
-                        Outcome::Good => dot(w, at, 1.8, mark, true),
-                        Outcome::Poor => w.paint_quad(fill(
-                            Bounds::new(
-                                point(at.x - px(3.), at.y - px(0.9)),
-                                size(px(6.), px(1.8)),
-                            ),
-                            mark,
-                        )),
-                        _ => {}
-                    }
-                }
-                if !self.inspect_raw
-                    && plot.selected == i
-                    && self.reference.as_ref().is_none_or(|r| r.selected.is_none())
-                {
-                    selected = Some((at, color, gap));
+                if !self.inspect_raw && plot.selected == i {
+                    selected = Some((stamp, at, color, mark));
                 }
             }
         }
-        if let (Some(cut), Some(raw)) = (&self.cut, &self.raw) {
-            cut.paint(raw, view, p, w, cx);
+        if let (Some(cut), Some(raw)) = (cut, &self.raw) {
+            if let Painter::Screen(window, cx, _) = w {
+                cut.paint(raw, view, p, window, cx)
+            }
         } else if let Some(raw) = &self.raw {
             // Coalesce sub-pixel overdraw only for painting. Indexing and hit
             // testing always use the complete source, even at national scale.
             let mut seen = HashSet::new();
-            let color = |power| {
-                if self.signal && self.plot.is_none() {
-                    power_color(power, p)
-                } else {
-                    Outcome::Measured.color(p)
-                }
-            };
-            let radius = if self.plot.is_some() { 3. } else { 4. };
+            let stamp = self.raw_stamp();
             raw.visit(view.extent(), |i, m| {
                 let at = view.screen((m.east, m.north));
-                let ink = color(m.power);
-                if self.inspect_raw
-                    && raw.selected == i
-                    && self.reference.as_ref().is_none_or(|r| r.selected.is_none())
-                {
-                    selected = Some((at, ink, false));
+                let ink = if self.signal && self.plot.is_none() {
+                    self.style.power(m.power, p)
+                } else {
+                    self.style.ink(Key::Raw, p)
+                };
+                if self.inspect_raw && raw.selected == i {
+                    selected = Some((stamp, at, ink, None));
                 }
                 if raw.visible.len > 2500
-                    && !seen.insert(((f32::from(at.x) / 3.) as i32, (f32::from(at.y) / 3.) as i32))
+                    && !seen.insert((
+                        (f32::from(at.x - frame.left()) / 3.) as i32,
+                        (f32::from(at.y - frame.top()) / 3.) as i32,
+                    ))
                 {
                     return;
                 }
-                dot(w, at, radius + 1., p.bg, true);
-                dot(w, at, radius, ink, true);
+                stamp.draw(w, at, ink, p, None, false);
             });
         }
-        if let Some((at, color, gap)) = selected {
-            for (r, ink) in [(10., p.ink), (8., p.bg), (5., color)] {
-                dot(w, at, r, ink, true)
-            }
-            if gap {
-                dot(w, at, 2.7, p.bg, true)
-            }
+        if self.style.highlight
+            && self.reference.as_ref().is_none_or(|r| r.selected.is_none())
+            && let Some((stamp, at, ink, mark)) = selected
+        {
+            stamp.draw(w, at, ink, p, mark, true);
         }
-        scale_bar(view, self.grid, p, w, cx);
+        scale_bar(view, self.grid, p, w, self.style);
+        labels
+    }
+
+    fn result_stamp(&self, plot: &Plot, radius: f32) -> symbols::Stamp {
+        self.style
+            .results
+            .stamp(radius, plot.segmented || plot.task == Mode::Points)
+    }
+    fn raw_stamp(&self) -> symbols::Stamp {
+        self.style
+            .raw
+            .stamp(symbols::raw_radius(self.plot.is_some()), true)
     }
 }
 
 impl Desktop {
-    pub(super) fn map_surface(&self, p: Palette, cx: &Cx) -> impl IntoElement {
+    fn map_snapshot(&self, p: Palette) -> Snapshot {
         let map = &self.map;
-        let frame = map.frame.clone();
-        let scene = Scene {
+        Snapshot {
             camera: map.camera,
-            cut: map
-                .cut
-                .as_ref()
-                .zip(map.raw.as_ref())
-                .map(|(cut, r)| cut.overlay(r)),
+            frame: map.frame.get(),
+            palette: p,
+            label_widths: None,
+            caption_counts: None,
+            style: map.style,
             grid: map.grid,
             names: map.names,
             tunnels: map.tunnels,
-            tunnel_labels: map.tunnel_labels.clone(),
             shapes: map.shapes,
             signal: map.signal,
             inspect_raw: map.inspect_raw,
             reference: (self.can_reference() && map.preview.enabled())
                 .then(|| (&map.preview).into()),
-            atlas: map.atlas.clone(),
             raw: map.raw.clone().filter(|_| map.stage != Stage::Results),
             plot: self.plot().filter(|_| map.stage != Stage::Raw).cloned(),
+        }
+    }
+
+    pub(super) fn restore_view(&mut self, cx: &mut Cx) -> bool {
+        let Some(done) = self.result.as_ref() else {
+            return false;
         };
+        let Some(view) = &done.snapshot else {
+            return false;
+        };
+        if view.raw.is_some()
+            && (!self.same_import(done, cx) || done.map_inputs.version() != done.map_version)
+        {
+            return false;
+        }
+        let view = view.clone();
+        let inputs = done.map_inputs.clone();
+        let map = &mut self.map;
+        map.stage = match (view.plot.is_some(), view.raw.is_some()) {
+            (true, true) => Stage::Both,
+            (true, false) => Stage::Results,
+            _ => Stage::Raw,
+        };
+        map.camera = view.camera;
+        map.style = view.style;
+        map.grid = view.grid;
+        map.shapes = view.shapes;
+        map.names = view.names;
+        map.tunnels = view.tunnels;
+        map.signal = view.signal;
+        map.inspect_raw = view.inspect_raw;
+        if let Some(raw) = view.raw {
+            map.inputs = Some(inputs);
+            map.raw = Some(raw);
+            if let Some(reference) = view.reference {
+                map.preview.square = reference.square;
+                map.preview.grid = reference.grid;
+                map.preview.selected = reference.selected;
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    pub(in crate::desktop) fn remember_map(&mut self, cx: &App) {
+        if self.map.cut.is_some()
+            || (self.map.stage == Stage::Raw && !matches!(self.map.back, Page::Pdf | Page::Results))
+            || self.plot().is_none()
+            || self.map.reader.is_some()
+            || (self.map.stage != Stage::Results
+                && !self
+                    .result
+                    .as_ref()
+                    .is_some_and(|r| self.same_import(r, cx)))
+        {
+            return;
+        }
+        let mut snapshot = self.map_snapshot(Palette::new(cx));
+        snapshot.label_widths = Some(Arc::new(std::mem::take(
+            &mut *self.map.label_widths.borrow_mut(),
+        )));
+        snapshot.caption_counts = Some(snapshot.counts());
+        if snapshot.frame.size.width > px(1.)
+            && snapshot.frame.size.height > px(1.)
+            && (snapshot.plot.is_some() || snapshot.raw.as_ref().is_some_and(|r| r.visible.len > 0))
+            && let Some(done) = &mut self.result
+        {
+            done.snapshot = Some(snapshot);
+        }
+    }
+
+    pub(in crate::desktop) fn protocol_map(&self, p: Palette) -> Option<Snapshot> {
+        let done = self.result.as_ref()?;
+        let plot = done.map.as_ref()?;
+        if let Some(saved) = &done.snapshot {
+            let mut snapshot = saved.clone();
+            if snapshot.plot.is_some() {
+                snapshot.plot = Some(plot.clone())
+            }
+            return Some(snapshot);
+        }
+        let mut scene = self.map_snapshot(p);
+        scene.frame = Bounds::new(point(px(0.), px(0.)), size(px(860.), px(474.)));
+        scene.camera = Camera::fit(plot.extent.pad((30. - plot.extent.span()).max(0.) * 0.5));
+        scene.plot = Some(plot.clone());
+        scene.raw = None;
+        scene.reference = None;
+        scene.inspect_raw = false;
+        scene.style.highlight = false;
+        Some(scene)
+    }
+
+    pub(super) fn map_surface(&self, p: Palette, cx: &Cx) -> impl IntoElement {
+        let map = &self.map;
+        let frame = map.frame.clone();
+        let scene = self.map_snapshot(p);
+        let atlas = map.atlas.clone();
+        let widths = map.label_widths.clone();
+        let labels = map.tunnel_labels.clone();
+        let cut = map
+            .cut
+            .as_ref()
+            .zip(map.raw.as_ref())
+            .map(|(cut, r)| cut.overlay(r));
         let count = scene.raw.as_ref().map_or(0, |raw| raw.visible.len)
             + scene.plot.as_ref().map_or(0, |plot| plot.points().len());
         let unit = match count {
@@ -512,9 +585,19 @@ impl Desktop {
                 cx.notify();
             }))
             .child(
-                canvas(
+                gpui_canvas(
                     move |bounds, _, _| frame.set(bounds),
-                    move |bounds, _, w, cx| scene.paint(bounds, p, w, cx),
+                    move |bounds, _, w, cx| {
+                        let mut widths = widths.borrow_mut();
+                        widths.clear();
+                        let mut painter = Painter::Screen(w, cx, Some(&mut widths));
+                        *labels.borrow_mut() = scene.paint(
+                            bounds,
+                            &mut painter,
+                            &mut atlas.borrow_mut(),
+                            cut.as_ref(),
+                        );
+                    },
                 )
                 .size_full(),
             )

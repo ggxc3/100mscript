@@ -131,6 +131,44 @@ Výstupy `*_frequencies_lte.csv` a `*_frequencies_5g.csv` majú každý vlastnú
 
 Tento režim nepoužíva prahy pokrytia, dopĺňanie prázdnych zón, vlastných operátorov, vylúčenie podľa čísel riadkov ani synchronizáciu NSA LTE.
 
+## Výber stĺpcov pri ukladaní
+
+Otvorte **Výsledky → Uložiť výsledky**. Pri pokrytí najprv vyberte jednotlivých operátorov, [spoločné pokrytie](pokrytie.md#aspoň-jedna-sieť) alebo obe hodnotenia. Pri každom výstupnom CSV je samostatné tlačidlo **Vybrať stĺpce**.
+
+- **Všetky** vráti úplný zoznam. **Základné** vyberie najčastejšie potrebné údaje. Cez **Žiadne** si môžete vybrať vlastný krátky zoznam. Každý súbor s hlavičkou potrebuje aspoň jeden stĺpec.
+- Stĺpce nájdete aj podľa slovenského vysvetlenia bez diakritiky. Napríklad `pokryte vonku` vyhľadá `Outside`. Vyhľadávanie len zúži zobrazený zoznam. Do CSV sa uložia všetky zaškrtnuté stĺpce v pôvodnom poradí, vrátane tých mimo vyhľadávania.
+- Výber sa používa až pri uložení. Pokojne vynechajte aj údaje potrebné pre filtre. Mapa, [PDF](protokol-pdf.md) a štatistiky používajú kompletný výpočet. Z rovnakého výsledku môžete uložiť ďalšiu kópiu s inými stĺpcami, kým ho nenahradí nový výpočet.
+- Pri frekvenciách sa 5G a LTE nastavujú zvlášť, aj keď oba skenery pochádzajú z jedného [SQC](sqc.md). Pri zónach sa zvlášť nastavujú podrobnosti a štatistiky. Vzory XLSX majú pevné bunky.
+
+### Nastavenie pre measure
+
+Do [konfigurácie pokrytia](../examples/pokrytie.json) môžete pridať tieto polia na najvyššej úrovni. Príklad uloží spoločný výsledok bez riadkov za jednotlivé siete.
+
+```json
+{
+  "coverage_export": "any_network",
+  "output_columns": {
+    "zones": ["ID", "Technology", "Latitude", "Longitude", "Outside", "Inside", "Networks_outside", "Scope"],
+    "stats": ["Technology", "Zones", "Outside_percent", "Inside_percent", "KOD_OBEC", "Scope"]
+  }
+}
+```
+
+Pole `coverage_export` platí pre hodnotenie pokrytia. Hodnota `operators` je predvolená, `any_network` vyberie spoločné pokrytie a `both` zahrnie obe hodnotenia. V súhrne JSON sú `coverage_stats` pre operátorov, `overall_coverage` pre spoločné pokrytie a pri dostupných kódoch `municipal_coverage` pre obce.
+
+Pre [frekvencie](../examples/frekvencie.json) sú polia nasledujúce.
+
+```json
+{
+  "output_columns": {
+    "frequencies_5g": ["MCC", "MNC", "Frekvencia_Hz", "Operator_sedi_BW"],
+    "frequencies_lte": ["MCC", "MNC", "Frekvencia_Hz", "Operator_sedi", "Operator_sedi_BW"]
+  }
+}
+```
+
+Použite presné názvy hlavičiek z úplného CSV daného režimu. Ponechaním poľa mimo konfigurácie zachováte všetky stĺpce daného súboru. Prázdny zoznam, duplicitný výber alebo neznámy názov v príslušnom výstupe zastaví uloženie. Poradie určuje pôvodná hlavička.
+
 ## Mapa meraní a výsledkov
 
 Na karte **[Mapa](mapa.md)** otvor **Merania** aj pred spustením výpočtu. **Výsledky** obsahujú polohy a hodnoty posledného úspešného exportu. **Spolu** pridá k výsledku modré body z pôvodných meraní. Pri zmene vstupov obnov merania a zopakuj výpočet. Podklad Slovenska aj metrickú mriežku môžeš nezávisle vypnúť.

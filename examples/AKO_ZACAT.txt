@@ -32,6 +32,22 @@ Vlastnú šablónu a merania pridajte podľa zoznamu na obrazovke.
 prahov vyberte Pripraviť protokol. Prezrite náhľad a vyberte Uložiť
 protokol a potom Uložiť XLSX. Pôvodná šablóna ostane nezmenená.
 
+Čo nájdete vo výsledkoch
+
+Aspoň jedna sieť ukáže, kde vyhovel aspoň jeden operátor danej
+technológie. Každé miesto sa počíta raz. Pri obci sa rovnako počítajú
+obyvatelia navštívených zón. Prepínajte Vonku a Vnútri.
+
+Cez Na mape alebo Pozrieť na mape otvorte mapu. Tlačidlom Vzhľad
+zmeníte tvar, veľkosť a farby značiek. Priblížte požadované miesto.
+Vyberte Protokol PDF, skontrolujte výrez, podľa potreby doplňte číslo,
+organizáciu, termín a autora. Vyberte Uložiť PDF. PDF je samostatný
+výstup, dostupný aj bez šablóny Excelu v časti Zóny a merania.
+
+Pre CSV vyberte Uložiť výsledky. Pri každom súbore si môžete samostatne
+zvoliť Vybrať stĺpce. Cez Základné získate kratší zoznam. Tlačidlo
+Všetky vráti celý výber. Výpočet, mapa a PDF používajú úplné údaje.
+
 Prvé meranie
 
 1. Vyberte Trasa alebo štvorce. Pridajte iba meranie_5g.csv.

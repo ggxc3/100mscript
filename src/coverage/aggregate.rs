@@ -270,61 +270,143 @@ impl<'a> Survey<'a> {
         })
     }
 
-    pub fn stats(&self, indication: bool, stop: &Cancellation) -> Result<Vec<CoverageStats>> {
-        let zones = self.sites.len();
-        let residents = self
-            .sites
-            .values()
-            .map(|s| s.cell.map_or(0, |cell| u64::from(cell.residents)))
-            .sum::<u64>();
+    /// Fold *finished decisions*, never power, SINR, NR flags or anchors.
+    /// Two operators passing the same cell still cover its residents once.
+    pub fn availability(&self, zone: Zone, indication: bool) -> Availability {
+        let mut a = Availability::default();
+        for &network in &self.operators {
+            let key = (zone, network);
+            if let Some(w) = self.winners.get(&key) {
+                a.include(if indication {
+                    self.indication(key)
+                } else {
+                    w.pass
+                });
+            }
+        }
+        a
+    }
+
+    pub fn stats(
+        &self,
+        indication: bool,
+        grid: Option<&grid::Grid>,
+        out: &mut Summary,
+        stop: &Cancellation,
+    ) -> Result<()> {
         let label = if indication {
             INDICATION
         } else {
             self.profile.tech.label()
         };
-        let mut all = Vec::new();
-        for &(mcc, mnc) in &self.operators {
-            let mut stats = CoverageStats {
-                technology: label.into(),
+        let empty = || CoverageTotals {
+            technology: label.into(),
+            ..Default::default()
+        };
+        let mut networks: Vec<_> = self
+            .operators
+            .iter()
+            .map(|&(mcc, mnc)| CoverageStats {
                 mcc,
                 mnc,
-                zones,
-                residents,
-                ..Default::default()
-            };
-            for (i, (&zone, site)) in self.sites.iter().enumerate() {
-                if i.is_multiple_of(4096) {
-                    stop.check()?;
-                }
-                let key = (zone, (mcc, mnc));
-                let Some(data) = self.winners.get(&key) else {
-                    stats.missing += 1;
-                    continue;
-                };
-                let pass = if indication {
-                    self.indication(key)
-                } else {
-                    data.pass
-                };
-                let people = site.cell.map_or(0, |c| u64::from(c.residents));
-                if pass.outside {
-                    stats.outside += 1;
-                    stats.residents_outside += people;
-                }
-                if pass.inside {
-                    stats.inside += 1;
-                    stats.residents_inside += people;
-                }
+                totals: empty(),
+            })
+            .collect();
+        let mut overall = empty();
+        let mut towns = BTreeMap::<&str, CoverageTotals>::new();
+        for (i, (&zone, site)) in self.sites.iter().enumerate() {
+            if i.is_multiple_of(4096) {
+                stop.check()?;
             }
-            let pct = |n: u64, total: u64| 100. * n as f64 / total.max(1) as f64;
-            stats.outside_percent = pct(stats.outside as u64, zones as u64);
-            stats.inside_percent = pct(stats.inside as u64, zones as u64);
-            if residents > 0 {
-                stats.residents_outside_percent = Some(pct(stats.residents_outside, residents));
-                stats.residents_inside_percent = Some(pct(stats.residents_inside, residents));
+            let residents = site.cell.map_or(0, |c| u64::from(c.residents));
+            let mut combined = Availability::default();
+            for s in &mut networks {
+                let key = (zone, (s.mcc, s.mnc));
+                let pass = self.winners.get(&key).map(|w| {
+                    let result = if indication {
+                        self.indication(key)
+                    } else {
+                        w.pass
+                    };
+                    combined.include(result);
+                    result
+                });
+                s.totals.add_site(pass, residents);
             }
-            all.push(stats);
+            let union = combined.pass();
+            overall.add_site(union, residents);
+            if let (Some(grid), Some(cell)) = (grid, site.cell) {
+                let code = grid.labels(cell)[1].trim();
+                towns
+                    .entry(code)
+                    .or_insert_with(empty)
+                    .add_site(union, residents);
+            }
         }
-        Ok(all)
+        for s in &mut networks {
+            s.totals.percentages();
+        }
+        overall.percentages();
+        out.coverage_stats.extend(networks);
+        out.overall_coverage.push(overall);
+        if towns.keys().any(|k| !k.is_empty()) {
+            for (code, mut totals) in towns {
+                totals.percentages();
+                out.municipal_coverage.push(MunicipalCoverage {
+                    code: code.to_owned(),
+                    totals,
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+pub(super) struct Availability {
+    pub measured: usize,
+    pub outside: usize,
+    pub inside: usize,
+}
+impl Availability {
+    fn include(&mut self, pass: Conditions) {
+        self.measured += 1;
+        self.outside += usize::from(pass.outside);
+        self.inside += usize::from(pass.inside);
+    }
+    pub(super) fn pass(self) -> Option<Conditions> {
+        (self.measured != 0).then_some(Conditions {
+            outside: self.outside > 0,
+            inside: self.inside > 0,
+        })
+    }
+}
+
+impl CoverageTotals {
+    fn add_site(&mut self, pass: Option<Conditions>, people: u64) {
+        self.zones += 1;
+        self.residents += people;
+        let Some(pass) = pass else {
+            self.missing += 1;
+            return;
+        };
+        if pass.outside {
+            self.outside += 1;
+            self.residents_outside += people;
+        }
+        if pass.inside {
+            self.inside += 1;
+            self.residents_inside += people;
+        }
+    }
+
+    fn percentages(&mut self) {
+        let pct = |n: u64, total: u64| 100. * n as f64 / total.max(1) as f64;
+        self.outside_percent = pct(self.outside as u64, self.zones as u64);
+        self.inside_percent = pct(self.inside as u64, self.zones as u64);
+        if self.residents > 0 {
+            self.residents_outside_percent = Some(pct(self.residents_outside, self.residents));
+            self.residents_inside_percent = Some(pct(self.residents_inside, self.residents));
+        }
     }
 }

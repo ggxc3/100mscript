@@ -1,0 +1,399 @@
+use super::*;
+use std::fmt::Write as _;
+
+// Synthesise a small two-dimensional trip. All measurements, population
+// counts and network results are artificial. The map is the built-in atlas.
+fn area_view(cx: &mut TestAppContext) -> View {
+    let v = View::open(cx, (1370., 938.), &[]);
+    let grid = v.files.path().join("mriezka.csv");
+    let csv = v.files.path().join("ukazka.csv");
+    let mut definition = "ID,POCET_OBYV,KOD_OBEC,X_UTM,Y_UTM\n".to_owned();
+    let mut id = 0;
+    for x in -9i32..=9 {
+        let y = if x < 0 { x / 2 + 1 } else { x / 3 + 1 };
+        let offsets = if x.abs() < 3 {
+            vec![y - 2, y - 1, y, y + 1, y + 2]
+        } else {
+            vec![y, y + 1]
+        };
+        for offset in offsets {
+            id += 1;
+            writeln!(
+                definition,
+                "{id},{},000001,{},{}",
+                (id * 17) % 47,
+                226300 + 100 * x,
+                5360000 + 100 * offset
+            )
+            .unwrap();
+        }
+    }
+    std::fs::write(&grid, &definition).unwrap();
+    let reference =
+        engine::ReferenceGrid::read(grid.to_str().unwrap(), "", &Default::default()).unwrap();
+    let [a, _, b, _] = reference.corners();
+    let mut cells = Vec::new();
+    reference.visit(a, b, |c| cells.push(c));
+    cells.sort_by_key(|c| c.id);
+    assert_eq!(cells.len(), id);
+    let mut input =
+        "Date;Time;Latitude;Longitude;MCC;MNC;PCI;Frequency;RSRP;SINR;5G NR;Speed\n".to_owned();
+    for cell in cells {
+        let (lat, lon) = cell.coordinates();
+        let k = cell.id;
+        for mnc in [1, 2, 3, 6] {
+            if k % 11 == mnc {
+                continue;
+            }
+            let power = if k % 7 == 0 || k == 3 {
+                -115
+            } else {
+                -83 - ((k * 17 + mnc * 11) % 37) as i32
+            };
+            writeln!(
+                input,
+                "10.9.2026;14:{k:02}:00;{lat:.7};{lon:.7};231;{mnc};{};806000000;{power};5;yes;18",
+                10 * mnc
+            )
+            .unwrap();
+        }
+    }
+    std::fs::write(&csv, input).unwrap();
+    v.frame(cx, |w, cx| {
+        v.desktop.update(cx, |app, cx| {
+            theme(false, cx);
+            app.choose(Mode::Area, w, cx);
+            app.filters[Mode::Area as usize].disable_auto = true;
+            app.add(List::Main, vec![csv], w, cx);
+            app.set_grid(grid.to_str().unwrap().into(), w, cx);
+        })
+    });
+    v.settings(cx);
+    v.frame(cx, |w, cx| replace(w, cx, "Útlm budovy", "17"));
+    v.calculate(cx);
+    v
+}
+
+fn save_sample(dir: &Path) {
+    // Opt-in local PDF inspection. Never write into a fixture or overwrite a file.
+    if let Some(target) = std::env::var_os("MEASURE_PDF_SAMPLE_DIR") {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let copy = Path::new(&target).join(entry.file_name());
+            if !copy.exists() {
+                std::fs::copy(entry.path(), copy).unwrap();
+            }
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn editable_combined_view_is_captured_in_a_separate_pdf_and_can_be_reopened(
+    cx: &mut TestAppContext,
+) {
+    let v = area_view(cx);
+    v.frame(cx, |w, cx| {
+        let done = v.desktop.read(cx).result.as_ref().unwrap();
+        assert_eq!(done.summary.overall_coverage[0].zones, 53);
+        w.click(("overall-map", 0usize), cx);
+        w.click("map-style", cx);
+        w.click(("style-shape", 2usize), cx);
+        w.click(("style-more", 0usize), cx);
+        w.click(("style-more", 1usize), cx);
+        w.click(("style-swatch", 0usize), cx);
+        w.click("style-highlight", cx);
+        w.click("style-done", cx);
+        w.click("map-pdf", cx);
+    });
+    let pdf = v.frame(cx, |w, cx| {
+        let app = v.desktop.read(cx);
+        assert_eq!(app.page, Page::Pdf);
+        let done = app.result.as_ref().unwrap();
+        let snapshot = done.snapshot.as_ref().unwrap();
+        assert!(snapshot.description().contains("Aspoň jedna sieť"));
+        assert!(snapshot.counts().contains("53 / 53"));
+        let path = PathBuf::from(value(&done.pdf.as_ref().unwrap().path, cx));
+        replace(w, cx, "Organizácia", "Ukážka  ·  Syntetické údaje");
+        replace(w, cx, "Miesto merania", "Modra (modelový príklad)");
+        replace(w, cx, "Termín merania", "10.09.2026");
+        replace(w, cx, "Číslo protokolu", "VZOR-2026-01");
+        w.click("pdf-edit-map", cx);
+        w.click("map-to-pdf", cx);
+        w.click("pdf-export", cx);
+        path
+    });
+    v.settle(cx);
+    v.frame(cx, |w, cx| {
+        let app = v.desktop.read(cx);
+        assert_eq!(app.page, Page::Results, "{:?}", app.error);
+        assert!(w.try_find("pdf-open").is_some());
+        assert!(
+            app.unsaved(),
+            "saving a PDF must not mark the CSVs as saved"
+        );
+        let bytes = std::fs::read(&pdf).unwrap();
+        assert!(bytes.starts_with(b"%PDF-"));
+        assert!(bytes.len() > 10_000);
+        assert!(!bytes.windows(4).any(|s| s == b"/tmp"));
+        save_sample(v.files.path());
+        w.click("results-pdf", cx);
+        w.click("pdf-export", cx);
+    });
+    v.settle(cx);
+    v.frame(cx, |w, cx| {
+        assert_eq!(v.desktop.read(cx).collisions, [pdf.to_str().unwrap()]);
+        w.click("pdf-keep", cx);
+        w.click("pdf-map", cx);
+        w.click(("pdf-scope", 1usize), cx);
+        w.click("pdf-export", cx);
+    });
+    v.settle(cx);
+    v.frame(cx, |w, cx| w.click("pdf-confirm", cx));
+    v.settle(cx);
+    v.frame(cx, |w, cx| {
+        let app = v.desktop.read(cx);
+        assert_eq!(app.page, Page::Results, "{:?}", app.error);
+        assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF-"));
+        w.click("paths", cx);
+    });
+    v.export(cx);
+}
+
+#[gpui_kit::test]
+fn export_combined_area_only_projects_the_visible_fields_without_recalculation(
+    cx: &mut TestAppContext,
+) {
+    let v = area_view(cx);
+    v.frame(cx, |w, cx| {
+        w.click("paths", cx);
+        w.click(("csv-scope", 1usize), cx);
+        w.click(("csv-columns", 0usize), cx);
+        w.click(("csv-quick", 1usize), cx);
+        let app = v.desktop.read(cx);
+        let cfg = app.export_config(app.result.as_ref().unwrap(), cx);
+        let basic = cfg.output_columns.zones.unwrap();
+        assert!(basic.iter().any(|k| k == "Networks_outside"));
+        assert!(
+            !basic
+                .iter()
+                .any(|k| matches!(k.as_str(), "MNC" | "MCC" | "RSRP" | "SINR"))
+        );
+        w.click(("csv-quick", 2usize), cx);
+        assert_eq!(w.find("export").disabled(), Some(true));
+        w.click(("csv-field", 0usize), cx);
+        replace(w, cx, "csv-search", "pokryte vonku");
+        w.click(("csv-field", 16usize), cx);
+        let app = v.desktop.read(cx);
+        let config = app.export_config(app.result.as_ref().unwrap(), cx);
+        assert_eq!(config.output_columns.zones.unwrap(), ["ID", "Outside"]);
+        assert_eq!(config.coverage_export, engine::CoverageExport::AnyNetwork);
+        assert!(config.output_columns.stats.is_none());
+        assert_ne!(w.find("export").disabled(), Some(true));
+        w.click(("csv-columns", 0usize), cx);
+    });
+    let summary = v.export(cx);
+    assert_eq!(summary.exported_rows, 53);
+    assert_eq!(summary.generated_rows, 0);
+    let list = std::fs::read_to_string(summary.zones_file).unwrap();
+    assert_eq!(list.lines().next(), Some("ID;Outside"));
+    assert_eq!(list.lines().count(), 54);
+    assert_eq!(list.lines().filter(|l| l.ends_with(";yes")).count(), 45);
+    let stats = std::fs::read_to_string(summary.stats_file).unwrap();
+    assert_eq!(stats.lines().count(), 2);
+    assert!(
+        stats
+            .lines()
+            .nth(1)
+            .unwrap()
+            .ends_with(";000001;any_network")
+    );
+    v.frame(cx, |w, cx| {
+        w.click("results-map", cx);
+        assert_eq!(v.desktop.read(cx).page, Page::Map);
+        assert!(w.try_find("map-reading").is_some());
+    });
+}
+
+#[gpui_kit::test]
+fn sqc_two_csv_pickers_stay_independent_and_pdf_uses_complete_inputs(cx: &mut TestAppContext) {
+    let v = sqc_view(cx, Mode::Frequencies);
+    v.settings(cx);
+    v.calculate(cx);
+    v.frame(cx, |w, cx| {
+        w.click("paths", cx);
+        for i in [0usize, 1] {
+            w.click(("csv-columns", i), cx);
+            w.click(("csv-quick", 2usize), cx);
+            w.click(("csv-field", i), cx);
+            w.click(("csv-columns", i), cx);
+        }
+        let app = v.desktop.read(cx);
+        let config = app.export_config(app.result.as_ref().unwrap(), cx);
+        assert_eq!(config.output_columns.frequencies_5g.unwrap().len(), 1);
+        assert_eq!(config.output_columns.frequencies_lte.unwrap().len(), 1);
+    });
+    let s = v.export(cx);
+    for path in [&s.frequency_5g_file, &s.frequency_lte_file] {
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(text.starts_with('\n'));
+        assert!(text.lines().count() > 2 && !text.contains(';'));
+    }
+    v.frame(cx, |w, cx| {
+        w.click("results-pdf", cx);
+        w.click("pdf-export", cx);
+    });
+    v.settle(cx);
+    v.frame(cx, |_, cx| {
+        let app = v.desktop.read(cx);
+        assert_eq!(app.page, Page::Results, "{:?}", app.error);
+        let done = app.result.as_ref().unwrap();
+        assert_eq!(done.summary.frequency_stats.len(), 2);
+        let file = done.pdf.as_ref().unwrap().saved.as_ref().unwrap();
+        assert!(std::fs::read(file).unwrap().starts_with(b"%PDF-"));
+    });
+}
+
+#[gpui_kit::test]
+fn compact_pdf_validates_path_and_does_not_replace_an_input(cx: &mut TestAppContext) {
+    let v = View::open(cx, (990., 640.), &["meranie_5g.csv"]);
+    v.frame(cx, |w, cx| {
+        w.click(("step", 0usize), cx);
+        w.click(("mode", 0usize), cx);
+    });
+    v.settings(cx);
+    v.calculate(cx);
+    let path = v.files.path().join("meranie_5g.csv");
+    let source = std::fs::read(&path).unwrap();
+    v.frame(cx, |w, cx| {
+        assert!(w.find("results-pdf").visible());
+        w.click("results-pdf", cx);
+        replace(w, cx, "pdf-path", path.to_str().unwrap());
+        w.click("pdf-export", cx);
+    });
+    v.settle(cx);
+    v.frame(cx, |w, cx| {
+        let app = v.desktop.read(cx);
+        assert_eq!(app.page, Page::Pdf);
+        assert!(
+            app.error.as_ref().is_some_and(|s| s.contains(".pdf")),
+            "{:?}",
+            app.error
+        );
+        assert!(app.collisions.is_empty());
+        replace(
+            w,
+            cx,
+            "pdf-path",
+            path.with_extension("pdf").to_str().unwrap(),
+        );
+        w.click("pdf-export", cx);
+    });
+    v.settle(cx);
+    assert_eq!(std::fs::read(&path).unwrap(), source);
+    assert!(
+        std::fs::read(path.with_extension("pdf"))
+            .unwrap()
+            .starts_with(b"%PDF-")
+    );
+}
+
+/// A worksheet-only job has the same full map and printable tables as a CSV
+/// calculation. Adding its PDF must leave the saved workbook untouched.
+pub(super) fn check_workbook_pdf(v: &View, cx: &mut TestAppContext, path: &str, count: usize) {
+    let workbook = std::fs::read(path).unwrap();
+    let pdf = v.frame(cx, |w, cx| {
+        let done = v.desktop.read(cx).result.as_ref().unwrap();
+        assert_eq!(done.summary.overall_coverage.len(), count);
+        assert!(done.map.is_some() && done.summary.zones_file.is_empty());
+        w.click("results-pdf", cx);
+        let done = v.desktop.read(cx).result.as_ref().unwrap();
+        let target = PathBuf::from(value(&done.pdf.as_ref().unwrap().path, cx));
+        w.click("pdf-sources", cx);
+        replace(w, cx, "Organizácia", "Ukážka · Syntetické údaje");
+        replace(w, cx, "Vyhotovil / vyhotovila", "Skúšobné pracovisko");
+        w.click("pdf-export", cx);
+        target
+    });
+    v.settle(cx);
+    v.frame(cx, |w, cx| {
+        let app = v.desktop.read(cx);
+        assert_eq!(app.page, Page::Results, "{:?}", app.error);
+        assert!(!app.unsaved() && w.try_find("pdf-open").is_some());
+        assert_eq!(std::fs::read(path).unwrap(), workbook);
+        let bytes = std::fs::read(&pdf).unwrap();
+        assert!(bytes.starts_with(b"%PDF-"));
+        assert!(!bytes.windows(4).any(|s| s == b"/tmp"));
+        if let Some(target) = std::env::var_os("MEASURE_PDF_AUX_DIR") {
+            let copy = Path::new(&target).join(pdf.file_name().unwrap());
+            if !copy.exists() {
+                std::fs::copy(pdf, copy).unwrap();
+            }
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn print_and_return_keep_both_layers_zoom_and_independent_marker_styles(cx: &mut TestAppContext) {
+    let v = area_view(cx);
+    v.frame(cx, |w, cx| {
+        w.click(("overall-map", 0usize), cx);
+        w.click("map-both", cx);
+    });
+    let position = v.frame(cx, |w, cx| {
+        w.click("map-zoom-in", cx);
+        w.click("map-zoom-in", cx);
+        w.click("map-style", cx);
+        w.click(("style-shape", 2usize), cx);
+        w.click("style-raw-layer", cx);
+        w.click(("style-shape", 5usize), cx);
+        w.click(("style-less", 0usize), cx);
+        replace(w, cx, "style-hex", "#12XX00");
+        assert_eq!(w.find("style-custom").disabled(), Some(true));
+        replace(w, cx, "style-hex", "2C6FD1");
+        w.click("style-custom", cx);
+        assert_eq!(w.find("style-hex").value(), Some("#2C6FD1"));
+        w.click("style-done", cx);
+        let point = v.desktop.read(cx).map_position(0);
+        w.click("map-pdf", cx);
+        point
+    });
+    v.frame(cx, |w, cx| {
+        let app = v.desktop.read(cx);
+        let view = app.result.as_ref().unwrap().snapshot.as_ref().unwrap();
+        assert!(view.description().contains("Aspoň jedna sieť"));
+        assert!(view.description().contains("Pôvodné merania"));
+        assert!(view.counts().contains("/ 192"), "{}", view.counts());
+        assert!(!view.counts().contains("53 / 53"), "{}", view.counts());
+        w.click("pdf-edit-map", cx);
+        assert_eq!(v.desktop.read(cx).map_position(0), position);
+        w.click("map-style", cx);
+        w.click("style-raw-layer", cx);
+        assert_ne!(w.find(("style-less", 0usize)).disabled(), Some(true));
+        assert_eq!(w.find("style-hex").value(), Some("#2C6FD1"));
+        w.click("style-done", cx);
+        w.click("map-to-pdf", cx);
+        w.click("pdf-export", cx);
+    });
+    v.settle(cx);
+    v.frame(cx, |w, cx| {
+        let app = v.desktop.read(cx);
+        assert_eq!(app.page, Page::Results, "{:?}", app.error);
+        assert!(w.try_find("pdf-open").is_some());
+        if let Some(target) = std::env::var_os("MEASURE_PDF_AUX_DIR") {
+            let copy = Path::new(&target).join("spolu.pdf");
+            if !copy.exists() {
+                let file = app
+                    .result
+                    .as_ref()
+                    .unwrap()
+                    .pdf
+                    .as_ref()
+                    .unwrap()
+                    .saved
+                    .as_ref()
+                    .unwrap();
+                std::fs::copy(file, copy).unwrap();
+            }
+        }
+    });
+}

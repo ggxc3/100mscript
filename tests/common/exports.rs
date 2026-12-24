@@ -331,3 +331,44 @@ fn streamed_progress_can_cancel_a_single_csv_before_it_is_fully_loaded() {
     assert!(result.is_err() && stop.is_cancelled());
     assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
 }
+
+#[test]
+fn separate_pdf_rechecks_inputs_extensions_cancellation_and_each_overwrite() {
+    use measurements::Cancellation;
+    let dir = tempdir().unwrap();
+    let data = format!("{LTE}\n{ROW};790000000");
+    let c = config(&dir, &data);
+    let (_, _, draft) =
+        measurements::calculate_with_map(&c, &|_| {}, &Cancellation::default()).unwrap();
+    let dest = put(&dir, "previous.PDF", "previous");
+    let approved = std::slice::from_ref(&dest);
+    let bytes = b"%PDF-1.7\n";
+    let save = |approved: &[String], extra: &[String], stop: &Cancellation| {
+        draft.save_pdf(&dest, bytes, approved, extra, stop)
+    };
+    let alias = dir.path().join("input.pdf");
+    fs::hard_link(&c.file_path, &alias).unwrap();
+    assert!(draft.check_pdf(alias.to_str().unwrap(), &[]).is_err());
+    assert!(draft.check_pdf(&outputs(&c)[1], &[]).is_err());
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("alias.pdf");
+        std::os::unix::fs::symlink(&dest, &link).unwrap();
+        assert!(draft.check_pdf(link.to_str().unwrap(), &[]).is_err());
+    }
+    assert!(draft.check_pdf(&dest, &[]).unwrap());
+    assert!(save(&[], &[], &Cancellation::default()).is_err());
+    assert!(save(approved, approved, &Cancellation::default()).is_err());
+    let cancelled = Cancellation::default();
+    cancelled.cancel();
+    assert!(save(approved, &[], &cancelled).is_err());
+    assert!(
+        draft
+            .save_pdf(&dest, b"invalid", approved, &[], &Cancellation::default())
+            .is_err()
+    );
+    assert_eq!(contents(&dest), "previous");
+    save(approved, &[], &Cancellation::default()).unwrap();
+    assert_eq!(fs::read(dest).unwrap(), bytes);
+    assert_eq!(contents(&c.file_path), data);
+}

@@ -1272,7 +1272,8 @@ fn staged_output_is_retryable_and_never_implicitly_overwrites() {
     let (summary, layers, draft) =
         measurements::calculate_with_map(&c, &|_| {}, &Cancellation::default()).unwrap();
     assert_eq!(summary.unique_zones, 2);
-    assert_eq!(layers.len(), 4);
+    assert_eq!(layers.iter().filter(|l| !l.combined()).count(), 4);
+    assert_eq!(layers.iter().filter(|l| l.combined()).count(), 1);
     assert!(existing_outputs(&c).unwrap().is_empty());
     let original = process(&c);
     let expected = fs::read(&original.zones_file).unwrap();
@@ -1549,4 +1550,123 @@ fn sqc_fills_nsa_workbooks_for_station_and_area_with_a_separate_gsm_input() {
     let result = process(&c);
     assert_eq!(result.exported_zones, 1);
     assert!(!workbook(&c).is_empty());
+}
+
+#[test]
+fn any_network_counts_a_zone_once_keeps_indoor_separate_and_groups_by_village() {
+    use measurements::CoverageExport;
+    let dir = tempdir().unwrap();
+    // Two passing operators in ID 41, one passing in ID 42. The third,
+    // unvisited grid cell with 100 more residents is outside the denominator.
+    let overlap = NEXT.replace("231;01", "231;6").replace("-102", "-90");
+    let mut c = area(
+        &dir,
+        &format!("{HEAD}\n{NEXT}\n{overlap}\n{NEXT}\n{SECOND}"),
+    );
+    c.coverage.building_db = 12.;
+    let per_op = process(&c);
+    assert_eq!(per_op.coverage_stats.len(), 4);
+    let overall = &per_op.overall_coverage[0];
+    assert_eq!(
+        (
+            overall.outside,
+            overall.inside,
+            overall.zones,
+            overall.missing
+        ),
+        (2, 1, 2, 0)
+    );
+    assert_eq!(
+        (
+            overall.residents_outside,
+            overall.residents_inside,
+            overall.residents
+        ),
+        (100, 90, 100)
+    );
+    assert_eq!(
+        (
+            overall.outside_percent,
+            overall.inside_percent,
+            overall.residents_inside_percent
+        ),
+        (100., 50., Some(90.))
+    );
+    assert_eq!(per_op.municipal_coverage.len(), 2);
+    assert_eq!(per_op.municipal_coverage[0].code, "0010");
+    assert_eq!(per_op.municipal_coverage[1].totals.residents_inside, 0);
+    assert!(!contents(&per_op.stats_file).contains("Scope"));
+    let (a, b) = (contents(&per_op.zones_file), contents(&per_op.stats_file));
+    let (_, layers, draft) =
+        measurements::calculate_with_map(&c, &|_| {}, &Cancellation::default()).unwrap();
+    let map = layers.iter().find(|l| l.combined()).unwrap();
+    assert_eq!(map.points.len(), 2);
+    assert_eq!(
+        map.points[0].reading,
+        Reading::Combined {
+            measured: 2,
+            outside: 2,
+            inside: 1
+        }
+    );
+    let save = |c: &Config| {
+        draft
+            .save(c, &draft.destinations(c), &[], &Cancellation::default())
+            .unwrap();
+    };
+    save(&c);
+    assert_eq!(contents(&per_op.zones_file), a);
+    assert_eq!(contents(&per_op.stats_file), b);
+    c.coverage_export = CoverageExport::Both;
+    save(&c);
+    let rows = read(&per_op.zones_file);
+    assert_eq!(rows.len(), 10);
+    assert_eq!(row(&rows, "41", "")["Networks_inside"], "1");
+    assert_eq!(row(&rows, "41", "")["RSRP"], "");
+    assert_eq!(row(&rows, "42", "")["Scope"], "any_network");
+    assert_eq!(read(&per_op.stats_file).len(), 7);
+    c.coverage_export = CoverageExport::AnyNetwork;
+    c.output_columns.zones = Some(vec!["Outside".into(), "ID".into(), "Inside".into()]);
+    c.output_columns.stats = Some(vec!["KOD_OBEC".into(), "Scope".into(), "Residents".into()]);
+    save(&c);
+    let filtered = contents(&per_op.zones_file);
+    assert!(filtered.starts_with("ID;Outside;Inside\n"));
+    let reduced = contents(&per_op.stats_file);
+    assert!(reduced.contains("90;0010;municipality"));
+    assert_eq!(read(&per_op.zones_file).len(), 2);
+    let direct = process(&c);
+    assert_eq!(direct.exported_rows, 2);
+    assert_eq!(contents(&direct.zones_file), filtered);
+    assert_eq!(contents(&direct.stats_file), reduced);
+    assert_eq!(per_op.coverage_stats, direct.coverage_stats);
+    c.coverage.municipality_code = "0010".into();
+    let isolated = process(&c);
+    assert_eq!(isolated.overall_coverage[0].residents, 90);
+    let stats = read(&isolated.stats_file);
+    assert_eq!(stats.len(), 1);
+    assert_eq!(stats[0]["KOD_OBEC"], "0010");
+}
+
+#[test]
+fn combined_nsa_does_not_borrow_another_networks_lte_flag() {
+    let dir = tempdir().unwrap();
+    let mut c = area(&dir, FIVE);
+    c.coverage.technology = Technology::Nsa;
+    c.coverage
+        .lte
+        .input_file_paths
+        .push(put(&dir, "anchors.csv", format!("{HEAD}\n{SECOND}")));
+    c.coverage_export = measurements::CoverageExport::AnyNetwork;
+    let s = process(&c);
+    assert_eq!(s.overall_coverage[0].outside, 0);
+    assert_eq!(s.overall_coverage[0].missing, 0);
+    assert!(read(&s.zones_file).iter().all(|r| r["Outside"] == "no"));
+    fs::write(
+        &c.coverage.lte.input_file_paths[0],
+        format!("{HEAD}\n{SECOND}\n{NEXT}"),
+    )
+    .unwrap();
+    let s = process(&c);
+    assert_eq!(s.overall_coverage[0].outside, 1);
+    assert_eq!(s.overall_coverage[0].residents_outside, 90);
 }

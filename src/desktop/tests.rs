@@ -462,7 +462,14 @@ fn removing_bad_previews_and_changing_theme_does_not_reset_sources(cx: &mut Test
         w.click("color-mode", cx);
         assert_ne!(Palette::new(cx).dark, dark);
         w.click("help", cx);
-        scroll_down(w, Page::Help, cx);
+        // Help has task-specific instructions. Scroll to its footer even
+        // when the additional PDF section wraps across several lines.
+        for _ in 0..3 {
+            if w.find("about").visible() {
+                break;
+            }
+            scroll_down(w, Page::Help, cx);
+        }
         w.click("about", cx);
         assert!(v.desktop.read(cx).page == Page::About);
         w.click("back", cx);
@@ -1037,7 +1044,7 @@ fn nsa_station_protocol_requires_pairs_and_saves_only_an_xlsx(cx: &mut TestAppCo
     v.frame(cx, |w, cx| {
         assert_eq!(v.desktop.read(cx).result.as_ref().unwrap().saved.len(), 1);
         assert!(w.try_find(("copy-result", 1usize)).is_none());
-        assert!(w.try_find("results-map").is_none());
+        assert!(w.find("results-map").visible());
         assert!(w.try_find("Riadky v CSV").is_none());
         w.click("paths", cx);
         assert!(w.try_find(("output-path", 0usize)).is_none());
@@ -1315,6 +1322,7 @@ fn area_nsa_protocol_from_three_technologies_and_companion_gsm_selection(cx: &mu
     });
     let s = v.finished(cx);
     assert_eq!(s.coverage_stats.len(), 12);
+    exports::check_workbook_pdf(&v, cx, &s.workbook_file, 3);
     assert_eq!(s.exported_rows, 0);
     assert!(s.stats_file.is_empty() && s.zones_file.is_empty());
     assert_eq!(s.workbook_rows.len(), 3);
@@ -2027,7 +2035,7 @@ fn wrong_template_returns_to_correct_row_and_retains_the_other_files(cx: &mut Te
     v.settings(cx);
     v.calculate(cx);
     v.frame(cx, |w, cx| {
-        assert!(w.try_find("results-map").is_none());
+        assert!(w.find("results-map").visible());
         w.click("paths", cx);
         let input = v.files.path().join("stations.xlsx");
         replace(w, cx, "Výsledný zošit XLSX", input.to_str().unwrap());
@@ -2107,7 +2115,7 @@ fn parked_csv_and_protocol_drafts_survive_switching_closing_and_independent_save
         assert_eq!(a.flow, Flow::StationReport);
         assert_eq!(a.export_paths(cx).len(), 1);
         assert!(a.current_result(cx) && a.unsaved());
-        assert!(w.try_find("results-map").is_none());
+        assert!(w.find("results-map").visible());
         w.click("paths", cx);
     });
     let xlsx = v.export(cx);
@@ -2799,6 +2807,7 @@ fn sqc_station_protocol_uses_lte_from_the_same_file(cx: &mut TestAppContext) {
             ..
         }]
     ));
+    exports::check_workbook_pdf(&v, cx, &s.workbook_file, 1);
     let output = umya_spreadsheet::reader::xlsx::read(s.workbook_file).unwrap();
     assert_eq!(output.sheet(0).unwrap().cell("H3").unwrap().value(), "yes");
     assert_eq!(std::fs::read(main).unwrap(), romes::recording());
@@ -2851,3 +2860,4 @@ fn sqc_single_nr_scanner_requests_an_anchor_for_nsa_only(cx: &mut TestAppContext
         );
     });
 }
+mod exports;

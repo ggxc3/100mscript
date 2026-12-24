@@ -4,18 +4,25 @@ use super::*;
 use engine::{MapLayer, Marker, Reading, interval_fields};
 use gpui_kit::{
     Bounds, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PinchEvent,
-    Pixels, Point, Role, ScrollDelta, ScrollEvent, TestSupportExt, canvas, fill, point, size,
+    Pixels, Point, Role, ScrollDelta, ScrollEvent, TestSupportExt, canvas as gpui_canvas, fill,
+    point, size,
 };
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
 
+mod appearance;
 mod basemap;
 mod camera;
+mod canvas;
+use self::canvas::{Builder, InkPath, Medium, Painter};
 mod measurements;
 mod paint;
 mod panel;
+mod symbols;
+pub(super) use paint::Snapshot;
+use symbols::{Key, Style};
 mod reference;
 mod route;
 mod time;
@@ -39,12 +46,17 @@ enum Stage {
 }
 
 pub(super) struct MapState {
+    style: Style,
+    editing_style: bool,
+    style_raw: bool,
+    selected_color: Option<Key>,
     stage: Stage,
     back: Page,
     cut: Option<time::Selection>,
     inspect_raw: bool,
     camera: Camera,
     frame: Rc<Cell<Frame>>,
+    label_widths: Rc<RefCell<canvas::Widths>>,
     drag: Option<Drag>,
     atlas: Rc<RefCell<basemap::Atlas>>,
     tunnels: bool,
@@ -64,12 +76,17 @@ pub(super) struct MapState {
 impl Default for MapState {
     fn default() -> Self {
         Self {
+            style: Default::default(),
+            editing_style: false,
+            style_raw: false,
+            selected_color: None,
             stage: Stage::Raw,
             back: Page::Files,
             cut: None,
             inspect_raw: true,
             camera: Camera::default(),
             frame: Default::default(),
+            label_widths: Default::default(),
             drag: None,
             atlas: Default::default(),
             tunnels: true,
@@ -162,6 +179,39 @@ impl Plot {
             extent,
         })
     }
+    fn description(&self) -> String {
+        let mut parts = vec![];
+        let layer = &self.layers[self.layer];
+        if let Some(tech) = layer.technology {
+            parts.push(tech.to_string());
+        }
+        if layer.combined() {
+            parts.push("Aspoň jedna sieť".to_owned());
+        } else {
+            let key = format!("{}/{}", layer.mcc, layer.mnc);
+            let name = match (layer.mcc.parse(), layer.mnc.parse()) {
+                (Ok(mcc), Ok(mnc)) => network((mcc, mnc)),
+                _ => key.clone(),
+            };
+            parts.push(if name == key {
+                key
+            } else {
+                format!("{name} ({key})")
+            });
+        }
+        if self.task.is_coverage() {
+            parts.push(
+                if self.indoor {
+                    "interiér"
+                } else {
+                    "exteriér"
+                }
+                .to_owned(),
+            );
+        }
+        parts.join("  ·  ")
+    }
+
     fn points(&self) -> &[Marker] {
         &self.layers[self.layer].points
     }
@@ -203,7 +253,7 @@ impl Plot {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Outcome {
     Good,
     Partial,
@@ -224,7 +274,18 @@ impl Outcome {
     fn of(reading: Reading, filters: bool, indoor: bool) -> Self {
         match reading {
             Reading::Generated => Self::Gap,
-            Reading::Coverage {
+            Reading::Combined { measured: 0, .. } => Self::Gap,
+            Reading::Combined {
+                outside, inside, ..
+            } => {
+                if (if indoor { inside } else { outside }) > 0 {
+                    Self::Good
+                } else {
+                    Self::Poor
+                }
+            }
+            Reading::Indication { outside, inside }
+            | Reading::Coverage {
                 outside, inside, ..
             } => {
                 if if indoor { inside } else { outside } {
@@ -275,14 +336,27 @@ impl Desktop {
     }
     pub(super) fn open_map(&mut self, from: Page, cx: &mut Cx) {
         self.map.back = from;
+        self.map.editing_style = false;
         self.map.camera.moved = false;
-        let stage = if from == Page::Results && self.plot().is_some() {
+        if matches!(from, Page::Results | Page::Pdf) && self.restore_view(cx) {
+            return;
+        }
+        let stage = if matches!(from, Page::Results | Page::Pdf) && self.plot().is_some() {
             Stage::Results
         } else {
             Stage::Raw
         };
         self.switch_stage(stage, cx);
     }
+    pub(super) fn escape_map(&mut self, cx: &mut Cx) {
+        if self.map.editing_style {
+            self.map.editing_style = false;
+            cx.notify();
+        } else {
+            self.close_map(cx);
+        }
+    }
+
     pub(super) fn close_map(&mut self, cx: &mut Cx) {
         if !self.cancel_time_pick(cx) {
             self.navigate(self.map.back, cx);
@@ -298,6 +372,7 @@ impl Desktop {
         self.map.drag = None;
         self.map.preview.selected = None;
         self.map.stage = stage;
+        self.map.selected_color = None;
         self.map.inspect_raw = stage == Stage::Raw;
         self.load_map_inputs(cx);
         if self.map.reader.is_none() {
@@ -445,7 +520,11 @@ impl Desktop {
         let xy = view.world(point);
         // Prefer a nearer symbol. Consecutive clicks at an identical
         // location cycle all coincident rows, including the result marker.
-        let mut distance = 15_f32;
+        let style = self.map.style;
+        let reach = 15_f32
+            .max(style.raw.hit_radius())
+            .max(style.results.hit_radius());
+        let mut distance = reach;
         let mut hits = vec![];
         let mut test = |location, raw, i| {
             let at = view.screen(location);
@@ -453,6 +532,14 @@ impl Desktop {
                 return;
             }
             let d = screen_distance(at, point);
+            let radius = if raw {
+                style.raw.hit_radius()
+            } else {
+                style.results.hit_radius()
+            };
+            if d > radius.max(15.) {
+                return;
+            }
             if d + 0.01 < distance {
                 hits.clear();
                 distance = d;
@@ -464,7 +551,7 @@ impl Desktop {
         if self.map.stage != Stage::Results
             && let Some(raw) = &self.map.raw
         {
-            let near = Extent { min: xy, max: xy }.pad(16. / view.scale);
+            let near = Extent { min: xy, max: xy }.pad(f64::from(reach + 1.) / view.scale);
             raw.visit(near, |i, p| test((p.east, p.north), true, i));
         }
         let mut cell = None;
@@ -523,6 +610,12 @@ impl Desktop {
 }
 
 impl Plot {
+    pub(super) fn find_combined(&self, technology: &str) -> Option<usize> {
+        self.layers
+            .iter()
+            .position(|l| l.combined() && l.technology == Some(technology))
+    }
+
     pub(super) fn find_layer(&self, stats: &engine::CoverageStats) -> Option<usize> {
         self.layers.iter().position(|layer| {
             layer.technology == Some(&stats.technology)
@@ -532,6 +625,27 @@ impl Plot {
     }
 }
 impl Desktop {
+    /// With no user-selected view, the initial PDF shows the main technology
+    /// and matches the scope of its tables. A chosen view always takes priority.
+    pub(super) fn default_pdf_layer(&mut self, scope: engine::CoverageExport) {
+        if self.page == Page::Map {
+            return;
+        }
+        let Some(done) = &mut self.result else { return };
+        if done.snapshot.is_some() || !done.task().is_coverage() {
+            return;
+        }
+        let primary = done.config().coverage.technology.label();
+        if let Some(plot) = &mut done.map
+            && let Some(layer) = plot.layers.iter().position(|l| {
+                l.technology == Some(primary)
+                    && l.combined() == (scope != engine::CoverageExport::Operators)
+            })
+        {
+            plot.choose_layer(layer);
+        }
+    }
+
     pub(super) fn set_indoor(&mut self, indoor: bool) {
         self.indoor = indoor;
         if let Some(plot) = self.plot_mut() {
@@ -543,6 +657,9 @@ impl Desktop {
             && layer < plot.layers.len()
         {
             plot.choose_layer(layer);
+            if let Some(done) = &mut self.result {
+                done.snapshot = None;
+            }
             self.navigate(Page::Map, cx);
         }
     }

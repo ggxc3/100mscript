@@ -75,7 +75,7 @@ impl Atlas {
 }
 
 impl Shading {
-    pub(super) fn paint(&self, view: View, w: &mut Window) {
+    pub(super) fn paint(&self, view: View, w: &mut Painter) {
         for (&(level, x, y), tile) in self.tiles.iter().rev() {
             let Some(image) = tile else { continue };
             let side = if level == OVERVIEW {
@@ -87,14 +87,7 @@ impl Shading {
             let end = view.screen((f64::from(x + 1) * side, f64::from(y) * side));
             let bounds = Bounds::new(at, size(end.x - at.x, end.y - at.y));
             // An unavailable GPU texture must never hide the vector map.
-            let _ = w.paint_image(
-                view.frame,
-                bounds,
-                Default::default(),
-                image.clone(),
-                0,
-                false,
-            );
+            w.texture(view.frame, bounds, image);
         }
     }
 }

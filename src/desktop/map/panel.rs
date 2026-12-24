@@ -4,7 +4,7 @@ use gpui_kit::component::{
     scroll::ScrollableElement,
 };
 use std::collections::BTreeSet;
-fn legend(plot: &Plot, p: Palette) -> Div {
+pub(super) fn entries(plot: &Plot) -> &'static [(Outcome, &'static str)] {
     use Outcome::*;
     let entries: &[(Outcome, &str)] =
         if !matches!(plot.current().reading, Reading::Frequencies { .. }) {
@@ -22,36 +22,81 @@ fn legend(plot: &Plot, p: Palette) -> Div {
         } else {
             &[(Measured, "Merania bez kontroly filtrov")]
         };
+    entries
+}
+fn legend_entry(
+    stamp: symbols::Stamp,
+    color: Hsla,
+    mark: Option<Outcome>,
+    text: impl Into<SharedString>,
+    p: Palette,
+) -> Div {
+    row()
+        .gap_2()
+        .child(
+            gpui_canvas(
+                |_, _, _| (),
+                move |bounds, _, w, cx| {
+                    stamp.draw(
+                        &mut Painter::Screen(w, cx, None),
+                        bounds.center(),
+                        color,
+                        p,
+                        mark,
+                        false,
+                    )
+                },
+            )
+            .size(px(15.)),
+        )
+        .child(note(text, p))
+}
+
+fn legend(plot: &Plot, p: Palette, style: Style) -> Div {
+    let stamp = style
+        .results
+        .stamp(6.5, plot.segmented || plot.task == Mode::Points)
+        .legend();
     let mut list = row().gap_4().flex_wrap();
-    for &(outcome, text) in entries {
-        let color = outcome.color(p);
-        list = list.child(
-            row()
-                .gap_2()
-                .child(
-                    row()
-                        .justify_center()
-                        .size(px(13.))
-                        .rounded_full()
-                        .bg(color)
-                        .when(matches!(outcome, Good), |v| {
-                            v.child(div().rounded_full().size(px(4.)).bg(p.bg))
-                        })
-                        .when(matches!(outcome, Poor), |v| {
-                            v.child(div().w(px(7.)).h(px(2.)).bg(p.bg))
-                        })
-                        .when(matches!(outcome, Gap), |v| {
-                            v.bg(p.bg).border_2().border_color(color)
-                        }),
-                )
-                .child(note(text, p)),
-        );
+    for &(outcome, text) in entries(plot) {
+        let mark = (style.marks || outcome == Outcome::Gap).then_some(outcome);
+        list = list.child(legend_entry(
+            stamp,
+            style.outcome(outcome, p),
+            mark,
+            text,
+            p,
+        ));
     }
     list
 }
 
 fn describe(m: Marker, plot: &Plot) -> (String, String) {
     match m.reading {
+        Reading::Indication { outside, inside } => (
+            if if plot.indoor { inside } else { outside } {
+                "Vyhovuje"
+            } else {
+                "Nevyhovuje"
+            }
+            .to_owned(),
+            "Hodnotí sa vyhovujúca bunka LTE s indikáciou NR pre túto sieť.".to_owned(),
+        ),
+        Reading::Combined { measured: 0, .. } => (
+            "Bez meraní".into(),
+            "Na tomto mieste nemá meranie žiadna sieť.".into(),
+        ),
+        Reading::Combined {
+            measured,
+            outside,
+            inside,
+        } => {
+            let n = if plot.indoor { inside } else { outside };
+            (
+                (if n > 0 { "Pokryté" } else { "Nepokryté" }).into(),
+                format!("Vyhovujúce siete · {n} z {measured} meraných"),
+            )
+        }
         Reading::Signal { rsrp, sinr, good } => {
             let quality = sinr
                 .map(|q| format!("    SINR  {q:.2} dB"))
@@ -249,9 +294,31 @@ impl Desktop {
             }
         };
         let (status, data) = describe(m, plot);
-        let color = Outcome::of(m.reading, plot.filters, plot.indoor).color(p);
+        let color = self
+            .map
+            .style
+            .outcome(Outcome::of(m.reading, plot.filters, plot.indoor), p);
 
         let mut lines = vec![data];
+        if matches!(m.reading, Reading::Combined { .. }) {
+            let active = &plot.layers[plot.layer];
+            let names = plot
+                .layers
+                .iter()
+                .filter(|l| l.technology == active.technology && !l.combined())
+                .filter_map(|l| {
+                    let idx = l.points.binary_search_by_key(&m.cell, |p| p.cell).ok()?;
+                    matches!(
+                        Outcome::of(l.points[idx].reading, plot.filters, plot.indoor),
+                        Outcome::Good
+                    )
+                    .then(|| format!("{}/{}", l.mcc, l.mnc))
+                })
+                .collect::<Vec<_>>();
+            if !names.is_empty() {
+                lines.push(format!("Vyhoveli · {}", names.join(", ")));
+            }
+        }
         if let Some((_, residents)) = m.detail.area {
             lines.push(format!("Obyvatelia zóny · {residents}"));
         }
@@ -374,7 +441,11 @@ impl Desktop {
                 gps: format!("{:.7}, {:.7}", m.latitude, m.longitude),
                 index: raw.selected,
                 count: raw.visible.len,
-                color: Outcome::Measured.color(p),
+                color: if self.map.signal && self.map.stage == Stage::Raw {
+                    self.map.style.power(m.power, p)
+                } else {
+                    self.map.style.ink(Key::Raw, p)
+                },
             },
             p,
             cx,
@@ -536,18 +607,37 @@ impl Desktop {
         let p = Palette::new(cx);
         let mut layers = col().gap_1();
         for (i, layer) in plot.layers.iter().enumerate() {
-            let name = match (layer.mcc.parse(), layer.mnc.parse()) {
-                (Ok(mcc), Ok(mnc)) => network((mcc, mnc)),
-                _ => format!("{}/{}", layer.mcc, layer.mnc),
+            let name = if layer.combined() {
+                "Aspoň jedna sieť".to_owned()
+            } else {
+                match (layer.mcc.parse(), layer.mnc.parse()) {
+                    (Ok(mcc), Ok(mnc)) => network((mcc, mnc)),
+                    _ => format!("{}/{}", layer.mcc, layer.mnc),
+                }
             };
-            let id = format!("{}/{}", layer.mcc, layer.mnc);
+            let id = if layer.combined() {
+                "Spolu".into()
+            } else {
+                format!("{}/{}", layer.mcc, layer.mnc)
+            };
             let tech = layer.technology.unwrap_or("");
             let stats = self.result.as_ref().and_then(|done| {
-                done.summary.coverage_stats.iter().find(|stats| {
-                    stats.technology == tech
-                        && stats.mcc.to_string() == layer.mcc
-                        && stats.mnc.to_string() == layer.mnc
-                })
+                if layer.combined() {
+                    return done
+                        .summary
+                        .overall_coverage
+                        .iter()
+                        .find(|s| s.technology == tech);
+                }
+                done.summary
+                    .coverage_stats
+                    .iter()
+                    .find(|stats| {
+                        stats.technology == tech
+                            && stats.mcc.to_string() == layer.mcc
+                            && stats.mnc.to_string() == layer.mnc
+                    })
+                    .map(|s| &s.totals)
             });
             let (good, percent, missing) = stats.map_or_else(
                 || (id.clone(), tech.to_uppercase(), false),
@@ -650,6 +740,7 @@ impl Desktop {
         let target = match self.map.back {
             _ if self.map.cut.is_some() => "Zrušiť výber",
             Page::Results => "Späť na výsledky",
+            Page::Pdf => "Späť k protokolu",
             Page::Review => "Späť na kontrolu",
             Page::Files => "Späť na súbory",
             _ => "Späť",
@@ -852,7 +943,12 @@ impl Desktop {
                     .small()
                     .disabled(disable)
                     .tooltip(tip)
-                    .on_click(cx.listener(move |a, _, _, cx| a.switch_stage(stage, cx)));
+                    .on_click(cx.listener(move |a, _, w, cx| {
+                        a.switch_stage(stage, cx);
+                        if a.map.editing_style {
+                            a.sync_color(w, cx);
+                        }
+                    }));
                 bar = bar.child(if stage == map.stage {
                     button.primary()
                 } else {
@@ -940,6 +1036,7 @@ impl Desktop {
                     |v| v.child(chip(p.subtle, "Bez času", p)),
                 );
         }
+        let raw_stamp = self.map.style.raw.stamp(6.5, true).legend();
         if self.map.stage == Stage::Raw {
             let mut list = row().gap_3().flex_wrap();
             if self.map.signal {
@@ -951,10 +1048,22 @@ impl Desktop {
                     (Some(-90.), "od −90"),
                     (None, "bez údaja"),
                 ] {
-                    list = list.child(chip(paint::power_color(n, p), title, p));
+                    list = list.child(legend_entry(
+                        raw_stamp,
+                        self.map.style.power(n, p),
+                        None,
+                        title,
+                        p,
+                    ));
                 }
             } else {
-                list = list.child(chip(Outcome::Measured.color(p), "Pôvodné body", p));
+                list = list.child(legend_entry(
+                    raw_stamp,
+                    self.map.style.ink(Key::Raw, p),
+                    None,
+                    "Pôvodné body",
+                    p,
+                ));
             }
             return list.child(spring()).child(
                 Button::new("map-power")
@@ -966,8 +1075,11 @@ impl Desktop {
                         "Podľa výkonu"
                     })
                     .tooltip("Farebná stupnica slúži iba na zobrazenie výkonu")
-                    .on_click(cx.listener(|a, _, _, cx| {
+                    .on_click(cx.listener(|a, _, w, cx| {
                         a.map.signal = !a.map.signal;
+                        if a.map.editing_style {
+                            a.sync_color(w, cx);
+                        }
                         cx.notify();
                     })),
             );
@@ -978,7 +1090,7 @@ impl Desktop {
         row()
             .gap_3()
             .flex_wrap()
-            .child(legend(plot, p))
+            .child(legend(plot, p, self.map.style))
             .when(self.map.stage == Stage::Both, |v| {
                 let source = self
                     .map
@@ -987,7 +1099,13 @@ impl Desktop {
                     .and_then(|r| r.network)
                     .map(|(a, b)| format!("Merania · {a} / {b}"))
                     .unwrap_or_else(|| "Merania · všetky siete".into());
-                v.child(chip(Outcome::Measured.color(p), source, p))
+                v.child(legend_entry(
+                    raw_stamp,
+                    self.map.style.ink(Key::Raw, p),
+                    None,
+                    source,
+                    p,
+                ))
             })
     }
 
@@ -1133,7 +1251,13 @@ impl Desktop {
                     .id("map-details")
                     .flex_1()
                     .min_h_0()
-                    .child(col().p(pad).flex_shrink_0().child(self.map_details(p, cx)))
+                    .child(col().p(pad).flex_shrink_0().child(
+                        if self.map.editing_style && self.map.cut.is_none() {
+                            self.appearance(p, cx)
+                        } else {
+                            self.map_details(p, cx)
+                        },
+                    ))
                     .overflow_y_scrollbar(),
             )
             .when_some(self.map.cut.as_ref(), |v, cut| {
@@ -1156,28 +1280,63 @@ impl Desktop {
                     ),
                 )
             })
-            .when(self.map.stage != Stage::Raw && self.result.is_some(), |v| {
-                v.child(
-                    col().p_3().border_t_1().border_color(p.line).child(
-                        action(
-                            "map-export",
-                            Glyph::Download,
-                            if self.current_result(cx) {
-                                "Uložiť výsledky"
-                            } else {
-                                "Uložiť pôvodný výpočet"
-                            },
-                        )
-                        .large()
-                        .primary()
-                        .w_full()
-                        .on_click(cx.listener(|a, _, _, cx| {
-                            a.navigate(Page::Results, cx);
-                            a.navigate(Page::Output, cx);
-                        })),
-                    ),
-                )
-            });
+            .when(
+                self.map.cut.is_none()
+                    && self.result.is_some()
+                    && (self.map.stage != Stage::Raw
+                        || (matches!(self.map.back, Page::Results | Page::Pdf)
+                            && self
+                                .result
+                                .as_ref()
+                                .is_some_and(|r| self.same_import(r, cx)))),
+                |v| {
+                    let mut actions = col().gap_2().p_3().border_t_1().border_color(p.line);
+                    if self.map.back == Page::Pdf {
+                        actions = actions.child(
+                            action("map-to-pdf", Glyph::Check, "Použiť mapu v PDF")
+                                .primary()
+                                .large()
+                                .w_full()
+                                .disabled(self.map.reader.is_some())
+                                .on_click(cx.listener(|a, _, _, cx| {
+                                    a.include_map();
+                                    a.navigate(Page::Pdf, cx)
+                                })),
+                        );
+                    } else {
+                        actions = actions.child(
+                            self.pdf_button("map-pdf", cx)
+                                .w_full()
+                                .disabled(self.map.reader.is_some()),
+                        );
+                        if self.map.stage != Stage::Raw {
+                            actions = actions.child(
+                                action(
+                                    "map-export",
+                                    Glyph::Download,
+                                    if !self.current_result(cx) {
+                                        "Uložiť pôvodný výpočet"
+                                    } else if self.reporting() {
+                                        "Uložiť XLSX"
+                                    } else {
+                                        "Uložiť výsledky"
+                                    },
+                                )
+                                .large()
+                                .primary()
+                                .w_full()
+                                .on_click(cx.listener(
+                                    |a, _, _, cx| {
+                                        a.navigate(Page::Results, cx);
+                                        a.navigate(Page::Output, cx);
+                                    },
+                                )),
+                            );
+                        }
+                    }
+                    v.child(actions)
+                },
+            );
         let body = col()
             .flex_1()
             .min_h_0()

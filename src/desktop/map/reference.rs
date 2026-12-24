@@ -229,6 +229,7 @@ impl Desktop {
 
 /// A cheap snapshot for one GPUI frame. Share the immutable definition on
 /// the heap, independently of the running task and its cancellation token.
+#[derive(Clone)]
 pub(super) struct Outlines {
     pub square: Option<f64>,
     pub grid: Option<Arc<ReferenceGrid>>,
@@ -244,12 +245,13 @@ impl From<&Preview> for Outlines {
     }
 }
 impl Outlines {
-    pub fn draw(&self, raw: Option<&Raw>, view: View, p: Palette, w: &mut Window) {
+    pub fn draw(&self, raw: Option<&Raw>, view: View, p: Palette, w: &mut Painter, style: Style) {
+        let color = style.ink(Key::Reference, p);
         let size = self.square.unwrap_or(100.);
         if view.scale * size < MIN_SPAN {
             return;
         }
-        let mut shape = PathBuilder::stroke(px(1.25));
+        let mut shape = w.medium().stroke(f32::from(style.line) + 0.25, false);
         let clip = view.extent();
         if let Some(grid) = &self.grid {
             grid.visit(clip.min, clip.max, |cell| {
@@ -263,17 +265,19 @@ impl Outlines {
                 }
             });
         }
-        if let Ok(path) = shape.build() {
-            w.paint_path(path, p.ink.opacity(0.53));
+        if let Some(path) = shape.build() {
+            w.paint_path(path, color.opacity(0.53));
         }
-        if let Some(cell) = self.selected {
+        if style.highlight
+            && let Some(cell) = self.selected
+        {
             let corners = cell.outline();
             for (mut path, color) in [
-                (PathBuilder::fill(), p.ink.opacity(0.1)),
-                (PathBuilder::stroke(px(2.4)), p.ink),
+                (w.medium().fill(), color.opacity(0.1)),
+                (w.medium().stroke(f32::from(style.line) + 1.4, false), color),
             ] {
                 if polygon(&mut path, &corners, view)
-                    && let Ok(path) = path.build()
+                    && let Some(path) = path.build()
                 {
                     w.paint_path(path, color);
                 }

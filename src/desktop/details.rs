@@ -140,6 +140,9 @@ impl Desktop {
                     .child(note(paths[0].clone(), p).truncate().text_ellipsis_middle()),
             );
         }
+        if done.task().is_coverage() {
+            v = v.child(self.csv_scope(done, p, cx));
+        }
         for (i, title) in self.output_labels().into_iter().enumerate() {
             v = v.child(
                 col()
@@ -151,7 +154,7 @@ impl Desktop {
                         } else if i == 0 {
                             "Podrobné výsledky CSV"
                         } else {
-                            "Súhrn podľa sietí CSV"
+                            "Súhrn pokrytia CSV"
                         }
                     )))
                     .child(
@@ -187,7 +190,8 @@ impl Desktop {
                                 self.copy_button(("copy-output", i), paths[i].clone(), cx)
                                     .small(),
                             ),
-                    ),
+                    )
+                    .child(self.csv_selection(done, i, p, cx)),
             );
         }
         v
@@ -257,8 +261,8 @@ impl Desktop {
             )))
             .child(note("Merania mobilných sietí sa vyhodnocujú priamo na tomto počítači.", p))
             .child(rule(p))
-            .child(page_title("Mapa", "V režime Spolu vidíte modré body pôvodných meraní nad výsledkom vybranej siete. Koliesko približuje, ťahanie posúva, kláves 0 zobrazí všetky body. Freemap Slovensko je v aplikácii a funguje bez internetu. Pri priblížení uvidíte aj budovy a vrstevnice. Nad mapou môžete skryť názvy alebo zvýraznenie tunelov.", p))
-            .child(page_title("Časový výrez na mape", "V časti Čas zvoľte Vybrať na mape. Kliknite na dva body alebo na fialovo označený tunel. Ak pri portáloch nájdeme vhodné GPS body, navrhneme oba časy. Skontrolujte prejazd a potvrďte výber. Pri ďalšom výpočte sa čas vynechá vo všetkých sieťach, na trase celé dotknuté úseky.", p))
+            .child(page_title("Mapa", "V režime Spolu vidíte pôvodné merania nad výsledkom vybranej siete. Koliesko približuje, ťahanie posúva, kláves 0 zobrazí všetky body. Freemap Slovensko je v aplikácii a funguje bez internetu. Pri priblížení uvidíte aj budovy a vrstevnice. Nad mapou môžete skryť názvy alebo zvýraznenie tunelov.", p))
+            .child(page_title("Časový výrez na mape", "V časti Čas zvoľte Vybrať na mape. Kliknite na dva body alebo na označený tunel. Ak pri portáloch nájdeme vhodné GPS body, navrhneme oba časy. Skontrolujte prejazd a potvrďte výber. Pri ďalšom výpočte sa čas vynechá vo všetkých sieťach, na trase celé dotknuté úseky.", p))
             .child(
                 Button::new("about-basemap")
                     .ghost()
@@ -272,8 +276,14 @@ impl Desktop {
             .child(page_title("Pôvodné zóny", "Zachovávajú pôvodný formát CSV, výber podľa kanála a PCI, voliteľné dopĺňanie prázdnych úsekov aj časovú synchronizáciu NSA.", p))
             .child(page_title("Frekvencie LTE + 5G", "Vyberie najsilnejšie meranie pre každú fyzickú frekvenciu v Hz. BW určuje odchýlku na každú stranu v MHz. Výsledky uloží osobitne pre LTE a 5G.", p))
             .child(rule(p))
+            .child(page_title("Aspoň jedna sieť", "Pri každej technológii sa miesto započíta raz, ak v ňom vyhovie jedna alebo viac sietí. Exteriér a interiér sa hodnotia zvlášť. Pri obciach sa počítajú len navštívené zóny a ich obyvatelia.", p))
+            .child(page_title("Stĺpce CSV", "Po výpočte vyberte Uložiť výsledky. V každom CSV zvoľte Vybrať stĺpce. Výber sa dá kedykoľvek zmeniť a uložiť znova. Šablóny XLSX majú pevné bunky.", p))
+            .child(page_title("Protokol PDF", "Na mape vyberte vrstvu a priblíženie. Vo Vzhľade zmeňte značky, farby a hranice zón. Tlačidlom Protokol PDF uložíte tabuľky, aktuálnu mapu a podmienky vyhodnotenia.", p))
             .child(note(shortcuts, p))
             .child(note("Jakub Vysocan  ·  Rust a GPUI", p))
+            .child(rule(p))
+            .child(section("Písmo Inter v protokoloch PDF"))
+            .child(note(include_str!("../../assets/fonts/Inter-LICENSE"), p))
     }
 }
 
@@ -348,7 +358,7 @@ impl Desktop {
         let guides = [
             (
                 "Čo vybrať na začiatku?",
-                "Pre mapu a dve CSV zvoľte Zóny a merania. Na vyplnenie Excelu zvoľte priamo Protokoly. Vždy začnite pôvodnými meraniami z prístroja. Cez Výber úlohy môžete prepnúť postup a vrátiť sa k rozpracovaným vstupom.",
+                "Pre dve CSV zvoľte Zóny a merania. Na vyplnenie Excelu zvoľte Protokoly. V oboch postupoch môžete z výsledkov otvoriť mapu a uložiť Protokol PDF. Začnite pôvodnými meraniami z prístroja.",
             ),
             (
                 "Ako vyzerá mriežka územia?",
@@ -379,7 +389,9 @@ impl Desktop {
             }
             v = v.child(col().gap_1().child(section(title)).child(note(details, p)));
         }
-        v.child(rule(p))
+        v.child(section("Ako odovzdať výsledky s mapou?"))
+            .child(note("Pri pokrytí zvoľte Aspoň jedna sieť alebo konkrétneho operátora. Na mape nastavte výrez a cez Vzhľad upravte farby a značky. Vyberte Protokol PDF, skontrolujte vrstvu a zvoľte Uložiť PDF. Tabuľky zahrnú celý výpočet. Počty pri mape platia pre výrez.",p))
+            .child(rule(p))
             .child(section("Pojmy v meraniach"))
             .child(note("MCC je kód krajiny a MNC je kód mobilnej siete. Napríklad 231/1 je Orange. PCI označuje rádiovú bunku na danej frekvencii. RSRP je sila signálu a SINR jeho kvalita oproti šumu a rušeniu.", p))
             .child(note("5G SA hodnotí samotné 5G. Pri 5G NSA musí dostupnosť 5G potvrdiť aj LTE s príznakom NR. Konkrétny spôsob závisí od zvolenej úlohy.", p))

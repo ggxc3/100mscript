@@ -11,6 +11,8 @@
 *_filters.csv
 *_frequencies_lte.csv
 *_frequencies_5g.csv
+*_protokol.pdf
+/output/pdf/
 
 # Local development tools
 .DS_Store

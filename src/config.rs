@@ -2,6 +2,42 @@ use super::*;
 use serde::{Deserialize, Serialize};
 pub type Names = HashMap<String, String>;
 
+/// Selection is applied only to the exported copy, in original column order.
+/// None keeps all columns. Some([]) is a validation error, never a blank file.
+#[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OutputColumns {
+    pub zones: Option<Vec<String>>,
+    pub stats: Option<Vec<String>>,
+    pub frequencies_5g: Option<Vec<String>>,
+    pub frequencies_lte: Option<Vec<String>>,
+}
+
+impl OutputColumns {
+    pub fn for_task(&self, task: Mode) -> [&Option<Vec<String>>; 2] {
+        if task == Mode::Frequencies {
+            [&self.frequencies_5g, &self.frequencies_lte]
+        } else {
+            [&self.zones, &self.stats]
+        }
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq, Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoverageExport {
+    #[default]
+    Operators,
+    AnyNetwork,
+    Both,
+}
+
+impl CoverageExport {
+    pub(crate) fn includes(self, combined: bool) -> bool {
+        self == Self::Both || combined == (self == Self::AnyNetwork)
+    }
+}
+
 // Treat null as an empty collection in saved configurations. Filter lists
 // keep the distinction between null (discover) and [] (disable).
 fn nullable<'de, D, T>(d: D) -> Result<T, D::Error>
@@ -174,6 +210,8 @@ pub struct Config {
     pub custom_operators: Vec<CustomOperator>,
     pub filter_paths: Option<Vec<String>>,
     pub output_suffix: String,
+    pub output_columns: OutputColumns,
+    pub coverage_export: CoverageExport,
     pub output_zones_file_path: String,
     pub output_stats_file_path: String,
     pub mobile_mode_enabled: bool,
@@ -189,6 +227,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             mode: None,
+            output_columns: OutputColumns::default(),
+            coverage_export: CoverageExport::default(),
             coverage: CoverageOptions::default(),
             sqc_technology: Default::default(),
             encoding_overrides: Default::default(),
@@ -283,9 +323,29 @@ pub enum WorkbookRow {
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 pub struct CoverageStats {
-    pub technology: String,
     pub mcc: u16,
     pub mnc: u16,
+    #[serde(flatten)]
+    pub totals: CoverageTotals,
+}
+
+impl std::ops::Deref for CoverageStats {
+    type Target = CoverageTotals;
+    fn deref(&self) -> &Self::Target {
+        &self.totals
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+pub struct MunicipalCoverage {
+    pub code: String,
+    #[serde(flatten)]
+    pub totals: CoverageTotals,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+pub struct CoverageTotals {
+    pub technology: String,
     pub zones: usize,
     pub missing: usize,
     pub outside: usize,
@@ -350,6 +410,11 @@ pub struct FrequencyStats {
 pub struct Summary {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub coverage_stats: Vec<CoverageStats>,
+    /// One union per technology. No fictitious MCC/MNC and no cross-technology pairing.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub overall_coverage: Vec<CoverageTotals>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub municipal_coverage: Vec<MunicipalCoverage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diagnostics: Option<Diagnostics>,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -416,6 +481,8 @@ impl Config {
             .workbook_path
             .clone_from(&other.coverage.workbook_path);
         candidate.output_suffix.clone_from(&other.output_suffix);
+        candidate.output_columns.clone_from(&other.output_columns);
+        candidate.coverage_export = other.coverage_export;
         &candidate == other
     }
 }

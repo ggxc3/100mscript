@@ -2,7 +2,7 @@
 
 [Začiatok](../README.md) · [Pokrytie](pokrytie.md) · [Pôvodné zóny a frekvencie](spracovanie.md)
 
-Pre mapu zvoľte na úvode **Zóny a merania**. Pri protokoloch môžete vybrať čas priamo nad ich vlastnými meraniami cez **Čas → Vybrať na mape**. V kroku **Súbory** použite **Ukázať na mape** (pri menšom okne **Mapa**). CSV alebo [SQC](sqc.md) môžete pretiahnuť aj priamo na mapu. Pri CSV stačia na základnú kontrolu dva stĺpce GPS. Ak úloha využíva obe technológie z jedného SQC, v zozname meraní ich odlíšite podľa označenia LTE a 5G NR. Otvorenie mapy nič neexportuje.
+Mapu nájdete v **Zónach a meraniach** aj vo **Výsledkoch** protokolu obce a stanovíšť. Pri protokoloch môžete vybrať čas priamo nad ich vlastnými meraniami cez **Čas → Vybrať na mape**. V kroku **Súbory** použite **Ukázať na mape** (pri menšom okne **Mapa**). CSV alebo [SQC](sqc.md) môžete pretiahnuť aj priamo na mapu. Pri CSV stačia na základnú kontrolu dva stĺpce GPS. Ak úloha využíva obe technológie z jedného SQC, v zozname meraní ich odlíšite podľa označenia LTE a 5G NR. Otvorenie mapy nič neexportuje.
 
 | Pohľad | Čo skontroluješ |
 |---|---|
@@ -11,6 +11,17 @@ Pre mapu zvoľte na úvode **Zóny a merania**. Pri protokoloch môžete vybrať
 | **Spolu** | Kde sa voči výsledkom nachádzajú pôvodné merania. Modré body vyberáš v časti **Vstupné CSV**. Zvolená sieť výsledku sa tým nemení. |
 
 V kroku **Výsledky** vyberte riadok siete alebo **Pozrieť na mape**. Odtiaľ môžete prepnúť na **Spolu**. Ak je tlačidlo nedostupné, skontroluj, či výpočet vytvoril aspoň jeden bod a či sa nezmenili vstupné súbory alebo mapovanie stĺpcov. Po úprave CSV na disku použi kruhovú šípku pri nadpise a výpočet zopakuj. Aplikácia pri čítaní porovnáva cesty, nastavenia importu, veľkosť a čas poslednej úpravy súborov. Zmeny obsahu so zachovanou veľkosťou a časom úpravy takto nemusí rozpoznať.
+
+## Ako upraviť mapu pre protokol
+
+1. V **Výsledkoch** použite **Na mape** pri položke [Aspoň jedna sieť](pokrytie.md#aspoň-jedna-sieť) alebo vyberte konkrétneho operátora. Skontrolujte technológiu a voľbu **Vonku** alebo **Vnútri**. Prepínač **Spolu** ukazuje pôvodné merania nad vrstvou výsledkov. Spoločné pokrytie operátorov vyberáte samostatne.
+2. Priblížte miesto a otvorte **Vzhľad** vedľa prepínača názvov. V pohľade **Spolu** si vyberte, či upravujete výsledky alebo merania. Obe vrstvy môžu mať odlišné značky.
+3. Vyberte kruh, elipsu, štvorec, kosoštvorec alebo trojuholník. Pomocou plus a mínus nastavte šírku a lem značky. Pri elipse má výška samostatné nastavenie. **Auto** vráti automatický tvar a veľkosť.
+4. V časti **Farba na mape** najprv zvoľte, čo chcete prefarbiť, napríklad **Nevyhovuje**. Vyberte vzorku alebo zadajte kód, napríklad `#AD304B`, a stlačte **Použiť**. Farby mriežky, tunelov a referenčných zón sú dostupné, keď sú príslušné vrstvy zapnuté.
+5. Pod paletou môžete upraviť hranice a krytie výplne zón, stavové značky aj zvýraznenie výberu. V menšom okne sa pravý panel posúva. **Obnoviť pôvodný vzhľad** vráti predvolené značky a farby.
+6. Vyberte **Protokol PDF**. Ak ste mapu otvorili z formulára protokolu, použite **Použiť mapu v PDF**. [Návod na uloženie](protokol-pdf.md).
+
+Vzhľad sa mení pre celú zvolenú vrstvu alebo kategóriu. Súradnice meraní, rozmery hodnotených miest, výsledky a hodnotené časové úseky ostávajú rovnaké. Zmenenú mapu si uchováte uložením protokolu.
 
 ## Freemap Slovensko
 

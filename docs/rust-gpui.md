@@ -55,7 +55,7 @@ python3 scripts/audit_zone_outputs.py
 python3 scripts/audit_exports.py
 ```
 
-- [Kontrola pokrytia](../scripts/audit_coverage.py) nezávisle prepočíta 63 scenárov GSM, LTE, 5G SA a NSA cez `Decimal`. V exportoch CSV a súhrne JSON porovná víťazné skupiny, chýbajúce siete, korekcie, potvrdenie NSA a podiely zón a obyvateľov. Používa syntetickú mriežku s kontrolnými polohami vrátane západu Slovenska.
+- [Kontrola pokrytia](../scripts/audit_coverage.py) nezávisle prepočíta 63 scenárov GSM, LTE, 5G SA a NSA cez `Decimal`. V exportoch CSV a súhrne JSON porovná víťazné skupiny, chýbajúce siete, korekcie, potvrdenie NSA a podiely zón a obyvateľov. V ďalších 63 exportoch skontroluje aj zjednotenie vyhovujúcich miest, rozpis troch obcí a výber stĺpcov. Používa syntetickú mriežku s kontrolnými polohami vrátane západu Slovenska.
 - [Regresné testy Pokrytia](../tests/common/coverage.rs) zahŕňajú aj opačné prejazdy posunuté o 20 m, vzdialené samostatné trasy a rozdelené záznamy. [Testy okna GPUI](../src/desktop/tests.rs) overujú spracovanie, výber úsekov a výrezov z mapy, vzdialenosť od začiatku každej trasy a vyplnenie Excelu.
 - [Kontrola zón](../scripts/audit_zone_outputs.py) počíta očakávané priemery a poradie skupín zo zlomkov pre 96 stanovíšť. V 48 nastaveniach LTE a 5G so SINR aj bez neho kontroluje 13 872 víťazných skupín, 12 456 doplnených riadkov a 264 štatistík operátorov. Overí aj pôvodné čísla riadkov a rôzne zápisy čísla kanála, PCI, MCC a MNC.
 - [Kontrola exportov](../scripts/audit_exports.py) preverí presné hranice pásiem a susedné reprezentovateľné čísla. Pri dodaných ôsmich filtroch ide o 69 hraníc a 4 968 riadkov. Očakávanú zhodu operátora počíta z TXT samostatne pomocou `Decimal`.

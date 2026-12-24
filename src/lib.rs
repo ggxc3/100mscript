@@ -36,7 +36,7 @@ pub use coverage::grid::{Cell as ReferenceCell, ReferenceGrid, check_grid_header
 pub use coverage::{
     CoverageInput, PAIRS, SignalLimits, suggest_coverage, validate_coverage_mapping,
 };
-pub use export::{Draft, destinations, outputs, save_log};
+pub use export::{CsvHeader, Draft, destinations, outputs, save_log};
 use filters::Rule;
 pub use filters::{FilterCondition, Rule as FilterRule, default_filters, discover, inspect_filter};
 use input::*;
@@ -156,6 +156,10 @@ impl Plan {
 
 fn plan(cfg: &Config, target: Target) -> Result<Plan> {
     let mut c = cfg.clone();
+    ensure!(
+        c.task().is_coverage() || c.coverage_export == CoverageExport::Operators,
+        "Spoločné pokrytie sietí je dostupné pri trase, štvorcoch, území a stanovištiach."
+    );
     ensure!(
         !c.frequency_mode_enabled || c.task() == Mode::Frequencies,
         "Nezlučiteľné nastavenia režimu a frekvencií."
@@ -316,11 +320,32 @@ pub fn calculate_protocol(
     progress: &ActivityListener,
     stop: &Cancellation,
 ) -> Result<(Summary, Draft)> {
+    prepare_protocol(cfg, progress, stop, None)
+}
+
+/// The desktop can print the same evaluation as the workbook without
+/// constructing any intermediate CSV files.
+pub fn calculate_protocol_with_map(
+    cfg: &Config,
+    progress: &ActivityListener,
+    stop: &Cancellation,
+) -> Result<(Summary, Vec<MapLayer>, Draft)> {
+    let mut map = overview::Collector::default();
+    let (summary, draft) = prepare_protocol(cfg, progress, stop, Some(&mut map))?;
+    Ok((summary, map.finish(), draft))
+}
+
+fn prepare_protocol(
+    cfg: &Config,
+    progress: &ActivityListener,
+    stop: &Cancellation,
+    map: Option<&mut overview::Collector>,
+) -> Result<(Summary, Draft)> {
     stop.check()?;
     ensure!(!stop.is_committing(), "Výpočet už skončil.");
     let reporter = Reporter::new(progress, stop);
     let plan = plan(cfg, Target::Protocol)?;
-    let (summary, files) = calculate(&plan, &reporter, None)?;
+    let (summary, files) = calculate(&plan, &reporter, map)?;
     reporter.step("Dokončené", 100)?;
     Ok((summary, Draft::new(cfg, &plan, files)))
 }
@@ -343,7 +368,8 @@ fn execute(
     };
     let progress = Reporter::new(&callback, stop);
     let plan = plan(cfg, Target::Direct)?;
-    let (summary, files) = calculate(&plan, &progress, map)?;
+    let (summary, mut files) = calculate(&plan, &progress, map)?;
+    files.project_direct(&plan, stop)?;
     progress.step("Uloženie výstupov", 99)?;
     stop.start_commit()?;
     files.commit(&plan.dest)?;

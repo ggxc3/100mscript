@@ -459,10 +459,10 @@ pub(super) fn execute(
         surveys.extend(gsm.iter());
     }
     for survey in &surveys {
-        out.coverage_stats.extend(survey.stats(false, stop)?);
+        survey.stats(false, grid.as_ref(), &mut out, stop)?;
     }
     if reporting && opt.technology == Technology::Lte {
-        out.coverage_stats.extend(main.stats(true, stop)?);
+        main.stats(true, grid.as_ref(), &mut out, stop)?;
     }
     out.operator_stats = out
         .coverage_stats
@@ -476,16 +476,26 @@ pub(super) fn execute(
         })
         .collect();
     let mut files = plan.files()?;
+    if let Some(plot) = map {
+        let combined =
+            plan.target != Target::Direct || c.coverage_export != CoverageExport::Operators;
+        output::collect_map(
+            &surveys,
+            plot,
+            combined,
+            reporting && opt.technology == Technology::Lte,
+            stop,
+        )?;
+    }
     if plan.target != Target::Protocol {
         progress.step("Export pre QGIS", 85)?;
         output::write(
-            c,
+            plan,
             &surveys,
             grid.as_ref(),
             &mut out,
             &mut files,
             progress,
-            map,
         )?;
     }
     if !opt.template_path.is_empty() {
@@ -509,6 +519,7 @@ pub(super) fn execute(
 /// The same floating point boundary is used for classification and display.
 #[derive(Clone, Copy, Debug)]
 pub struct SignalLimits {
+    pub max_speed_kmh: Option<f64>,
     pub power: f64,
     pub quality: Option<f64>,
 }
@@ -516,11 +527,33 @@ impl SignalLimits {
     pub fn from_config(c: &Config, technology: Technology, indoor: bool) -> Self {
         let p = radio::Profile::new(c, technology);
         Self {
+            max_speed_kmh: p.speed,
             power: if indoor { p.inside } else { p.outside },
             quality: p.quality,
         }
     }
     pub fn power_deficit(self, power: f64) -> Option<f64> {
         (!aggregate::reaches(power, self.power)).then_some(self.power - power)
+    }
+}
+impl Summary {
+    /// Detail rows and generated rows for an export choice. NR indication
+    /// lives in columns on LTE rows and is not another physical measurement.
+    pub fn coverage_csv_counts(&self, scope: CoverageExport) -> (usize, usize) {
+        let by_network = self
+            .coverage_stats
+            .iter()
+            .map(|s| &s.totals)
+            .filter(|_| scope.includes(false));
+        let combined = self
+            .overall_coverage
+            .iter()
+            .filter(|_| scope.includes(true));
+        by_network
+            .chain(combined)
+            .filter(|s| s.technology != aggregate::INDICATION)
+            .fold((0, 0), |(rows, missing), s| {
+                (rows + s.zones, missing + s.missing)
+            })
     }
 }

@@ -25,11 +25,13 @@ use std::{
 mod calendar;
 mod controls;
 mod coverage;
+mod csv_options;
 mod details;
 mod files;
 mod job;
 mod map;
 mod pages;
+mod pdf;
 mod preset;
 mod protocol;
 mod render;
@@ -62,6 +64,7 @@ enum Page {
     Log,
     About,
     Output,
+    Pdf,
     Map,
 }
 
@@ -150,12 +153,15 @@ struct Job {
     steps: Vec<Step>,
 }
 struct Finished {
+    csv: csv_options::Selection,
     version: engine::InputVersion,
     draft: Arc<engine::Draft>,
     saved: Vec<String>,
     warnings: bool,
     route: Option<coverage::RouteInputs>,
     map: Option<map::Plot>,
+    snapshot: Option<map::Snapshot>,
+    pdf: Option<pdf::Form>,
     map_inputs: map::Inputs,
     map_version: Option<map::Version>,
     settings: String,
@@ -308,6 +314,8 @@ pub struct Desktop {
     rule_preview: Option<RulePreview>,
     collisions: Vec<String>,
     zone_search: Field,
+    csv_search: Field,
+    map_color: Field,
     grid_version: u64,
     grid_loading: bool,
     compact: bool,
@@ -380,6 +388,8 @@ impl Desktop {
             rule_preview: None,
             collisions: vec![],
             zone_search: field("", "Zadajte číslo", window, cx),
+            map_color: field("", "#RRGGBB", window, cx),
+            csv_search: field("", "Hľadať stĺpec podľa názvu alebo významu", window, cx),
             grid_version: 0,
             grid_loading: false,
             compact: false,
@@ -466,6 +476,7 @@ impl Desktop {
             self.rule_preview = None;
         }
         if from == Page::Map {
+            self.remember_map(cx);
             self.clear_map_inputs();
         }
         self.page = page;
@@ -489,6 +500,7 @@ impl Desktop {
                 Page::Files
             }
             Page::Results => Page::Settings,
+            Page::Pdf => Page::Results,
             _ => Page::Files,
         });
         self.navigate(to, cx);
@@ -645,7 +657,7 @@ impl Desktop {
         }
     }
 
-    // Only the destination fields are live. The data and settings on the
+    // Only destinations and CSV projections are live. The other pages
     // other wizard pages may already describe a different measurement.
     fn export_config(&self, done: &Finished, cx: &App) -> Config {
         let mut cfg = done.config().clone();
@@ -653,6 +665,7 @@ impl Desktop {
             cfg.coverage.workbook_path = value(self.coverage_field(coverage::File::Workbook), cx);
             return cfg;
         }
+        done.csv.apply(&mut cfg);
         let [a, b] = self
             .current_outputs()
             .each_ref()

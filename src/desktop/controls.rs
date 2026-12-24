@@ -362,7 +362,7 @@ impl Desktop {
             .on_click(cx.listener(move |a, _, _, cx| a.navigate(target, cx)))
     }
     pub(super) fn task_name(&self) -> &'static str {
-        let task = if matches!(self.page, Page::Results | Page::Output) {
+        let task = if matches!(self.page, Page::Results | Page::Output | Page::Pdf) {
             self.output_task()
         } else {
             self.task

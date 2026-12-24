@@ -77,15 +77,14 @@ pub(super) fn paint(
     view: View,
     symbols: Option<&basemap::Symbols>,
     p: Palette,
-    w: &mut Window,
-    cx: &mut App,
+    w: &mut Painter,
+    ink: Hsla,
 ) -> Labels {
-    let ink = Hsla::from(rgb(if p.dark { 0xc3b2ff } else { 0x513690 }));
     let clip = view.extent().pad(7. / view.scale);
     let mut labels: Vec<(Screen, &Tunnel)> = Vec::new();
     for tunnel in visible(view) {
-        let mut edge = PathBuilder::stroke(px(5.));
-        let mut stroke = PathBuilder::stroke(px(2.6)).dash_array(&[px(7.), px(4.)]);
+        let mut edge = w.medium().stroke(5., false);
+        let mut stroke = w.medium().stroke(2.6, false).dashed(7., 4.);
         let mut last = None;
         let mut best = None;
         let mut distance = f32::INFINITY;
@@ -109,17 +108,17 @@ pub(super) fn paint(
             }
         }
         let Some(at) = best else { continue };
-        if let Ok(path) = edge.build() {
+        if let Some(path) = edge.build() {
             w.paint_path(path, p.bg.opacity(0.94));
         }
-        if let Ok(path) = stroke.build() {
+        if let Some(path) = stroke.build() {
             w.paint_path(path, ink);
         }
         for xy in [tunnel.path[0], tunnel.path[tunnel.path.len() - 1]] {
             let at = view.screen(xy);
             if view.frame.contains(&at) {
-                dot(w, at, 4.7, p.bg, false);
-                dot(w, at, 3.4, ink, false);
+                w.dot(at, 4.7, p.bg, false);
+                w.dot(at, 3.4, ink, false);
             }
         }
         if symbols.is_some()
@@ -133,15 +132,7 @@ pub(super) fn paint(
     let Some(symbols) = symbols else { return taken };
     for (at, tunnel) in labels {
         let name = &tunnel.name;
-        let mut style = w.text_style();
-        style.font_weight = FontWeight::SEMIBOLD;
-        style.color = ink;
-        let line = w.text_system().shape_line(
-            name.clone().into(),
-            px(12.),
-            &[style.to_run(name.len())],
-            None,
-        );
+        let line = w.label(name, 12., true, ink);
         let left = at.x - line.width * 0.5;
         for (x, offset) in [
             (left, -32.),
@@ -168,8 +159,8 @@ pub(super) fn paint(
                 continue;
             }
             taken.push((rect.dilate(px(4.)), tunnel));
-            w.paint_quad(fill(rect, p.bg.opacity(0.96)).corner_radii(px(5.)));
-            let _ = line.paint(point(x, y), px(17.), gpui_kit::TextAlign::Left, None, w, cx);
+            w.rect(rect, p.bg.opacity(0.96), 5.);
+            w.text(point(x, y), 17., &line);
             break;
         }
     }

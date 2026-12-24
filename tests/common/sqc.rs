@@ -372,3 +372,76 @@ fn malformed_and_unsupported_archives_never_publish_partial_results() {
         assert_eq!(fs::read(&c.file_path).unwrap(), input);
     }
 }
+
+#[test]
+fn export_columns_are_independent_for_both_sqc_scanners_and_reversible() {
+    let dir = tempdir().unwrap();
+    let mut c = sample(&dir);
+    c.mode = Some(Mode::Frequencies);
+    c.frequency_5g_filter_paths = Some(vec![]);
+    c.frequency_lte_filter_paths = Some(vec![]);
+    let (initial, _, draft) =
+        measurements::calculate_with_map(&c, &|_| {}, &Cancellation::default()).unwrap();
+    let headers = draft.csv_headers().unwrap();
+    assert!(
+        headers[0]
+            .columns(Default::default())
+            .iter()
+            .any(|s| s == "SSRef")
+    );
+    let stop = || Cancellation::default();
+    let save = |c: &Config| draft.save(c, &draft.destinations(c), &[], &stop());
+    c.output_columns.frequencies_5g = Some(vec!["SSRef".into(), "PCI".into()]);
+    c.output_columns.frequencies_lte = Some(vec!["Frequency".into()]);
+    save(&c).unwrap();
+    let nr = &initial.frequency_5g_file;
+    let lte = &initial.frequency_lte_file;
+    assert!(contents(nr).starts_with('\n'));
+    assert_eq!(read(nr)[0].len(), 2);
+    assert_eq!(read(lte)[0].len(), 1);
+    assert!(read(lte)[0].contains_key("Frequency"));
+    let files = [contents(nr), contents(lte)];
+    c.output_columns.frequencies_lte = Some(vec!["SSRef".into()]);
+    assert!(save(&c).is_err());
+    failure(&c, "SSRef");
+    c.output_columns.frequencies_lte = Some(vec![]);
+    failure(&c, "aspoň jeden");
+    assert_eq!([contents(nr), contents(lte)], files);
+    c.output_columns = Default::default();
+    fs::remove_file(&c.file_path).unwrap();
+    save(&c).unwrap();
+    assert!(read(nr)[0].len() > 10);
+    assert!(read(lte)[0].len() > 10);
+}
+
+#[test]
+fn legacy_zone_projection_preserves_quoted_fields_and_input_order() {
+    let dir = tempdir().unwrap();
+    let mut c = config(
+        &dir,
+        &format!("{HEADER};Poznámka\n{ROW};\"Žilina; \"\"test\"\"\""),
+    );
+    c.output_columns.zones = Some(vec!["Poznámka".into(), "PCI".into()]);
+    let s = process(&c);
+    assert!(contents(&s.zones_file).starts_with("\nPCI;Poznámka\n"));
+    assert_eq!(read(&s.zones_file)[0]["Poznámka"], "Žilina; \"test\"");
+    assert_eq!(read(&s.stats_file)[0].len(), 4);
+    c.output_columns.zones = Some(vec!["PCI".into(), "PCI".into()]);
+    failure(&c, "dvakrát");
+    c = sample(&dir);
+    c.output_columns.zones = Some(vec!["EARFCN".into(), "MNC".into()]);
+    c.output_columns.stats = Some(vec!["MCC".into()]);
+    let job = put(&dir, "cli.json", serde_json::to_vec(&c).unwrap());
+    let result = Command::new(env!("CARGO_BIN_EXE_measure"))
+        .arg(job)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let s: Summary = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(read(&s.zones_file)[0].len(), 2);
+    assert_eq!(read(&s.stats_file)[0].len(), 1);
+}
