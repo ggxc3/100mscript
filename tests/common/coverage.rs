@@ -1670,3 +1670,64 @@ fn combined_nsa_does_not_borrow_another_networks_lte_flag() {
     assert_eq!(s.overall_coverage[0].outside, 1);
     assert_eq!(s.overall_coverage[0].residents_outside, 90);
 }
+
+#[test]
+fn heading_comes_from_the_trip_not_the_grid_ids_or_a_different_file() {
+    // The vehicle travelled east but IDs decrease in that direction.
+    let dir = tempdir().unwrap();
+    let mut c = area(&dir, &format!("{HEAD}\n{FIRST}\n{NEXT}\n{SECOND}"));
+    c.coverage.grid_file_path = put(&dir, "reverse.csv", GRID.replace("41,1,90", "91,1,90"));
+    let calculate = |cfg: &Config| {
+        measurements::calculate_with_map(cfg, &|_| {}, &Cancellation::default())
+            .unwrap()
+            .1
+    };
+    let layers = calculate(&c);
+    let combined = layers.iter().find(|l| l.combined()).unwrap();
+    assert_eq!(combined.points[0].cell.0, 42);
+    assert_eq!(combined.points[1].cell.0, 91);
+    assert!(combined.points[0].east > combined.points[1].east);
+    for marker in layers.iter().flat_map(|l| &l.points) {
+        if marker.reading == Reading::Generated {
+            assert_eq!(marker.heading, None);
+        } else {
+            assert!(marker.heading.unwrap().east > 0.98);
+        }
+    }
+    let raw = measurements::read_observations(
+        &measurements::MapInput {
+            path: c.file_path.clone(),
+            ..Default::default()
+        },
+        &Cancellation::default(),
+    )
+    .unwrap();
+    assert!(
+        raw.points
+            .iter()
+            .all(|p| p.heading == combined.points[0].heading)
+    );
+
+    c.input_file_paths = vec![
+        put(&dir, "a.csv", format!("{HEAD}\n{FIRST}\n{NEXT}")),
+        put(&dir, "b.csv", format!("{HEAD}\n{SECOND}")),
+    ];
+    let split = calculate(&c);
+    assert!(!split.is_empty());
+    assert!(
+        split
+            .iter()
+            .flat_map(|l| &l.points)
+            .all(|m| m.heading.is_none())
+    );
+    c.input_file_paths.clear();
+    c.coverage.grid_file_path.clear();
+    c.coverage.radius_m = 30.;
+    c.mode = Some(Mode::Points);
+    assert!(
+        calculate(&c)
+            .iter()
+            .flat_map(|l| &l.points)
+            .all(|m| m.heading.is_none())
+    );
+}

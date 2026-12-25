@@ -20,6 +20,8 @@ pub use review::{
 };
 mod filters;
 mod frequency;
+mod heading;
+pub use heading::Heading;
 mod input;
 mod mobile;
 mod observations;
@@ -119,6 +121,8 @@ struct Dataset {
     table: Table,
     samples: Vec<Sample>,
     points: BTreeMap<Zone, Point>,
+    // Indexed by input row. Only populated when producing a map.
+    headings: Vec<Option<Heading>>,
 }
 /// Direct and Preview keep the historical two CSVs plus optional workbook.
 /// The desktop's protocol wizard produces only the filled workbook.
@@ -389,11 +393,14 @@ fn calculate(
         config: c, dest, ..
     } = plan;
     let Legacy {
-        ds,
+        mut ds,
         rules,
         synchronized_nr,
         mut summary,
     } = prepare_legacy(plan, progress, None)?;
+    if map.is_some() {
+        ds.orient_map(c, progress.stop)?;
+    }
     let mut files = plan.files()?;
     if c.frequency_mode_enabled {
         frequency::save(&ds, c, &rules, &mut summary, &mut files, progress, map)?;
@@ -571,6 +578,7 @@ fn prepare_legacy(
         table,
         samples,
         points: Default::default(),
+        headings: vec![],
     };
     progress.step("Rozdelenie trasy", 68)?;
     if c.zone_mode == "segments" {

@@ -209,6 +209,7 @@ struct Prepared<'a> {
 fn read<'a>(
     plan: &'a Plan,
     progress: &Reporter,
+    with_map: bool,
     review: Option<(&mut Review, &[String])>,
 ) -> Result<Prepared<'a>> {
     let Plan {
@@ -262,7 +263,15 @@ fn read<'a>(
             out.diagnostics.as_mut().unwrap(),
             None,
         )?;
-        let sites = geometry::locate(&mut batch, c, paths, grid.as_ref(), out, stop)?;
+        let sites = geometry::locate(
+            &mut batch,
+            c,
+            paths,
+            grid.as_ref(),
+            out,
+            with_map && reporting,
+            stop,
+        )?;
         if reporting {
             ensure!(
                 !sites.is_empty(),
@@ -314,7 +323,15 @@ fn read<'a>(
         )?;
     }
     progress.step("Priradenie meraní", 62)?;
-    let sites = geometry::locate(&mut batch, c, paths, grid.as_ref(), &mut out, stop)?;
+    let sites = geometry::locate(
+        &mut batch,
+        c,
+        paths,
+        grid.as_ref(),
+        &mut out,
+        with_map,
+        stop,
+    )?;
     // Only diagnose operators with a retained 5G measurement. A matching
     // LTE indication outside the selected route/time range must not hide this.
     if timed_nsa && !lte_paths.is_empty() {
@@ -390,7 +407,7 @@ pub(super) fn inspect(plan: &Plan, inactive: &[String], progress: &Reporter) -> 
         batch,
         sites,
         ..
-    } = read(plan, progress, Some((&mut review, inactive)))?;
+    } = read(plan, progress, false, Some((&mut review, inactive)))?;
     review.blocked = check_sites(plan, &sites, &out).err().map(|e| e.to_string());
     review.sites = sites.len();
     review.assignments = batch.ds.samples.len();
@@ -436,7 +453,7 @@ pub(super) fn execute(
         gsm,
         batch,
         sites,
-    } = read(plan, progress, None)?;
+    } = read(plan, progress, map.is_some(), None)?;
     check_sites(plan, &sites, &out)?;
     progress.step("Výber buniek", 73)?;
     let main = Survey::from_batch(c, profile, paths, batch, sites, lte.as_ref(), stop)?;

@@ -267,6 +267,7 @@ pub(super) fn save(
                     name,
                     k.zone,
                     ds.points[&k.zone],
+                    ds.heading(g.best.index),
                     Channel {
                         hz: f,
                         power: g.best.rsrp,

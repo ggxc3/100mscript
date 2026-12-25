@@ -38,9 +38,11 @@ impl Desktop {
         let p = Palette::new(cx);
         let report = self.reporting();
         let mut v = col()
-            .gap_4()
+            .gap(px(if self.compact { 8. } else { 16. }))
             .child(if report {
                 intro("Kam uložiť protokol?", "Vyplnenú kópiu XLSX uložíme vedľa prvého merania. Môžete zmeniť názov aj priečinok. Pôvodná šablóna zostane zachovaná.", p)
+            } else if self.output_task().is_coverage() {
+                intro("Export výsledkov do CSV", "Export zahŕňa celý výpočet vrátane miest mimo výrezu mapy. Exteriér a interiér majú samostatné stĺpce.", p)
             } else {
                 intro("Kam uložiť výsledky?", "Oba súbory CSV uložíme vedľa prvého merania. Môžete zmeniť priečinok aj názvy súborov.", p)
             });
@@ -60,6 +62,9 @@ impl Desktop {
                 p,
             ));
         }
+        if !report && done.task().is_coverage() {
+            v = v.child(self.csv_scope(done, p, cx));
+        }
         v = v.child(
             row()
                 .gap_2()
@@ -68,9 +73,11 @@ impl Desktop {
                     note(
                         Path::new(&paths[0])
                             .parent()
-                            .unwrap_or(Path::new("."))
-                            .to_string_lossy()
-                            .into_owned(),
+                            .filter(|dir| !dir.as_os_str().is_empty() && *dir != Path::new("."))
+                            .map_or_else(
+                                || "Aktuálny priečinok".to_owned(),
+                                |d| d.to_string_lossy().into_owned(),
+                            ),
                         p,
                     )
                     .flex_1()
@@ -140,13 +147,10 @@ impl Desktop {
                     .child(note(paths[0].clone(), p).truncate().text_ellipsis_middle()),
             );
         }
-        if done.task().is_coverage() {
-            v = v.child(self.csv_scope(done, p, cx));
-        }
         for (i, title) in self.output_labels().into_iter().enumerate() {
             v = v.child(
                 col()
-                    .gap_2()
+                    .gap(px(if self.compact { 5. } else { 8. }))
                     .child(label(format!(
                         "{title} · {}",
                         if self.output_task() == Mode::Frequencies {
@@ -261,7 +265,7 @@ impl Desktop {
             )))
             .child(note("Merania mobilných sietí sa vyhodnocujú priamo na tomto počítači.", p))
             .child(rule(p))
-            .child(page_title("Mapa", "V režime Spolu vidíte pôvodné merania nad výsledkom vybranej siete. Koliesko približuje, ťahanie posúva, kláves 0 zobrazí všetky body. Freemap Slovensko je v aplikácii a funguje bez internetu. Pri priblížení uvidíte aj budovy a vrstevnice. Nad mapou môžete skryť názvy alebo zvýraznenie tunelov.", p))
+            .child(page_title("Mapa", "V režime Obe vrstvy vidíte pôvodné merania nad výsledkom vybranej siete. Koliesko približuje, ťahanie posúva, kláves 0 zobrazí všetky body. Freemap Slovensko je v aplikácii a funguje bez internetu. Pri priblížení uvidíte aj budovy a vrstevnice. Nad mapou môžete skryť názvy alebo zvýraznenie tunelov.", p))
             .child(page_title("Časový výrez na mape", "V časti Čas zvoľte Vybrať na mape. Kliknite na dva body alebo na označený tunel. Ak pri portáloch nájdeme vhodné GPS body, navrhneme oba časy. Skontrolujte prejazd a potvrďte výber. Pri ďalšom výpočte sa čas vynechá vo všetkých sieťach, na trase celé dotknuté úseky.", p))
             .child(
                 Button::new("about-basemap")
@@ -277,8 +281,8 @@ impl Desktop {
             .child(page_title("Frekvencie LTE + 5G", "Vyberie najsilnejšie meranie pre každú fyzickú frekvenciu v Hz. BW určuje odchýlku na každú stranu v MHz. Výsledky uloží osobitne pre LTE a 5G.", p))
             .child(rule(p))
             .child(page_title("Aspoň jedna sieť", "Pri každej technológii sa miesto započíta raz, ak v ňom vyhovie jedna alebo viac sietí. Exteriér a interiér sa hodnotia zvlášť. Pri obciach sa počítajú len navštívené zóny a ich obyvatelia.", p))
-            .child(page_title("Stĺpce CSV", "Po výpočte vyberte Uložiť výsledky. V každom CSV zvoľte Vybrať stĺpce. Výber sa dá kedykoľvek zmeniť a uložiť znova. Šablóny XLSX majú pevné bunky.", p))
-            .child(page_title("Protokol PDF", "Na mape vyberte vrstvu a priblíženie. Vo Vzhľade zmeňte značky, farby a hranice zón. Tlačidlom Protokol PDF uložíte tabuľky, aktuálnu mapu a podmienky vyhodnotenia.", p))
+            .child(page_title("Stĺpce CSV", "Cez Uložiť výsledky vyberte pri pokrytí Operátori samostatne alebo Všetci spolu. Mapa ponúkne predvoľbu, ktorú tu môžete zmeniť. Pri každom CSV zvoľte Vybrať stĺpce. Šablóny XLSX majú pevné bunky.", p))
+            .child(page_title("Protokol PDF", "Na mape vyberte vrstvu a priblíženie. Vo Vzhľade môžete značky natočiť v smere jazdy. Tlačidlom Protokol PDF uložíte výsledky s miestom na podpis a voliteľnou mapovou prílohou.", p))
             .child(note(shortcuts, p))
             .child(note("Jakub Vysocan  ·  Rust a GPUI", p))
             .child(rule(p))

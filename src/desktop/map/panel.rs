@@ -53,10 +53,7 @@ fn legend_entry(
 }
 
 fn legend(plot: &Plot, p: Palette, style: Style) -> Div {
-    let stamp = style
-        .results
-        .stamp(6.5, plot.segmented || plot.task == Mode::Points)
-        .legend();
+    let stamp = style.result_stamp(plot, 6.5).legend();
     let mut list = row().gap_4().flex_wrap();
     for &(outcome, text) in entries(plot) {
         let mark = (style.marks || outcome == Outcome::Gap).then_some(outcome);
@@ -923,7 +920,7 @@ impl Desktop {
             for (stage, id, title) in [
                 (Stage::Raw, "map-raw", "Merania"),
                 (Stage::Results, "map-results", "Výsledky"),
-                (Stage::Both, "map-both", "Spolu"),
+                (Stage::Both, "map-both", "Obe vrstvy"),
             ] {
                 let disable = match stage {
                     Stage::Both => !compatible,

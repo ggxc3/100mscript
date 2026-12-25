@@ -479,6 +479,13 @@ impl Desktop {
             self.remember_map(cx);
             self.clear_map_inputs();
         }
+        if page == Page::Output
+            && !self.reporting()
+            && let Some(done) = &mut self.result
+            && done.task().is_coverage()
+        {
+            done.csv.prepare_export();
+        }
         self.page = page;
         if page == Page::Map {
             self.open_map(from, cx);

@@ -30,6 +30,7 @@ fn operator(mcc: &str, mnc: &str) -> String {
 impl Report {
     fn cover(&self, book: &mut Book) {
         book.start("PROTOKOL", false);
+        book.signature();
         let s = book.pages.last_mut().unwrap();
         let info = &self.info;
         let f = &book.fonts;
@@ -41,7 +42,25 @@ impl Report {
         );
         s.text(M, 125., self.title(), Type(13., true, GREEN));
         s.y = 143.;
-        let place = &info.location;
+        let mut place = info.location.clone();
+        if self.config.task() == Mode::Area {
+            let code = self.config.coverage.municipality_code.trim();
+            let towns = &self.summary.municipal_coverage;
+            let code = if code.is_empty()
+                && let Some(town) = towns.first()
+                && towns.iter().all(|t| t.code == town.code)
+            {
+                town.code.as_str()
+            } else {
+                code
+            };
+            if !code.is_empty() && !place.contains(code) {
+                if !place.is_empty() {
+                    place.push_str("  ·  ");
+                }
+                place.push_str(&format!("Kód obce {code}"));
+            }
+        }
         let row = |s: &mut Sheet, left: &str, a: &str, right: &str, b: &str| {
             let field = |s: &mut Sheet, x: f32, title: &str, text: &str| {
                 if text.is_empty() {
@@ -64,7 +83,7 @@ impl Report {
             } else {
                 "MIESTO MERANIA"
             },
-            place,
+            &place,
             "ČÍSLO PROTOKOLU",
             &info.reference,
         );

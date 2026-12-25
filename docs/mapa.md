@@ -8,18 +8,21 @@ Mapu nájdete v **Zónach a meraniach** aj vo **Výsledkoch** protokolu obce a s
 |---|---|
 | **Merania** | Kde sa meralo a čo prístroj zapísal do každého riadka pred filtrami, výrezmi, opravou siete a priemerovaním. |
 | **Výsledky** | Ako dopadol posledný úspešný výpočet. Vyber sieť, prípadne aj technológiu a prostredie **Vonku** alebo **Vnútri**. |
-| **Spolu** | Kde sa voči výsledkom nachádzajú pôvodné merania. Modré body vyberáš v časti **Vstupné CSV**. Zvolená sieť výsledku sa tým nemení. |
+| **Obe vrstvy** | Kde sa voči výsledkom nachádzajú pôvodné merania. Modré body vyberáš v časti **Vstupné CSV**. Zvolená sieť výsledku sa tým nemení. |
 
-V kroku **Výsledky** vyberte riadok siete alebo **Pozrieť na mape**. Odtiaľ môžete prepnúť na **Spolu**. Ak je tlačidlo nedostupné, skontroluj, či výpočet vytvoril aspoň jeden bod a či sa nezmenili vstupné súbory alebo mapovanie stĺpcov. Po úprave CSV na disku použi kruhovú šípku pri nadpise a výpočet zopakuj. Aplikácia pri čítaní porovnáva cesty, nastavenia importu, veľkosť a čas poslednej úpravy súborov. Zmeny obsahu so zachovanou veľkosťou a časom úpravy takto nemusí rozpoznať.
+V kroku **Výsledky** vyberte riadok siete alebo **Pozrieť na mape**. Odtiaľ môžete prepnúť na **Obe vrstvy**. Ak je tlačidlo nedostupné, skontroluj, či výpočet vytvoril aspoň jeden bod a či sa nezmenili vstupné súbory alebo mapovanie stĺpcov. Po úprave CSV na disku použi kruhovú šípku pri nadpise a výpočet zopakuj. Aplikácia pri čítaní porovnáva cesty, nastavenia importu, veľkosť a čas poslednej úpravy súborov. Zmeny obsahu so zachovanou veľkosťou a časom úpravy takto nemusí rozpoznať.
 
 ## Ako upraviť mapu pre protokol
 
-1. V **Výsledkoch** použite **Na mape** pri položke [Aspoň jedna sieť](pokrytie.md#aspoň-jedna-sieť) alebo vyberte konkrétneho operátora. Skontrolujte technológiu a voľbu **Vonku** alebo **Vnútri**. Prepínač **Spolu** ukazuje pôvodné merania nad vrstvou výsledkov. Spoločné pokrytie operátorov vyberáte samostatne.
-2. Priblížte miesto a otvorte **Vzhľad** vedľa prepínača názvov. V pohľade **Spolu** si vyberte, či upravujete výsledky alebo merania. Obe vrstvy môžu mať odlišné značky.
+1. V **Výsledkoch** použite **Na mape** pri položke [Aspoň jedna sieť](pokrytie.md#aspoň-jedna-sieť) alebo vyberte konkrétneho operátora. Skontrolujte technológiu a voľbu **Vonku** alebo **Vnútri**. Prepínač **Obe vrstvy** ukazuje pôvodné merania nad vrstvou výsledkov. Spoločné pokrytie operátorov vyberáte samostatne.
+2. Priblížte miesto a otvorte **Vzhľad** vedľa prepínača názvov. V pohľade **Obe vrstvy** si vyberte, či upravujete výsledky alebo merania. Obe vrstvy môžu mať odlišné značky.
 3. Vyberte kruh, elipsu, štvorec, kosoštvorec alebo trojuholník. Pomocou plus a mínus nastavte šírku a lem značky. Pri elipse má výška samostatné nastavenie. **Auto** vráti automatický tvar a veľkosť.
-4. V časti **Farba na mape** najprv zvoľte, čo chcete prefarbiť, napríklad **Nevyhovuje**. Vyberte vzorku alebo zadajte kód, napríklad `#AD304B`, a stlačte **Použiť**. Farby mriežky, tunelov a referenčných zón sú dostupné, keď sú príslušné vrstvy zapnuté.
-5. Pod paletou môžete upraviť hranice a krytie výplne zón, stavové značky aj zvýraznenie výberu. V menšom okne sa pravý panel posúva. **Obnoviť pôvodný vzhľad** vráti predvolené značky a farby.
-6. Vyberte **Protokol PDF**. Ak ste mapu otvorili z formulára protokolu, použite **Použiť mapu v PDF**. [Návod na uloženie](protokol-pdf.md).
+4. Zapnite **Natočiť v smere jazdy**. Dlhšia os elipsy sa zarovná s trasou, špička trojuholníka ukáže smer. Voľba **Auto** pri zapnutom smere používa elipsy. Na kruhoch otočenie nevidno.
+5. V časti **Farba na mape** najprv zvoľte, čo chcete prefarbiť, napríklad **Nevyhovuje**. Vyberte vzorku alebo zadajte kód, napríklad `#AD304B`, a stlačte **Použiť**. Farby mriežky, tunelov a referenčných zón sú dostupné, keď sú príslušné vrstvy zapnuté.
+6. Pod paletou môžete upraviť hranice a krytie výplne zón, stavové značky aj zvýraznenie výberu. V menšom okne sa pravý panel posúva. **Obnoviť pôvodný vzhľad** vráti predvolené značky a farby.
+7. Vyberte **Protokol PDF**. Ak ste mapu otvorili z formulára protokolu, použite **Použiť mapu v PDF**. [Návod na uloženie](protokol-pdf.md).
+
+Smer sa určuje zo susedných odlišných polôh GPS v poradí jazdy. Na zákrute sa berie do úvahy príchod aj odchod. Pri meraniach sa vychádza z pôvodnej stopy, pri výsledkoch z prijatých meraní. Pri spoločnom pokrytí sa použije prvý dostupný smer v mieste. Samostatné jazdy sa nespájajú. Bez zistiteľného smeru zostane značka neotočená. Pri výsledkoch pevných stanovíšť sa prepínač nezobrazuje.
 
 Vzhľad sa mení pre celú zvolenú vrstvu alebo kategóriu. Súradnice meraní, rozmery hodnotených miest, výsledky a hodnotené časové úseky ostávajú rovnaké. Zmenenú mapu si uchováte uložením protokolu.
 
@@ -38,7 +41,7 @@ Pri posúvaní ani približovaní aplikácia neposiela polohu, zobrazenú oblas�
 
 1. Vyber **Trasa alebo štvorce**. Pridaj [meranie_5g.csv](../examples/meranie_5g.csv) a otvor **Ukázať na mape → Merania**. Uvidíš štyri polohy. Prvý bod má výkon −92 dBm a je na druhom riadku CSV.
 2. Vráť sa cez **Esc**. Pri 5G SA nechaj prahy −110 dBm a −5 dB, dĺžku úseku 100 m a vypni automatické filtre. Stlač **Skontrolovať dáta**, prejdi do nastavení a vyber **Vypočítať výsledky**. Vznikne päť úsekov. Dve susedné merania môžu patriť do jedného úseku a dlhšia medzera v jazde môže obsahovať úseky bez merania.
-3. Otvor **Výsledky → Pozrieť na mape → Spolu**. Pre sieť 231/1 vyber prvý úsek. Uvidíš výsledok −91 dBm z dvoch vzoriek. Kliknutím na modrý bod sa vrátiš k jednotlivému meraniu. Duté značky na úsekoch 2 a 3 znamenajú doplnené riadky.
+3. Otvor **Výsledky → Pozrieť na mape → Obe vrstvy**. Pre sieť 231/1 vyber prvý úsek. Uvidíš výsledok −91 dBm z dvoch vzoriek. Kliknutím na modrý bod sa vrátiš k jednotlivému meraniu. Duté značky na úsekoch 2 a 3 znamenajú doplnené riadky.
 4. Ak chceš skontrolovať štvorce, zmeň geometriu na **Štvorce · stred** a ešte pred ďalším spracovaním otvor **Mapa → Merania → Zóny**. Na mape sa objavia hranice štvorcov s pôvodnými bodmi.
 
 ## Výber časového výrezu
@@ -73,7 +76,7 @@ Body pred tunelom a za ním môžu zahŕňať aj krátku časť jazdy mimo tunel
 - **Farba vstupného bodu** je pomôcka na orientáciu v sile signálu. Rozhrania sú −120, −105 a −90 dBm. Sivá značí chýbajúci výkon. Voľba **Jedna farba** stupnicu vypne. O vyhovení rozhodujú nastavenia výpočtu.
 - **Výsledok zóny alebo úseku** používa rovnaké rozhodnutie ako export. Pri pokrytí zelená značí vyhovujúci výsledok a červená nevyhovujúci. Dutá značka patrí doplnenému riadku. V detaile 5G NSA skontroluj aj príslušné LTE. Pri frekvenciách vidíš najsilnejší signál i jednotlivé frekvencie so zhodou v strede a na okrajoch pásma.
 - **Štvorce** majú hranice v S-JTSK podľa nastavenej veľkosti aj v režime s prvým bodom. **Stanovištia** ukazujú vo výsledkoch stred a kruh podľa nastaveného polomeru. Stred závisí od spracovaných vzoriek. Medzi samostatnými bodmi mapa nedokresľuje odhadovanú trasu.
-- **Územie** používa 100 m štvorce definičného súboru v UTM 34N. V pohľade **Merania** alebo **Spolu** zapni **Zóny**. Kliknutím do plochy štvorca zistíš ID, počet obyvateľov a kód obce, ak je uvedený. Pri meraní mimo výberu sa zobrazí upozornenie. Tlačidlo **Celá mriežka** zobrazí celý výber aj bez meraní. Pri veľkom oddialení sa obrysy skryjú, aby mapa zostala čitateľná.
+- **Územie** používa 100 m štvorce definičného súboru v UTM 34N. V pohľade **Merania** alebo **Obe vrstvy** zapni **Zóny**. Kliknutím do plochy štvorca zistíš ID, počet obyvateľov a kód obce, ak je uvedený. Pri meraní mimo výberu sa zobrazí upozornenie. Tlačidlo **Celá mriežka** zobrazí celý výber aj bez meraní. Pri veľkom oddialení sa obrysy skryjú, aby mapa zostala čitateľná.
 - **Mriežka s ikonou mriežky** je pravouhlá pomôcka na meranie vzdialeností. Jej rozstup zodpovedá mierke vľavo dole. Voľba **Zóny** zobrazuje skutočnú geometriu použitú pre daný režim. UTM štvorce môžu byť voči pomocnej mriežke pootočené.
 
 **Príklad obce.** Definičný súbor má tri zóny. Platné merania zasiahli iba prvé dve. Tretia je v náhľade, do výpočtu za navštívené zóny nevstupuje. Ak v prvej zóne chýba meranie jednej hodnotenej siete, táto sieť tam má doplnený riadok a do štatistiky vstupuje ako nepokrytá. Podrobnosti vysvetľuje [metodika pokrytia](pokrytie.md).

@@ -418,6 +418,8 @@ pub(super) fn collect_map(
                     site.xy,
                     reading,
                 );
+                let heading = w.and_then(|v| v.stamp.heading);
+                marker.heading = heading;
                 marker.detail = MarkerDetail {
                     source: w.map(|v| (v.stamp.source, v.stamp.row)),
                     radius_counts: site.radius_counts,
@@ -446,6 +448,7 @@ pub(super) fn collect_map(
                         site.xy,
                         reading,
                     );
+                    point.heading = heading;
                     point.detail.area = area;
                 }
             }
@@ -466,6 +469,7 @@ pub(super) fn collect_map(
                         tech.label()
                     };
                     let marker = plot.record(("", ""), Some(label), zone, site.xy, reading);
+                    marker.heading = site.heading;
                     marker.detail.area = area;
                 }
             }

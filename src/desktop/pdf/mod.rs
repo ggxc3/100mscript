@@ -8,8 +8,8 @@ pub(super) use paper::{Fonts, fill, rounded, swatch};
 mod form;
 pub(super) use form::Form;
 mod layout;
-mod method;
 mod results;
+mod sources;
 
 #[derive(Default, Clone)]
 struct Info {
@@ -27,7 +27,6 @@ struct Report {
     info: Info,
     config: Config,
     summary: Summary,
-    warnings: bool,
     map: Option<map::Snapshot>,
 }
 
@@ -39,13 +38,20 @@ impl Report {
     ) -> Result<Vec<u8>> {
         ensure!(!stop.is_cancelled(), "Spracovanie bolo zrušené.");
         progress(engine::Activity::Phase("Pripravujem výsledky pre PDF", 5));
+        let book = self.layout()?;
+        book.finish(self.map.as_ref(), progress, stop)
+    }
+
+    fn layout(&self) -> Result<Book<'_>> {
         let mut book = Book::new(&self.info)?;
         self.results(&mut book);
+        if self.info.sources {
+            self.sources(&mut book);
+        }
         if let Some(view) = &self.map {
             book.map(view);
         }
-        self.method(&mut book);
-        book.finish(self.map.as_ref(), progress, stop)
+        Ok(book)
     }
     fn segmented(&self) -> bool {
         self.config.zone_mode == "segments"

@@ -360,6 +360,7 @@ pub(super) fn save(
                     good: v.passes(c),
                 },
             );
+            marker.heading = ds.heading(v.first);
             marker.detail.samples = v.rows.len();
             marker.detail.pci = row[m.pci].trim().parse().ok();
             marker.detail.nr = (nr < row.len()).then_some(v.nr);

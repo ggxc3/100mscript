@@ -369,6 +369,36 @@ impl Desktop {
                 })
                 .child(self.stepper(Setting::Border, Some(symbol.border), cx)),
         );
+        if raw || self.plot().is_some_and(|p| p.task != Mode::Points) {
+            let hint = match symbol.shape {
+                Shape::Circle => "Pri kruhu smer nevidno. Skúste elipsu alebo trojuholník.",
+                Shape::Ellipse if symbol.width == Some(symbol.height) => {
+                    "Pre viditeľný smer nastavte rozdielnu šírku a výšku."
+                }
+                Shape::Auto => "V režime Auto sa použije elipsa podľa trasy GPS.",
+                _ => "Smer určuje trasa GPS. Bez smeru zostane značka neotočená.",
+            };
+            content = content.child(
+                col()
+                    .gap_1()
+                    .child(
+                        row()
+                            .child(label("Natočiť v smere jazdy"))
+                            .child(spring())
+                            .child(
+                                Switch::new("style-direction")
+                                    .accessibility_label("Natočiť v smere jazdy")
+                                    .checked(symbol.follow_drive)
+                                    .color(p.accent)
+                                    .on_change(cx.listener(|a, on: &bool, _, cx| {
+                                        a.map.symbol_mut().follow_drive = *on;
+                                        cx.notify()
+                                    })),
+                            ),
+                    )
+                    .when(symbol.follow_drive, |v| v.child(note(hint, p))),
+            );
+        }
         content = content
             .child(rule(p))
             .child(self.colors(p, cx))

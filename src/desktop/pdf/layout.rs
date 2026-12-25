@@ -8,6 +8,7 @@ pub const HEIGHT: f32 = 841.89;
 pub const M: f32 = 38.;
 pub const SPACE: f32 = WIDTH - 2. * M;
 pub const BOTTOM: f32 = HEIGHT - 68.;
+const SIGNATURE_Y: f32 = BOTTOM - 39.;
 pub const INK: u32 = 0x14302d;
 pub const GREEN: u32 = 0x066554;
 pub const GRAY: u32 = 0x495f61;
@@ -225,12 +226,28 @@ impl<'a> Book<'a> {
         self.pages.last_mut().expect("started page")
     }
     pub fn reserve(&mut self, height: f32, label: &str) -> bool {
-        if self.current().y + height > BOTTOM {
+        // Keep the signature with the report identity, even when a long
+        // table flows across several pages. Never append a signature-only page.
+        let edge = if self.pages.len() == 1 {
+            SIGNATURE_Y - 40.
+        } else {
+            BOTTOM
+        };
+        if self.current().y + height > edge {
             self.start(label, false);
             true
         } else {
             false
         }
+    }
+    pub fn signature(&mut self) {
+        let s = &mut self.pages[0];
+        let y = SIGNATURE_Y;
+        s.fit(&self.fonts, (M, y - 8.), &self.info.author, LABEL, 221.);
+        s.line(M, y, 226., GRAY);
+        s.line(WIDTH - M - 226., y, 226., GRAY);
+        s.text(M, y + 16., "Vyhotovil / vyhotovila", NOTE);
+        s.text(WIDTH - M - 226., y + 16., "Podpis", NOTE);
     }
     pub fn map(&mut self, view: &map::Snapshot) {
         // Choose the layout that maximises the printed width at the original aspect ratio.
@@ -462,6 +479,44 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn compact_protocol_keeps_signature_and_only_requested_source_names() {
+        let mut report = Report {
+            info: Info {
+                author: "Testovací autor".into(),
+                ..Info::default()
+            },
+            config: Config {
+                file_path: "/private/measurements/trasa.sqc".into(),
+                filter_paths: Some(vec![r"C:\private\test.txt".into()]),
+                ..Config::default()
+            },
+            summary: Summary::default(),
+            map: None,
+        };
+        for sources in [false, true] {
+            report.info.sources = sources;
+            let book = report.layout().unwrap();
+            assert_eq!(book.pages.len(), 1);
+            let text = book.pages[0]
+                .items
+                .iter()
+                .filter_map(|s| match s {
+                    Item::Line(_, _, value, _) => Some(value.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(text.contains("Podpis") && text.contains("Testovací autor"));
+            assert!(!text.contains("Podmienky vyhodnotenia"));
+            assert!(!text.contains("PODKLADY A POSTUP"));
+            assert!(!text.contains("private"));
+            assert_eq!(text.contains("trasa.sqc"), sources);
+            assert_eq!(text.contains("test.txt"), sources);
+            assert!(book.pages[0].y <= SIGNATURE_Y - 40.);
+        }
+    }
+
     #[test]
     fn long_tables_keep_all_station_rows_with_repeated_headings_above_the_footer() {
         let info = Info {

@@ -105,7 +105,7 @@ impl Snapshot {
                     numbers[Outcome::of(m.reading, plot.filters, plot.indoor) as usize] += 1;
                 }
             }
-            let stamp = self.result_stamp(plot, 6.5).legend();
+            let stamp = self.style.result_stamp(plot, 6.5).legend();
             for &(outcome, name) in panel::entries(plot) {
                 let mark = (self.style.marks || outcome == Outcome::Gap).then_some(outcome);
                 let label = match outcome {

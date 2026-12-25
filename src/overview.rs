@@ -44,6 +44,8 @@ pub struct Marker {
     /// S-JTSK / Krovak east-north, in metres.
     pub east: f64,
     pub north: f64,
+    /// Local direction of travel, when the source track provides it.
+    pub heading: Option<Heading>,
     pub reading: Reading,
     pub detail: MarkerDetail,
 }
@@ -141,6 +143,7 @@ impl Collector {
             north,
             reading,
             detail: MarkerDetail::default(),
+            heading: None,
         });
         points.last_mut().unwrap()
     }
@@ -151,6 +154,7 @@ impl Collector {
         technology: &'static str,
         Zone(a, b): Zone,
         Point(east, north): Point,
+        heading: Option<Heading>,
         channel: Channel,
     ) {
         let layer = self
@@ -183,6 +187,9 @@ impl Collector {
                 matching_bw: wide,
             } = &mut last.reading
         {
+            if strongest > *best {
+                last.heading = heading;
+            }
             *best = best.max(strongest);
             *channels += 1;
             *center += matching;
@@ -194,6 +201,7 @@ impl Collector {
             cell: (a, b),
             east,
             north,
+            heading,
             reading,
             detail: MarkerDetail {
                 samples,

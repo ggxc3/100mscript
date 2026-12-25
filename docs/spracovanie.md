@@ -133,7 +133,7 @@ Tento režim nepoužíva prahy pokrytia, dopĺňanie prázdnych zón, vlastných
 
 ## Výber stĺpcov pri ukladaní
 
-Otvorte **Výsledky → Uložiť výsledky**. Pri pokrytí najprv vyberte jednotlivých operátorov, [spoločné pokrytie](pokrytie.md#aspoň-jedna-sieť) alebo obe hodnotenia. Pri každom výstupnom CSV je samostatné tlačidlo **Vybrať stĺpce**.
+Otvorte **Výsledky → Uložiť výsledky**. Pri pokrytí sa podľa zobrazenej siete ponúkne **Operátori samostatne** alebo **Všetci spolu**. Môžete zvoliť aj **Obe možnosti**. [Príklad s počtom riadkov pre každú možnosť](pokrytie.md#uloženie-a-rozsah). Pri každom výstupnom CSV je samostatné tlačidlo **Vybrať stĺpce**.
 
 - **Všetky** vráti úplný zoznam. **Základné** vyberie najčastejšie potrebné údaje. Cez **Žiadne** si môžete vybrať vlastný krátky zoznam. Každý súbor s hlavičkou potrebuje aspoň jeden stĺpec.
 - Stĺpce nájdete aj podľa slovenského vysvetlenia bez diakritiky. Napríklad `pokryte vonku` vyhľadá `Outside`. Vyhľadávanie len zúži zobrazený zoznam. Do CSV sa uložia všetky zaškrtnuté stĺpce v pôvodnom poradí, vrátane tých mimo vyhľadávania.
@@ -171,7 +171,7 @@ Použite presné názvy hlavičiek z úplného CSV daného režimu. Ponechaním 
 
 ## Mapa meraní a výsledkov
 
-Na karte **[Mapa](mapa.md)** otvor **Merania** aj pred spustením výpočtu. **Výsledky** obsahujú polohy a hodnoty posledného úspešného exportu. **Spolu** pridá k výsledku modré body z pôvodných meraní. Pri zmene vstupov obnov merania a zopakuj výpočet. Podklad Slovenska aj metrickú mriežku môžeš nezávisle vypnúť.
+Na karte **[Mapa](mapa.md)** otvor **Merania** aj pred spustením výpočtu. **Výsledky** obsahujú polohy a hodnoty posledného úspešného výpočtu. Prepínač **Obe vrstvy** pridá k výsledku modré body z pôvodných meraní. Pri zmene vstupov obnov merania a zopakuj výpočet. Podklad Slovenska aj metrickú mriežku môžeš nezávisle vypnúť.
 
 Mapa používa S-JTSK s rovnakou mierkou na oboch osiach. Mierka vľavo dole zodpovedá vzdialenosti medzi čiarami pomocnej mriežky. Kruhy označujú úseky a štvorce zóny. Značka má veľkosť vhodnú na čítanie. Samostatný obrys ukazuje hranice štvorca v nastavenej veľkosti aj pri umiestnení značky na prvom bode. Prázdne miesta medzi bodmi sa nespájajú čiarou.
 

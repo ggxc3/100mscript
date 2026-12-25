@@ -575,6 +575,7 @@ impl Loader<'_> {
             table,
             samples,
             points: Default::default(),
+            headings: vec![],
         };
         Ok(Batch { ds, columns, data })
     }

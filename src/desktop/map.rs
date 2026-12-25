@@ -521,23 +521,25 @@ impl Desktop {
         // Prefer a nearer symbol. Consecutive clicks at an identical
         // location cycle all coincident rows, including the result marker.
         let style = self.map.style;
+        let raw_stamp = style
+            .raw
+            .stamp(symbols::raw_radius(self.map.stage == Stage::Both), true);
+        let result_stamp = self.plot().map_or(raw_stamp, |plot| {
+            style.result_stamp(plot, plot.marker_radius(view.scale))
+        });
         let reach = 15_f32
-            .max(style.raw.hit_radius())
-            .max(style.results.hit_radius());
+            .max(raw_stamp.hit_radius())
+            .max(result_stamp.hit_radius());
         let mut distance = reach;
         let mut hits = vec![];
-        let mut test = |location, raw, i| {
+        let mut test = |location, heading, raw, i| {
             let at = view.screen(location);
             if !view.frame.contains(&at) {
                 return;
             }
             let d = screen_distance(at, point);
-            let radius = if raw {
-                style.raw.hit_radius()
-            } else {
-                style.results.hit_radius()
-            };
-            if d > radius.max(15.) {
+            let stamp = if raw { raw_stamp } else { result_stamp };
+            if d > reach || (d > 15. && !stamp.oriented(heading).contains(point - at)) {
                 return;
             }
             if d + 0.01 < distance {
@@ -552,14 +554,14 @@ impl Desktop {
             && let Some(raw) = &self.map.raw
         {
             let near = Extent { min: xy, max: xy }.pad(f64::from(reach + 1.) / view.scale);
-            raw.visit(near, |i, p| test((p.east, p.north), true, i));
+            raw.visit(near, |i, p| test((p.east, p.north), p.heading, true, i));
         }
         let mut cell = None;
         if self.map.stage != Stage::Raw
             && let Some(plot) = self.plot()
         {
             for (i, &m) in plot.points().iter().enumerate() {
-                test((m.east, m.north), false, i);
+                test((m.east, m.north), m.heading, false, i);
                 if self.map.shapes && plot.hit(m, xy) {
                     cell = Some((false, i));
                 }

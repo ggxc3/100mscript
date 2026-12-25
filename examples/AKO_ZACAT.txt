@@ -39,12 +39,15 @@ technológie. Každé miesto sa počíta raz. Pri obci sa rovnako počítajú
 obyvatelia navštívených zón. Prepínajte Vonku a Vnútri.
 
 Cez Na mape alebo Pozrieť na mape otvorte mapu. Tlačidlom Vzhľad
-zmeníte tvar, veľkosť a farby značiek. Priblížte požadované miesto.
+zmeníte tvar, veľkosť a farby značiek. Pri elipse alebo trojuholníku
+skúste Natočiť v smere jazdy. Priblížte požadované miesto.
 Vyberte Protokol PDF, skontrolujte výrez, podľa potreby doplňte číslo,
 organizáciu, termín a autora. Vyberte Uložiť PDF. PDF je samostatný
 výstup, dostupný aj bez šablóny Excelu v časti Zóny a merania.
 
-Pre CSV vyberte Uložiť výsledky. Pri každom súbore si môžete samostatne
+Pre CSV vyberte Uložiť výsledky. Pri pokrytí zvoľte Všetci spolu pre
+jeden výsledok za každé miesto alebo Operátori samostatne pre pôvodný
+rozpis všetkých sietí. Pri každom súbore si môžete samostatne
 zvoliť Vybrať stĺpce. Cez Základné získate kratší zoznam. Tlačidlo
 Všetky vráti celý výber. Výpočet, mapa a PDF používajú úplné údaje.
 
@@ -61,14 +64,14 @@ Prvé meranie
 
 Mapa a uloženie
 
-Vyberte riadok siete a otvorte pohľad Spolu. Modré body sú pôvodné
+Vyberte riadok siete a otvorte pohľad Obe vrstvy. Modré body sú pôvodné
 merania. V meranie_5g.csv sú štyri polohy. Prvý úsek má priemerný
 výkon −91 dBm z dvoch vzoriek. Duté značky označujú chýbajúce merania.
 Kliknite na miesto, kolieskom ho priblížte a ťahaním posuňte mapu.
 Kláves 0 zobrazí všetky body. Esc vás vráti k výsledkom.
 
 Uložiť výsledky otvorí výber cieľového priečinka. Až po stlačení
-Uložiť súbory sa vytvoria CSV, predvolene vedľa prvého vstupu.
+Uložiť CSV po operátoroch vzniknú CSV vedľa prvého vstupu.
 Podrobný CSV bude mať 20 údajových riadkov za štyri siete. V stĺpci
 Generated znamená yes doplnený riadok bez merania.
 

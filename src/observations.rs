@@ -16,6 +16,7 @@ pub struct Observation {
     pub row: usize,
     pub east: f64,
     pub north: f64,
+    pub heading: Option<Heading>,
     pub latitude: f64,
     pub longitude: f64,
     pub time: Option<i64>,
@@ -126,6 +127,7 @@ pub fn read_observations(input: &MapInput, stop: &Cancellation) -> Result<Observ
                 row: r.original,
                 east,
                 north,
+                heading: None,
                 latitude,
                 longitude,
                 time: r
@@ -140,6 +142,12 @@ pub fn read_observations(input: &MapInput, stop: &Cancellation) -> Result<Observ
             });
         },
     )?;
-    stop.check()?;
+    heading::orient(
+        &mut data.points,
+        |p| (Point(p.east, p.north), p.time),
+        |p, direction| p.heading = direction,
+        &[],
+        stop,
+    )?;
     Ok(data)
 }

@@ -24,8 +24,8 @@ Ak máte obe technológie v jednom **SQC**, vyberte súbor iba raz. Pri **5G NSA
 
 1. Vyberte **Obec alebo územie**. Pridajte meranie a mriežku. Ak obsahuje viac obcí, výpočet môžete obmedziť kódom obce. Na tento postup stačia merania jednej technológie a mriežka.
 2. Po výpočte pozrite **Aspoň jedna sieť**. Prepínajte **Vonku** a **Vnútri**. Ak v zóne vyhoveli tri siete, zóna aj jej obyvatelia sa započítajú raz. [Ako sa počíta spoločné pokrytie](docs/pokrytie.md#aspoň-jedna-sieť).
-3. Cez **Na mape → Vzhľad** upravte značky, farby a výplň. Nastavte výrez a vyberte **Protokol PDF**. Tabuľky, mapu aj podmienky výpočtu môžete uložiť do jedného dokumentu A4 bez šablóny Excelu.
-4. Ak chcete aj CSV, cez **Uložiť výsledky** vyberte **Aspoň jedna sieť** alebo **Obe hodnotenia**. Tlačidlom **Vybrať stĺpce** upravíte každý súbor samostatne. [Výber stĺpcov a príklady pre CLI](docs/spracovanie.md#výber-stĺpcov-pri-ukladaní).
+3. Cez **Na mape → Vzhľad** upravte značky, farby a výplň. Pri elipse alebo trojuholníku skúste **Natočiť v smere jazdy**. Cez **Protokol PDF** uložíte výsledky s priestorom na podpis a mapu vo zvolenom výreze. Šablónu Excelu na to nepotrebujete.
+4. Cez **Uložiť výsledky** skontrolujte predvoľbu exportu. Pri spoločnej mape sa ponúkne **Všetci spolu** s jedným riadkom za zónu a technológiu. Pri konkrétnej sieti sa ponúkne **Operátori samostatne** so všetkými sieťami v pôvodnom formáte. Tlačidlom **Vybrať stĺpce** upravíte každý súbor samostatne. [Výber stĺpcov a príklady pre CLI](docs/spracovanie.md#výber-stĺpcov-pri-ukladaní).
 
 ## Prvé spustenie
 
@@ -47,7 +47,7 @@ Rozbaľte celý ZIP pre Windows x64 a otvorte `100mscript.exe`. Prenosný balík
 4. **Nastavenia.** Zvoľte prahy podľa metodiky. Pri pokrytí hneď vidíte požiadavku na výkon vonku a vnútri. Pri 5G skontrolujte dvojicu stĺpcov RSRP a SINR. Zmena stĺpcov, filtrov či rozsahu spôsobí novú kontrolu. Ďalšie možnosti vysvetľuje [návod pre merania, QGIS a Excel](docs/pokrytie.md).
 5. **Výsledky.** Po výpočte vyberte sieť, ktorú chcete vidieť na mape. Stĺpec **Nevyhoveli** znamená, že máme meranie, ktoré nesplnilo podmienky. Pri **Bez meraní** silu signálu nepoznáme. Obe skupiny sa v pokrytí počítajú medzi nepokryté miesta.
 
-**Súbory sa v desktopovej aplikácii uložia až po potvrdení.** Vyberte **Uložiť výsledky**, skontrolujte názvy a priečinok a stlačte **Uložiť súbory**. Prázdne cesty znamenajú automatické názvy pri prvom meraní. Pri kolízii môžete zmeniť cestu alebo potvrdiť prepísanie uvedených výstupov. Ak je súbor zamknutý v Exceli, po jeho zatvorení stačí zopakovať uloženie.
+**Súbory sa v desktopovej aplikácii uložia až po potvrdení.** Vyberte **Uložiť výsledky**, skontrolujte obsah, názvy a priečinok a potvrďte uloženie tlačidlom vpravo dole. Prázdne cesty znamenajú automatické názvy pri prvom meraní. Pri kolízii môžete zmeniť cestu alebo potvrdiť prepísanie uvedených výstupov. Ak je súbor zamknutý v Exceli, po jeho zatvorení stačí zopakovať uloženie.
 
 Cez **Výber úlohy** môžete prepínať medzi meraniami, protokolom obce a protokolom stanovíšť. Každý z týchto troch postupov si počas práce drží vlastné podklady, nastavenia a posledný výsledok. Na úvode nájdete neuložené výsledky pri **Čaká na uloženie**. Ďalší úspešný výpočet nahradí výsledok v aktuálnom postupe. Tlačidlo **Nové meranie** alebo **Nový protokol** umožní začať odznova alebo použiť rovnaké prahy, korekcie a veľkosť zón či polomer s novými súbormi. Technický denník obsahuje priebeh aj podrobnosti chýb. Pred jeho odoslaním skontrolujte, či neobsahuje súkromné cesty a názvy súborov.
 

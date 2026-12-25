@@ -483,6 +483,7 @@ mod tests {
             table: Table::default(),
             samples: vec![],
             points: BTreeMap::new(),
+            headings: vec![],
         };
         for (source, vertices) in paths.iter().enumerate() {
             for (i, &xy) in vertices.iter().enumerate() {

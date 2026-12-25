@@ -165,7 +165,6 @@ impl Desktop {
             } else {
                 None
             },
-            warnings: done.warnings,
         };
         let draft = done.draft.clone();
         let mut protected = self.protected_inputs(cx);
@@ -207,7 +206,7 @@ impl Desktop {
         };
         let mut v = col().gap_4().child(intro(
             "Protokol PDF",
-            "Tabuľky za celý výpočet, podmienky merania a priestor na podpis. PDF uložíte samostatne.",
+            "PDF obsahuje výsledky za celý výpočet a miesto na podpis. Môžete priložiť aj aktuálny výrez mapy.",
             p,
         ));
         if let Some(path) = self.collisions.first() {
@@ -299,11 +298,11 @@ impl Desktop {
             options = options
                 .child(row().gap_2().child(include).child(layer).child(edit))
                 .child(note(
-                    "Po úprave mapy sa vždy použije vybraný výrez, vrstva a farby.",
+                    "Mapa v PDF zachová váš výrez, vrstvy, farby aj natočenie značiek.",
                     p,
                 ));
         } else {
-            options = options.child(note("Vo výsledkoch chýbajú body na mape. PDF bude obsahovať tabuľky a podmienky vyhodnotenia.",p));
+            options = options.child(note("Vo výsledkoch chýbajú body na mape. PDF bude obsahovať tabuľky a miesto na podpis.",p));
         }
         options = options.child(rule(p)).child(
             row()

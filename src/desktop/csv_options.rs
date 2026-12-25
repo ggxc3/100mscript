@@ -8,6 +8,8 @@ use gpui_kit::component::scroll::ScrollableElement;
 pub(super) struct Selection {
     headers: [CsvHeader; 2],
     scope: CoverageExport,
+    pub(super) suggested: Option<CoverageExport>,
+    manual: bool,
     hidden: [HashSet<String>; 2],
     basic: [bool; 2],
     open: Option<usize>,
@@ -55,7 +57,26 @@ impl Selection {
         }
     }
 
+    // A map view suggests a preset when opening Export. Keep an explicit
+    // export choice for this calculation, even when exploring other layers.
+    pub fn prepare_export(&mut self) {
+        if !self.manual {
+            self.change_scope(self.suggested.unwrap_or_default());
+        }
+    }
+
+    pub fn save_label(&self) -> &'static str {
+        match self.scope {
+            CoverageExport::Operators => "Uložiť CSV po operátoroch",
+            CoverageExport::AnyNetwork => "Uložiť spoločné CSV",
+            CoverageExport::Both => "Uložiť obe hodnotenia",
+        }
+    }
+
     fn change_scope(&mut self, scope: CoverageExport) {
+        if self.scope == scope {
+            return;
+        }
         self.scope = scope;
         for i in 0..2 {
             if self.basic[i] {
@@ -141,16 +162,25 @@ impl Desktop {
     pub(super) fn csv_scope(&self, done: &Finished, p: Palette, cx: &Cx) -> Div {
         let mut buttons = row().gap_2().flex_wrap();
         for (i, (scope, name)) in [
-            (CoverageExport::Operators, "Jednotliví operátori"),
-            (CoverageExport::AnyNetwork, "Aspoň jedna sieť"),
-            (CoverageExport::Both, "Obe hodnotenia"),
+            (CoverageExport::Operators, "Operátori samostatne"),
+            (CoverageExport::AnyNetwork, "Všetci spolu"),
+            (CoverageExport::Both, "Obe možnosti"),
         ]
         .into_iter()
         .enumerate()
         {
-            let b = Button::new(("csv-scope", i)).label(name).small().on_click(
-                cx.listener(move |a, _, _, cx| a.edit_csv(|s| s.change_scope(scope), cx)),
-            );
+            let b = Button::new(("csv-scope", i))
+                .label(name)
+                .flex_1()
+                .on_click(cx.listener(move |a, _, _, cx| {
+                    a.edit_csv(
+                        |s| {
+                            s.manual = scope != s.suggested.unwrap_or_default();
+                            s.change_scope(scope);
+                        },
+                        cx,
+                    )
+                }));
             buttons = buttons.child(if done.csv.scope == scope {
                 b.primary()
             } else {
@@ -159,28 +189,75 @@ impl Desktop {
         }
         let hint = match done.csv.scope {
             CoverageExport::Operators => {
-                "Každá sieť má vlastné riadky. Zachová sa pôvodný formát súborov."
+                "Uložia sa všetci operátori v pôvodnom formáte. Každý má vlastné riadky v podrobnom CSV aj v súhrne."
             }
             CoverageExport::AnyNetwork => {
-                "Jeden výsledok na miesto a technológiu. Stačí, aby vyhovela jedna sieť. Údaje viazané na konkrétneho operátora zostanú prázdne."
+                if done.task() == Mode::Points {
+                    "Jeden riadok za stanovište a technológiu. Stačí, ak vyhovuje aspoň jedna sieť. Súhrn bude spoločný."
+                } else if done.segmented() {
+                    "Jeden riadok za úsek a technológiu. Stačí, ak vyhovuje aspoň jedna sieť. Súhrn bude spoločný."
+                } else {
+                    "Jeden riadok za zónu a technológiu. Stačí, ak vyhovuje aspoň jedna sieť. Súhrn bude spoločný."
+                }
             }
             CoverageExport::Both => {
                 "V stĺpci Scope rozlíšite operátorov a spoločné pokrytie. Počty obyvateľov medzi týmito riadkami nesčítavajte."
             }
         };
         let (rows, _) = done.summary.coverage_csv_counts(done.csv.scope);
-        col()
-            .gap_2()
+        let mut origin = row().gap_2().flex_wrap();
+        if done.csv.manual {
+            origin = origin
+                .child(note("Ručný výber zostane aj pri zmene mapy.", p))
+                .child(
+                    Button::new("csv-auto")
+                        .small()
+                        .ghost()
+                        .label(if done.csv.suggested.is_some() {
+                            "Použiť návrh podľa mapy"
+                        } else {
+                            "Obnoviť predvoľbu"
+                        })
+                        .on_click(cx.listener(|a, _, _, cx| {
+                            a.edit_csv(
+                                |s| {
+                                    s.manual = false;
+                                    s.prepare_export();
+                                },
+                                cx,
+                            )
+                        })),
+                );
+        } else if let Some(scope) = done.csv.suggested {
+            origin = origin.child(icon(Glyph::Map, 15., p.accent)).child(note(
+                if scope == CoverageExport::AnyNetwork {
+                    "Predvolené podľa mapy · Aspoň jedna sieť"
+                } else {
+                    "Predvolené podľa mapy · Zobrazená jedna sieť"
+                },
+                p,
+            ));
+        }
+        panel(p)
+            .p(px(if self.compact { 9. } else { 12. }))
+            .gap(px(if self.compact { 6. } else { 8. }))
             .child(
                 row()
                     .gap_2()
                     .flex_wrap()
-                    .child(label("Ktoré výsledky chcete v CSV?"))
+                    .child(label("Ako zoskupiť výsledky v oboch CSV?"))
                     .child(spring())
-                    .child(note(format!("Riadky v podrobnom CSV · {}", count(rows)), p)),
+                    .child(tag(
+                        format!("Riadky v podrobnom CSV · {}", count(rows)),
+                        true,
+                        p,
+                    )),
             )
             .child(buttons)
             .child(note(hint, p))
+            .when(done.csv.manual || done.csv.suggested.is_some(), |v| {
+                v.child(origin)
+            })
     }
 
     pub(super) fn csv_selection(&self, done: &Finished, i: usize, p: Palette, cx: &Cx) -> Div {

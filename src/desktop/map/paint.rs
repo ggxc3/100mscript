@@ -299,7 +299,7 @@ impl Snapshot {
         let mut selected = None;
         if let Some(plot) = &self.plot {
             let radius = plot.marker_radius(view.scale);
-            let stamp = self.result_stamp(plot, radius);
+            let stamp = self.style.result_stamp(plot, radius);
             let full_cell = self.shapes
                 && self.style.results.unchanged()
                 && self.style.opacity.is_none()
@@ -312,6 +312,7 @@ impl Snapshot {
                     continue;
                 }
                 let outcome = Outcome::of(m.reading, plot.filters, plot.indoor);
+                let stamp = stamp.oriented(m.heading);
                 let color = self.style.outcome(outcome, p);
                 let mark = (self.style.marks || outcome == Outcome::Gap).then_some(outcome);
                 if full_cell && outcome != Outcome::Gap {
@@ -335,6 +336,7 @@ impl Snapshot {
             let stamp = self.raw_stamp();
             raw.visit(view.extent(), |i, m| {
                 let at = view.screen((m.east, m.north));
+                let stamp = stamp.oriented(m.heading);
                 let ink = if self.signal && self.plot.is_none() {
                     self.style.power(m.power, p)
                 } else {
@@ -364,11 +366,6 @@ impl Snapshot {
         labels
     }
 
-    fn result_stamp(&self, plot: &Plot, radius: f32) -> symbols::Stamp {
-        self.style
-            .results
-            .stamp(radius, plot.segmented || plot.task == Mode::Points)
-    }
     fn raw_stamp(&self) -> symbols::Stamp {
         self.style
             .raw
@@ -441,6 +438,22 @@ impl Desktop {
     }
 
     pub(in crate::desktop) fn remember_map(&mut self, cx: &App) {
+        // CSV needs the viewed results layer only. Do not rely on a painted
+        // frame or wait for the raw GPS overlay to finish loading. A generated
+        // PDF preview and the time picker must never select a CSV preset.
+        if self.map.cut.is_none()
+            && self.map.stage != Stage::Raw
+            && !self.reporting()
+            && let Some(done) = &mut self.result
+            && done.task().is_coverage()
+            && let Some(plot) = &done.map
+        {
+            done.csv.suggested = Some(if plot.layers[plot.layer].combined() {
+                engine::CoverageExport::AnyNetwork
+            } else {
+                engine::CoverageExport::Operators
+            });
+        }
         if self.map.cut.is_some()
             || (self.map.stage == Stage::Raw && !matches!(self.map.back, Page::Pdf | Page::Results))
             || self.plot().is_none()

@@ -21,7 +21,7 @@ Na kontrolu frekvencií a okrajov pásma slúži samostatný režim **Frekvencie
 4. Stlačte **Skontrolovať dáta**. Pri pokrytí sa najprv skontrolujú poloha, výkon a ďalšie požadované polia. Pri určovaní siete sa uplatnia pravidlá. Aj prázdne MCC a MNC môže filter doplniť. Ak po priradení chýba platná sieť, riadok sa vyradí. Čas a priestor môžu následne obmedziť použité merania.
 5. Pri nepriradených riadkoch porovnajte frekvenciu s **Filtre → Podmienky**. Pri rozsahu sa spodná hranica započítava, horná sa vylučuje. Program skúša dostupné vypnuté pravidlá po jednom. Návrh ukáže iba pri jednoznačnom priradení. Zapnutie pravidla môže zmeniť aj iné siete. Po opakovanej kontrole je možné zmenu vrátiť. Voľba **Započítať zdieľanie siete** zachová aj pôvodného operátora, ak bol platný.
 6. V **Nastaveniach** skontrolujte prahy pre každú použitú technológiu. Východiskové hodnoty sú −110 dBm a pri LTE a 5G aj SINR −5 dB. Pri 5G vyberte dvojicu výkonu a kvality z rovnakého druhu signálu. Ak sú v CSV napríklad úplné dvojice SS_PBCH aj SSS, automatický výber uprednostní SS_PBCH.
-7. Po výpočte vo **Výsledkoch** prepínajte **Vonku** a **Vnútri**. Kliknutím na sieť otvoríte výsledkovú mapu. Režim **Spolu** pridá pôvodné polohy pred vyradením riadkov a aplikovaním pravidiel. Na uloženie oboch CSV vyberte **Uložiť výsledky → Uložiť súbory**.
+7. Po výpočte vo **Výsledkoch** prepínajte **Vonku** a **Vnútri**. Kliknutím na sieť otvoríte výsledkovú mapu. Režim **Obe vrstvy** pridá pôvodné polohy pred vyradením riadkov a aplikovaním pravidiel. Vyberte **Uložiť výsledky**, skontrolujte [zoskupenie a počet riadkov](#uloženie-a-rozsah) a potvrďte uloženie oboch CSV.
 
 ### Príklad obce
 
@@ -115,8 +115,17 @@ Pokryté sú 2 z 3 zón (66,67 %) a 100 zo 125 obyvateľov (80 %). V prvej zóne
 
 ### Uloženie a rozsah
 
-- **Uložiť výsledky → Jednotliví operátori** zachová pôvodné CSV. Toto je predvolená voľba.
-- **Aspoň jedna sieť** uloží spoločné hodnotenie. **Obe hodnotenia** pridajú k nemu aj riadky jednotlivých sietí. V [nastavení stĺpcov](spracovanie.md#výber-stĺpcov-pri-ukladaní) odporúčame ponechať `Scope`, `Technology`, `ID` a pri obciach `KOD_OBEC`.
+Tlačidlo **Uložiť výsledky** otvorí export. Pred uložením skontrolujte zvolený rozsah a počet riadkov v podrobnom CSV. Oba súbory používajú rovnaké zoskupenie. Príklad pre 53 zón so štyrmi hodnotenými sieťami v jednej technológii
+
+| Výber v exporte | Kedy sa ponúkne | Počet riadkov s výsledkami zón |
+| --- | --- | ---: |
+| **Operátori samostatne** | Pri jednej sieti na mape alebo priamo z výsledkov bez otvorenia mapy. Pôvodný formát zahŕňa každú hodnotenú sieť. | 212 |
+| **Všetci spolu** | Pri vrstve **Aspoň jedna sieť**. Spoločný výsledok za každú zónu vrátane nepokrytých zón. | 53 |
+| **Obe možnosti** | Po ručnom výbere. Riadky jednotlivých operátorov aj spoločný výsledok. | 265 |
+
+Výber môžete zmeniť pred uložením. Ručná voľba sa v tomto výpočte zachová aj pri zmene mapy. Ak chcete opäť použiť zvolenú vrstvu, stlačte **Použiť návrh podľa mapy**. Priblíženie mapy, prepínač **Obe vrstvy** a výber **Vonku** alebo **Vnútri** nemenia rozsah CSV. Výstup pokrýva celý výpočet a obsahuje oba druhy pokrytia, pokiaľ ponecháte ich stĺpce.
+
+- Pri voľbe **Obe možnosti** rozlíšite riadky podľa stĺpca `Scope`. V [nastavení stĺpcov](spracovanie.md#výber-stĺpcov-pri-ukladaní) odporúčame ponechať `Scope`, `Technology`, `ID` a pri obciach `KOD_OBEC`.
 - V rozšírenom CSV má `Scope` hodnotu `operator` pre sieť, `any_network` pre spoločný výsledok a v štatistikách aj `municipality` pre rozpis viacerých obcí. Jednotlivé druhy riadkov nesčítavajte. Na mapu v QGIS stačí filter `"Scope" = 'any_network' AND "Technology" = 'LTE'`.
 - V spoločnom riadku podrobného CSV sú počty meraných a vyhovujúcich sietí v `Networks_measured`, `Networks_outside`, `Networks_inside`. Výsledok vyjadrujú `Outside` a `Inside`. Údaje konkrétnej bunky a siete vrátane MCC, MNC, výkonu a SINR zostávajú v spoločnom riadku prázdne. Pri území sa indikácia NR odvodená z LTE nachádza v stĺpcoch LTE, v súhrne má samostatné hodnotenie.
 - [Protokol PDF](protokol-pdf.md) má vlastný výber tabuliek a mapy. Bunky dodanej šablóny XLSX zostávajú v pôvodnom rozložení.

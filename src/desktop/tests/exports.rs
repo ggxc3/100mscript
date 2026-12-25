@@ -100,6 +100,7 @@ fn editable_combined_view_is_captured_in_a_separate_pdf_and_can_be_reopened(
         w.click(("style-shape", 2usize), cx);
         w.click(("style-more", 0usize), cx);
         w.click(("style-more", 1usize), cx);
+        w.click("style-direction", cx);
         w.click(("style-swatch", 0usize), cx);
         w.click("style-highlight", cx);
         w.click("style-done", cx);
@@ -156,7 +157,152 @@ fn editable_combined_view_is_captured_in_a_separate_pdf_and_can_be_reopened(
         assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF-"));
         w.click("paths", cx);
     });
-    v.export(cx);
+    let s = v.export(cx);
+    assert_eq!(s.exported_rows, 53);
+    assert_eq!(
+        std::fs::read_to_string(&s.stats_file)
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+}
+
+#[gpui_kit::test]
+fn compact_route_export_keeps_the_result_layer_when_opening_the_raw_overlay(
+    cx: &mut TestAppContext,
+) {
+    let v = View::open(cx, (990., 640.), &["meranie_5g.csv"]);
+    v.settings(cx);
+    v.calculate(cx);
+    v.frame(cx, |w, cx| {
+        w.click(("overall-map", 0usize), cx);
+        w.click("map-style", cx);
+        w.click(("style-shape", 2usize), cx);
+        assert!(w.find("style-direction").visible());
+        w.click("style-direction", cx);
+        w.click("style-done", cx);
+        w.click("map-both", cx);
+        w.click("map-export", cx);
+        assert_eq!(v.desktop.read(cx).page, Page::Output);
+        assert_eq!(w.find("export").label(), Some("Uložiť spoločné CSV"));
+        for i in [0usize, 1, 2] {
+            let button = w.find(("csv-scope", i));
+            assert!(button.visible() && button.bounds().right() <= px(990.));
+        }
+        let last = w.find(("csv-columns", 1usize));
+        assert!(last.visible() && last.bounds().bottom() <= w.find("export").bounds().top());
+    });
+    let s = v.export(cx);
+    assert_eq!(s.exported_rows, s.unique_zones);
+    assert_eq!(s.exported_rows, 5);
+}
+
+#[gpui_kit::test]
+fn csv_from_combined_map_matches_all_zones_even_after_zooming(cx: &mut TestAppContext) {
+    let v = area_view(cx);
+    v.frame(cx, |w, cx| {
+        w.click(("overall-map", 0usize), cx);
+        w.click("map-zoom-in", cx);
+        w.click(("location", 1usize), cx);
+        w.click("map-export", cx);
+        let app = v.desktop.read(cx);
+        assert_eq!(app.page, Page::Output);
+        let cfg = app.export_config(app.result.as_ref().unwrap(), cx);
+        assert_eq!(cfg.coverage_export, engine::CoverageExport::AnyNetwork);
+        assert_eq!(w.find("export").label(), Some("Uložiť spoločné CSV"));
+    });
+    let s = v.export(cx);
+    assert_eq!(s.exported_rows, 53);
+    let mut csv = csv::ReaderBuilder::new()
+        .delimiter(b';')
+        .from_path(&s.zones_file)
+        .unwrap();
+    let header = csv.headers().unwrap().clone();
+    let column = |name| header.iter().position(|k| k == name).unwrap();
+    let rows = csv.records().collect::<Result<Vec<_>, _>>().unwrap();
+    let ids = rows
+        .iter()
+        .map(|row| &row[column("ID")])
+        .collect::<HashSet<_>>();
+    assert_eq!(ids.len(), 53);
+    assert_eq!(ids.len(), rows.len());
+    assert!(
+        rows.iter()
+            .all(|row| &row[column("Scope")] == "any_network")
+    );
+    for (field, n) in [
+        ("Outside", s.overall_coverage[0].outside),
+        ("Inside", s.overall_coverage[0].inside),
+    ] {
+        assert_eq!(
+            rows.iter()
+                .filter(|row| &row[column(field)] == "yes")
+                .count(),
+            n
+        );
+    }
+    let stats = std::fs::read_to_string(s.stats_file).unwrap();
+    assert_eq!(stats.lines().count(), 2);
+    assert!(stats.trim_end().ends_with(";000001;any_network"));
+}
+
+#[gpui_kit::test]
+fn csv_from_operator_map_keeps_the_original_four_networks(cx: &mut TestAppContext) {
+    let v = area_view(cx);
+    v.frame(cx, |w, cx| {
+        w.click(("overall-map", 0usize), cx);
+        w.click(("map-layer", 1usize), cx);
+        w.click("map-back", cx);
+        w.click("paths", cx);
+        let app = v.desktop.read(cx);
+        let cfg = app.export_config(app.result.as_ref().unwrap(), cx);
+        assert_eq!(cfg.coverage_export, engine::CoverageExport::Operators);
+    });
+    let s = v.export(cx);
+    assert_eq!(s.exported_rows, 212);
+    let list = std::fs::read_to_string(s.zones_file).unwrap();
+    assert!(!list.contains("Scope"));
+    assert_eq!(list.lines().count(), 213);
+    let stats = std::fs::read_to_string(s.stats_file).unwrap();
+    assert!(!stats.contains("any_network"));
+    assert_eq!(stats.lines().count(), 5);
+}
+
+#[gpui_kit::test]
+fn map_suggestions_and_explicit_csv_choices_are_separate_from_pdf(cx: &mut TestAppContext) {
+    use engine::CoverageExport::{AnyNetwork, Both, Operators};
+    let v = area_view(cx);
+    let scope = |cx: &App| {
+        let app = v.desktop.read(cx);
+        assert_eq!(app.page, Page::Output);
+        app.export_config(app.result.as_ref().unwrap(), cx)
+            .coverage_export
+    };
+    v.frame(cx, |w, cx| {
+        w.click("results-pdf", cx);
+        w.click(("pdf-scope", 1usize), cx);
+        w.click("back", cx);
+        w.click("paths", cx);
+        assert_eq!(scope(cx), Operators);
+        w.click("back", cx);
+        w.click(("overall-map", 0usize), cx);
+        w.click("map-export", cx);
+        assert_eq!(scope(cx), AnyNetwork);
+        w.click(("csv-scope", 2usize), cx);
+        assert_eq!(scope(cx), Both);
+        w.click("back", cx);
+        w.click(("coverage-row", 0usize), cx);
+        w.click("map-export", cx);
+        assert_eq!(scope(cx), Both);
+        w.click("csv-auto", cx);
+        assert_eq!(scope(cx), Operators);
+        w.click("back", cx);
+        w.click(("overall-map", 0usize), cx);
+        w.click("map-back", cx);
+        w.click("paths", cx);
+        assert_eq!(scope(cx), AnyNetwork);
+    });
 }
 
 #[gpui_kit::test]
@@ -346,6 +492,7 @@ fn print_and_return_keep_both_layers_zoom_and_independent_marker_styles(cx: &mut
         w.click(("style-shape", 2usize), cx);
         w.click("style-raw-layer", cx);
         w.click(("style-shape", 5usize), cx);
+        w.click("style-direction", cx);
         w.click(("style-less", 0usize), cx);
         replace(w, cx, "style-hex", "#12XX00");
         assert_eq!(w.find("style-custom").disabled(), Some(true));

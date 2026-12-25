@@ -8,6 +8,7 @@ pub(super) struct Site {
     pub gps: Point,
     pub cell: Option<grid::Cell>,
     pub first: Option<Stamp>,
+    pub heading: Option<Heading>,
     pub radius_counts: Option<(usize, usize)>,
 }
 #[derive(Clone, Default)]
@@ -16,6 +17,7 @@ pub(super) struct Stamp {
     pub time: String,
     pub source: usize,
     pub row: usize,
+    pub heading: Option<Heading>,
 }
 impl Stamp {
     pub fn from(batch: &Batch, sample: &Sample) -> Self {
@@ -36,6 +38,7 @@ impl Stamp {
             time,
             source: row.source,
             row: row.original,
+            heading: batch.ds.heading(sample.index),
         }
     }
 }
@@ -56,6 +59,7 @@ pub(super) fn locate(
     paths: &[String],
     grid: Option<&grid::Grid>,
     out: &mut Summary,
+    with_map: bool,
     stop: &Cancellation,
 ) -> Result<Sites> {
     let mut sites = Sites::new();
@@ -238,9 +242,15 @@ pub(super) fn locate(
         }
         _ => unreachable!(),
     }
+    if with_map {
+        ds.orient_map(c, stop)?;
+    }
     for s in &batch.ds.samples {
         let site = sites.get_mut(&s.zone).unwrap();
         site.first.get_or_insert_with(|| Stamp::from(batch, s));
+        if site.heading.is_none() {
+            site.heading = batch.ds.heading(s.index);
+        }
     }
     if line {
         // Keep fully empty segments distinct from a single absent network.

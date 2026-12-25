@@ -803,6 +803,10 @@ impl Desktop {
                                 "Skúsiť znova"
                             } else if self.reporting() {
                                 "Uložiť XLSX"
+                            } else if let Some(done) = &self.result
+                                && done.task().is_coverage()
+                            {
+                                done.csv.save_label()
                             } else {
                                 "Uložiť súbory"
                             },

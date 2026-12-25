@@ -51,6 +51,7 @@ pub(super) struct Symbol {
     pub width: Option<u8>,
     pub height: u8,
     pub border: u8,
+    pub follow_drive: bool,
 }
 
 impl Default for Symbol {
@@ -60,6 +61,7 @@ impl Default for Symbol {
             width: None,
             height: 7,
             border: 1,
+            follow_drive: false,
         }
     }
 }
@@ -146,6 +148,14 @@ impl Default for Style {
 }
 
 impl Style {
+    pub fn result_stamp(self, plot: &Plot, radius: f32) -> Stamp {
+        let mut symbol = self.results;
+        // A shared session style must not turn a fixed station's default
+        // circle into a directional symbol when changing tasks.
+        symbol.follow_drive &= plot.task != Mode::Points;
+        symbol.stamp(radius, plot.segmented || plot.task == Mode::Points)
+    }
+
     pub fn set(&mut self, key: Key, color: Option<u32>) {
         self.colors[key.index()] = color;
     }
@@ -166,45 +176,93 @@ pub(super) struct Stamp {
     rx: f32,
     ry: f32,
     border: f32,
+    follow_drive: bool,
+    // Image of the local x axis in screen coordinates.
+    axis: (f32, f32),
 }
 
 impl Symbol {
     pub fn unchanged(self) -> bool {
-        self.shape == Shape::Auto && self.width.is_none() && self.border == 1
+        self.shape == Shape::Auto && self.width.is_none() && self.border == 1 && !self.follow_drive
     }
     pub fn stamp(self, auto_radius: f32, round: bool) -> Stamp {
         let shape = match self.shape {
+            Shape::Auto if self.follow_drive => Shape::Ellipse,
             Shape::Auto if round => Shape::Circle,
             Shape::Auto => Shape::Auto,
             s => s,
         };
         let rx = self.width.map_or(
-            if shape == Shape::Ellipse {
+            if self.shape == Shape::Ellipse {
                 6.
             } else {
                 auto_radius
             },
             |v| f32::from(v) * 0.5,
         );
-        let ry = if shape == Shape::Ellipse {
-            f32::from(self.height) * 0.5
-        } else {
-            rx
+        let ry = match self.shape {
+            Shape::Ellipse => f32::from(self.height) * 0.5,
+            Shape::Auto if self.follow_drive => (rx * 0.55).max(1.5),
+            _ => rx,
         };
         Stamp {
             shape,
             rx,
             ry,
             border: f32::from(self.border),
+            follow_drive: self.follow_drive,
+            axis: (1., 0.),
         }
-    }
-    pub fn hit_radius(self) -> f32 {
-        let stamp = self.stamp(6., true);
-        stamp.rx.max(stamp.ry) + stamp.border + 1.
     }
 }
 
 impl Stamp {
+    pub fn oriented(mut self, heading: Option<engine::Heading>) -> Self {
+        if self.follow_drive
+            && let Some(h) = heading
+        {
+            // Screen y points south. Aim the long axis of an ellipse and
+            // the tip of a triangle along the drive, keeping the GPS centre.
+            self.axis = match self.shape {
+                Shape::Circle | Shape::Auto => (1., 0.),
+                Shape::Triangle | Shape::Diamond => (h.north, h.east),
+                Shape::Ellipse if self.ry > self.rx => (h.north, h.east),
+                _ => (h.east, -h.north),
+            };
+        }
+        self
+    }
+
+    fn offset(self, at: Screen, x: f32, y: f32) -> Screen {
+        let (c, s) = self.axis;
+        point(at.x + px(c * x - s * y), at.y + px(s * x + c * y))
+    }
+
+    pub fn hit_radius(self) -> f32 {
+        let margin = self.border + 1.;
+        let (x, y) = (self.rx + margin, self.ry + margin);
+        match self.shape {
+            Shape::Auto | Shape::Square | Shape::Triangle => x.hypot(y),
+            _ => x.max(y),
+        }
+    }
+
+    /// Transform a pointer back into local symbol coordinates, including
+    /// corners that may extend past the old circular hit target.
+    pub fn contains(self, delta: Screen) -> bool {
+        let (x, y) = (f32::from(delta.x), f32::from(delta.y));
+        let (c, s) = self.axis;
+        let margin = self.border + 1.;
+        let u = (c * x + s * y) / (self.rx + margin);
+        let v = (c * y - s * x) / (self.ry + margin);
+        match self.shape {
+            Shape::Ellipse | Shape::Circle => u * u + v * v <= 1.,
+            Shape::Triangle => v <= 1. && 2. * u.abs() <= 1. + v,
+            Shape::Diamond => u.abs() + v.abs() <= 1.,
+            Shape::Square | Shape::Auto => u.abs() <= 1. && v.abs() <= 1.,
+        }
+    }
+
     pub fn legend(self) -> Self {
         let k = 6.5 / self.rx.max(self.ry);
         Self {
@@ -216,9 +274,9 @@ impl Stamp {
     }
     fn shape(self, w: &mut Painter, at: Screen, ink: Hsla, dx: f32, scale: f32) {
         let (x, y) = ((self.rx + dx) * scale, (self.ry + dx) * scale);
-        let offset = |a: f32, b: f32| point(at.x + px(a * x), at.y + px(b * y));
+        let offset = |a: f32, b: f32| self.offset(at, a * x, b * y);
         match self.shape {
-            Shape::Auto | Shape::Circle | Shape::Square => {
+            Shape::Auto | Shape::Circle | Shape::Square if self.axis == (1., 0.) => {
                 let r = match self.shape {
                     Shape::Circle => x,
                     Shape::Square => 0.,
@@ -233,6 +291,12 @@ impl Stamp {
             shape => {
                 let mut path = w.medium().fill();
                 match shape {
+                    Shape::Square => {
+                        path.move_to(offset(-1., -1.));
+                        path.line_to(offset(1., -1.));
+                        path.line_to(offset(1., 1.));
+                        path.line_to(offset(-1., 1.));
+                    }
                     Shape::Ellipse => {
                         let c = 0.5522848;
                         path.move_to(offset(-1., 0.));
@@ -289,9 +353,9 @@ impl Stamp {
         } else {
             0xffffff
         }));
-        let width = (self.rx * 0.5).clamp(1.2, 3.);
+        let width = (self.rx.min(self.ry) * 0.5).clamp(1.2, 3.);
         let at = if self.shape == Shape::Triangle {
-            point(at.x, at.y + px(self.ry * 0.25))
+            self.offset(at, 0., self.ry * 0.25)
         } else {
             at
         };
@@ -307,5 +371,86 @@ impl Stamp {
             ),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pointer_follows_rotated_ellipse_and_triangle_corners() {
+        let heading = Some(engine::Heading {
+            east: 0.6,
+            north: 0.8,
+        });
+        let stamp = Symbol {
+            shape: Shape::Ellipse,
+            width: Some(40),
+            height: 6,
+            follow_drive: true,
+            ..Default::default()
+        };
+        let ellipse = stamp.stamp(5., false).oriented(heading);
+        assert!(ellipse.contains(point(px(12.), px(-16.))));
+        assert!(!ellipse.contains(point(px(16.), px(12.))));
+        let triangle = Symbol {
+            shape: Shape::Triangle,
+            ..stamp
+        }
+        .stamp(5., false)
+        .oriented(heading);
+        let corner = triangle.offset(point(px(0.), px(0.)), 20., 20.);
+        assert!(triangle.hit_radius() > 28.);
+        assert!(triangle.contains(corner));
+        assert!(!triangle.contains(triangle.offset(point(px(0.), px(0.)), 20., -20.)));
+    }
+
+    #[test]
+    fn long_axis_and_triangle_tip_follow_east_and_screen_north() {
+        let start = point(px(21.), px(38.));
+        let bearing = Some(engine::Heading {
+            east: 0.6,
+            north: 0.8,
+        });
+        for (shape, width, height, tip) in [
+            (Shape::Ellipse, 20, 6, (10., 0.)),
+            (Shape::Ellipse, 6, 20, (0., -10.)),
+            (Shape::Triangle, 20, 20, (0., -10.)),
+            (Shape::Diamond, 20, 20, (0., -10.)),
+            (Shape::Square, 20, 20, (10., 0.)),
+        ] {
+            let symbol = Symbol {
+                shape,
+                width: Some(width),
+                height,
+                ..Default::default()
+            };
+            let stamp = Symbol {
+                follow_drive: true,
+                ..symbol
+            }
+            .stamp(4., false);
+            let rotated = stamp.oriented(bearing);
+            assert_eq!(rotated.offset(start, tip.0, tip.1), point(px(27.), px(30.)));
+            assert_eq!(rotated.offset(start, 0., 0.), start);
+            assert_eq!(symbol.stamp(4., false).oriented(bearing).axis, (1., 0.));
+            assert_eq!(stamp.oriented(None).axis, (1., 0.));
+        }
+        let symbol = Symbol {
+            follow_drive: true,
+            ..Default::default()
+        };
+        assert!(!symbol.unchanged());
+        for round in [true, false] {
+            let automatic = symbol.stamp(5., round);
+            assert!(automatic.shape == Shape::Ellipse && automatic.ry < automatic.rx);
+        }
+        let circle = Symbol {
+            shape: Shape::Circle,
+            ..symbol
+        }
+        .stamp(4., true);
+        assert_eq!(circle.oriented(bearing).axis, (1., 0.));
     }
 }
