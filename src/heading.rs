@@ -53,9 +53,14 @@ pub(super) fn orient<T>(
             stop.check()?;
         }
         let (next, t) = fix(&track[i]);
-        let split = time
-            .zip(t)
-            .is_some_and(|(a, b)| b < a || cuts.iter().any(|&(from, to)| a < from && to < b));
+        // Beam timestamps within one GPS fix can be out of order. They
+        // share a direction unless a user-selected cut separates them.
+        let split = time.zip(t).is_some_and(|(a, b)| {
+            (next != at && b < a)
+                || cuts
+                    .iter()
+                    .any(|&(from, to)| a.min(b) < from && to < a.max(b))
+        });
         if !split && next == at {
             time = t.or(time);
             continue;
@@ -134,6 +139,40 @@ impl Dataset {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn beam_times_can_go_backwards_at_a_single_gps_fix_but_cuts_still_apply() {
+        // A 5G scan can report several beams out of time order at the
+        // same position. An excluded interval can also start and end there.
+        let fixes = [
+            (0., 0., 1000),
+            (1., 0., 2020),
+            (1., 0., 2000),
+            (1., 0., 2060),
+            (1., 0., 2040),
+            (1., 1., 3000),
+        ];
+        let bearings = |cuts: &[(i64, i64)]| {
+            let mut rows = fixes.map(|(x, y, t)| (Point(x, y), Some(t), None));
+            orient(
+                &mut rows,
+                |p| (p.0, p.1),
+                |p, h| p.2 = h,
+                cuts,
+                &Cancellation::default(),
+            )
+            .unwrap();
+            rows.map(|p| p.2)
+        };
+        let east = Heading::unit(1., 0.);
+        let north = Heading::unit(0., 1.);
+        let turn = Heading::unit(1., 1.);
+        assert_eq!(bearings(&[]), [east, turn, turn, turn, turn, north]);
+        assert_eq!(
+            bearings(&[(2025, 2035)]),
+            [east, east, east, north, north, north]
+        );
+    }
 
     #[test]
     fn tangents_skip_repeated_fixes_and_break_at_cuts_and_time_resets() {

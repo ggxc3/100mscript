@@ -22,7 +22,9 @@ V kroku **Výsledky** vyberte riadok siete alebo **Pozrieť na mape**. Odtiaľ m
 6. Pod paletou môžete upraviť hranice a krytie výplne zón, stavové značky aj zvýraznenie výberu. V menšom okne sa pravý panel posúva. **Obnoviť pôvodný vzhľad** vráti predvolené značky a farby.
 7. Vyberte **Protokol PDF**. Ak ste mapu otvorili z formulára protokolu, použite **Použiť mapu v PDF**. [Návod na uloženie](protokol-pdf.md).
 
-Smer sa určuje zo susedných odlišných polôh GPS v poradí jazdy. Na zákrute sa berie do úvahy príchod aj odchod. Pri meraniach sa vychádza z pôvodnej stopy, pri výsledkoch z prijatých meraní. Pri spoločnom pokrytí sa použije prvý dostupný smer v mieste. Samostatné jazdy sa nespájajú. Bez zistiteľného smeru zostane značka neotočená. Pri výsledkoch pevných stanovíšť sa prepínač nezobrazuje.
+Smer sa určuje zo susedných odlišných polôh GPS v poradí jazdy. Na zákrute sa berie do úvahy príchod aj odchod. Ak prístroj na jednej polohe zaznamená viac lúčov 5G, značky dostanú rovnaký smer aj pri rôznom poradí časov jednotlivých lúčov. Samostatné jazdy ani úseky oddelené časovým výrezom sa pri určovaní smeru výsledkov nespájajú.
+
+Pri meraniach sa vychádza z pôvodnej stopy, pri výsledkoch z prijatých meraní. Pri spoločnom pokrytí sa použije prvý dostupný smer v mieste. Bez zistiteľného smeru zostane značka neotočená. Pri výsledkoch pevných stanovíšť sa prepínač nezobrazuje.
 
 Vzhľad sa mení pre celú zvolenú vrstvu alebo kategóriu. Súradnice meraní, rozmery hodnotených miest, výsledky a hodnotené časové úseky ostávajú rovnaké. Zmenenú mapu si uchováte uložením protokolu.
 
