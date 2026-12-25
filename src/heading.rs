@@ -12,7 +12,10 @@ pub struct Heading {
 impl Heading {
     fn unit(x: f64, y: f64) -> Option<Self> {
         let d = x.hypot(y);
-        (d.is_finite() && d > 1e-6).then(|| Self {
+        if !d.is_finite() || d <= 1e-6 {
+            return None;
+        }
+        Some(Self {
             east: (x / d) as f32,
             north: (y / d) as f32,
         })

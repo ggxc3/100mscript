@@ -16,7 +16,10 @@ impl Average {
         self.rsrp / self.rows.len() as f64
     }
     fn quality(&self) -> Option<f64> {
-        (self.sinr_count > 0).then(|| self.sinr / self.sinr_count as f64)
+        if self.sinr_count == 0 {
+            return None;
+        }
+        Some(self.sinr / self.sinr_count as f64)
     }
     fn good(&self, c: &Config, require_sinr: bool) -> bool {
         self.power() >= c.rsrp_threshold
