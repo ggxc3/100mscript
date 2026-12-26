@@ -24,8 +24,8 @@ Ak máte obe technológie v jednom **SQC**, vyberte súbor iba raz. Pri **5G NSA
 
 1. Vyberte **Obec alebo územie**. Pridajte meranie a mriežku. Ak obsahuje viac obcí, výpočet môžete obmedziť kódom obce. Na tento postup stačia merania jednej technológie a mriežka.
 2. Po výpočte pozrite **Aspoň jedna sieť**. Prepínajte **Vonku** a **Vnútri**. Ak v zóne vyhoveli tri siete, zóna aj jej obyvatelia sa započítajú raz. [Ako sa počíta spoločné pokrytie](docs/pokrytie.md#aspoň-jedna-sieť).
-3. Cez **Na mape → Vzhľad** upravte značky, farby a výplň. Pri elipse alebo trojuholníku skúste **Natočiť v smere jazdy**. Cez **Protokol PDF** uložíte výsledky s priestorom na podpis a mapu vo zvolenom výreze. Šablónu Excelu na to nepotrebujete.
-4. Cez **Uložiť výsledky** skontrolujte predvoľbu exportu. Pri spoločnej mape sa ponúkne **Všetci spolu** s jedným riadkom za zónu a technológiu. Pri konkrétnej sieti sa ponúkne **Operátori samostatne** so všetkými sieťami v pôvodnom formáte. Tlačidlom **Vybrať stĺpce** upravíte každý súbor samostatne. [Výber stĺpcov a príklady pre CLI](docs/spracovanie.md#výber-stĺpcov-pri-ukladaní).
+3. Cez **Na mape → Vzhľad** upravte značky, farby a výplň. Pri elipse skúste **V smere** alebo **Kolmo 90°** podľa trasy GPS. Cez **Protokol PDF** uložíte výsledky s priestorom na podpis a mapu vo zvolenom výreze. Šablónu Excelu na to nepotrebujete.
+4. Cez **Uložiť výsledky** skontrolujte predvoľbu exportu. Pri spoločnej mape sa ponúkne **Najlepší operátor** s celým riadkom vybranej siete za každú zónu a technológiu. Pri konkrétnej sieti sa ponúkne **Operátori samostatne** so všetkými sieťami v pôvodnom formáte. Tlačidlom **Vybrať stĺpce** upravíte každý súbor samostatne. [Výber stĺpcov a príklady pre CLI](docs/spracovanie.md#výber-stĺpcov-pri-ukladaní).
 
 ## Prvé spustenie
 

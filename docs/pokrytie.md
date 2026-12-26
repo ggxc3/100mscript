@@ -41,7 +41,7 @@ Všetci operátori tej istej technológie používajú rovnaký základ. Sieť b
 - Oddeľovač sa určí z hlavičky každého CSV. Prípustná je bodkočiarka, čiarka aj tabulátor. Desatinná bodka a čiarka sú rovnocenné. Ak je čiarka oddeľovač, hodnotu s desatinnou čiarkou uzavri do úvodzoviek.
 - Poloha je vo WGS 84 v stupňoch. Aplikácia vyžaduje šírku a dĺžku v platnom rozsahu, odmieta dvojicu 0, 0. Meranie musí mať použiteľnú sieť MCC/MNC po filtrovaní a platnú frekvenciu alebo kanál. Názvy a poradie stĺpcov sa môžu líšiť. Akékoľvek ručne zvolené názvy musia sedieť vo všetkých zodpovedajúcich vstupoch.
 - **LTE** používa `Frequency` v Hz, prípadne `EARFCN`, ďalej `PCI`, `RSRP` a pri zapnutej kontrole `SINR`. Príznak 5G sa číta zo stĺpca `5G NR` alebo `NR`. Možno zadať aj vlastný názov.
-- **5G** používa prednostne `SSRef` v Hz, potom `Frequency` alebo `NR-ARFCN`. K PCI vyber dvojicu RSRP/SINR. Pri automatickom výbere má prednosť úplná dvojica. Poradie je `SS_PBCH`, `SSS`, `SSS_PBCH`, `DM_RS`, `PBCH`, `PSS`, potom všeobecné názvy. Aj ostatné dostupné dvojice sa priemerujú a ukladajú za vybranú skupinu.
+- **5G** používa prednostne `SSRef` v Hz, potom `Frequency` alebo `NR-ARFCN`. K PCI vyber dvojicu RSRP/SINR. Pri automatickom výbere má prednosť úplná dvojica. Poradie je `SS_PBCH`, `SSS`, `SSS_PBCH`, `DM_RS`, `PBCH`, `PSS`, potom `SS`, `NRSS` a všeobecné názvy. Aj ostatné dostupné dvojice sa priemerujú a ukladajú za vybranú skupinu.
 - **GSM** používa `Frequency` alebo `ARFCN` a prednostne `TotalPower`. Možno zvoliť `SCHPower`. Pri zapnutej kontrole oboch výkonov musia byť obidva vyplnené. GSM nevyžaduje PCI ani SINR.
 - Pre LTE a GSM sa vyradia hodnoty výkonu aspoň 40 dBm. Pri meraní územia a stanovíšť sa pri týchto dvoch technológiách predvolene akceptuje rýchlosť do 150 km/h vrátane. Pre rýchlu trasu a 5G nie je predvolený limit. Vlastný limit platí pre hodnotené vstupy s údajom o rýchlosti. Chýbajúcu rýchlosť aplikácia neposudzuje.
 - Vo **Výsledkoch** a **Denníku** sú počty vyradených riadkov podľa technológie a príčiny. Ukážky uvádzajú názov súboru a fyzické číslo riadka. Pre každý neplatný riadok sa ráta prvá zistená chyba, aj keď je zapnuté zdieľanie siete. V CLI nájdeš rozpis v `diagnostics.invalid_by_reason`. Počty mimo mriežky, obce a polomeru sú samostatné. Pri zapnutom SINR sa neúplná dvojica vyradí pred priemerovaním. Pri vypnutom SINR stačí výkon.
@@ -52,7 +52,9 @@ Všetci operátori tej istej technológie používajú rovnaký základ. Sieť b
 2. Pre každú sieť sa vyberá samostatne. Na trase, v štvorci a v území má prednosť skupina, ktorá vyhovuje vonku. V rámci rovnakej kategórie rozhoduje vyšší priemerný výkon. Ak žiadna nevyhovie, vo výsledku zostane skutočná najsilnejšia skupina. Pri rovnosti rozhoduje vyšší počet vzoriek, potom nižšia frekvencia a nižšie PCI.
 3. **Na stanovištiach** sa predvolene vyberá najsilnejší priemer podľa postupu Zóny App. Prepínač **Uprednostniť vyhovujúcu bunku** použije rovnaké poradie ako pri území.
 4. Vonku musí byť výkon aspoň na úrovni základného prahu plus korekcia antény. Vnútri sa navyše pripočíta korekcia budovy. Hodnoty sa pripočítavajú so zadaným znamienkom. SINR sa nemení. Pri všetkých prahoch platí aj rovnosť. NSA navyše potrebuje potvrdenie cez LTE.
-5. Pre každé hodnotené miesto sa vždy vypíšu aspoň siete **231/1, 231/2, 231/3 a 231/6**. Pri chýbajúcej sieti dostane LTE a 5G hodnoty **−175 dBm a −20 dB**, GSM **−174 dBm**. Také riadky majú `Generated=yes`, nula vzoriek a nikdy nevyhovejú. Skutočná slabá vzorka zostane nameraná aj pri nižšej hodnote.
+5. Pre každé hodnotené miesto sa vyhodnotia aspoň siete **231/1, 231/2, 231/3 a 231/6**. Pri chýbajúcej sieti dostane LTE a 5G hodnoty **−175 dBm a −20 dB**, GSM **−174 dBm**. Také riadky majú `Generated=yes`, nula vzoriek a nikdy nevyhovejú. Skutočná slabá vzorka zostane nameraná aj pri nižšej hodnote.
+
+**Do ktorých stĺpcov sa dopĺňajú hodnoty?** Pri výbere `SSS-RSRP` a `SSS-SINR` sa do tejto dvojice doplní −175 a −20. Všeobecné stĺpce `RSRP` a `SINR` ostanú v takom doplnenom riadku prázdne. Pri výbere obyčajných `RSRP` a `SINR` sa doplnia priamo tie. Ak chýba priradenie SINR a kontrola kvality je vypnutá, žiadna náhradná kvalita sa nedopĺňa. Pri skutočnom meraní naďalej nájdete priemery zvolenej dvojice aj vo všeobecných stĺpcoch.
 
 **Príklad výberu bunky.** Pri prahoch −110 dBm a −5 dB má PCI 11 priemer −85 dBm a −12 dB. PCI 22 má −102 dBm a +3 dB. S kontrolou SINR vyhrá na území PCI 22. Po vypnutí kontroly vyhrá PCI 11.
 
@@ -97,7 +99,7 @@ Vlož jeden hlavný súbor pre každé stanovište. Pri NSA skontroluj dvojice 5
 
 ## Aspoň jedna sieť
 
-Na obrazovke **Výsledky** je nad operátormi aj spoločné pokrytie. Tlačidlom **Na mape** zobrazíte, na ktorých miestach vyhovela aspoň jedna sieť. Po kliknutí na značku uvidíte, ktoré siete vyhoveli v zvolenom prostredí.
+Na obrazovke **Výsledky** je nad operátormi aj spoločné pokrytie. Tlačidlom **Na mape** zobrazíte, na ktorých miestach vyhovela aspoň jedna sieť. Po kliknutí na značku uvidíte, ktoré siete vyhoveli v zvolenom prostredí. Pri meranej technológii uvidíte aj najlepšieho operátora, ktorý sa uloží do podrobného CSV.
 
 Pre každú technológiu sa najprv dokončí výpočet jednotlivých sietí vrátane filtrov, prahov, korekcií a prípadného potvrdenia LTE. Až potom sa spoja ich výsledky v rovnakej zóne, na rovnakom úseku alebo stanovišti. Pri 5G NSA musí meranie 5G aj príslušné potvrdenie LTE patriť tej istej sieti. Exteriér a interiér sa počítajú osobitne.
 
@@ -120,14 +122,22 @@ Tlačidlo **Uložiť výsledky** otvorí export. Pred uložením skontrolujte zv
 | Výber v exporte | Kedy sa ponúkne | Počet riadkov s výsledkami zón |
 | --- | --- | ---: |
 | **Operátori samostatne** | Pri jednej sieti na mape alebo priamo z výsledkov bez otvorenia mapy. Pôvodný formát zahŕňa každú hodnotenú sieť. | 212 |
-| **Všetci spolu** | Pri vrstve **Aspoň jedna sieť**. Spoločný výsledok za každú zónu vrátane nepokrytých zón. | 53 |
-| **Obe možnosti** | Po ručnom výbere. Riadky jednotlivých operátorov aj spoločný výsledok. | 265 |
+| **Najlepší operátor** | Pri vrstve **Aspoň jedna sieť**. Jeden celý riadok vybranej siete za každú zónu. | 53 |
+| **Obe možnosti** | Po ručnom výbere. Riadky jednotlivých operátorov aj vybraný najlepší riadok. | 265 |
 
 Výber môžete zmeniť pred uložením. Ručná voľba sa v tomto výpočte zachová aj pri zmene mapy. Ak chcete opäť použiť zvolenú vrstvu, stlačte **Použiť návrh podľa mapy**. Priblíženie mapy, prepínač **Obe vrstvy** a výber **Vonku** alebo **Vnútri** nemenia rozsah CSV. Výstup pokrýva celý výpočet a obsahuje oba druhy pokrytia, pokiaľ ponecháte ich stĺpce.
 
+**Ako sa vyberie najlepší operátor**
+
+1. V každej zóne, na úseku alebo stanovišti sa porovnajú už vyhodnotené výsledky operátorov rovnakej technológie. Prednosť má sieť, ktorá vyhovela vonku aj vnútri, potom sieť vyhovujúca v jednom prostredí. Pri NSA sa zohľadní aj potvrdenie LTE tej istej siete.
+2. Pri rovnakom pokrytí vyhrá vyšší priemer zvoleného výkonu, napríklad −90 dBm pred −102 dBm. Pri presnej zhode rozhodne viac vzoriek, nižšia frekvencia alebo číslo kanála, nižšie PCI a nakoniec nižšia dvojica MCC a MNC. Nastavený limit SINR zostáva súčasťou hodnotenia.
+3. Ak nevyhovie nikto, uloží sa najsilnejšie skutočné meranie aj s nevyhovujúcim výsledkom. Úsek bez merania ktorejkoľvek siete má `Generated=yes`, `Samples=0` a prázdne MCC, MNC a PCI.
+
+Napríklad sieť 231/1 má −82 dBm, ale nevyhovujúci SINR. Sieť 231/3 má −94 dBm a vyhovela vonku aj vnútri. Uloží sa celý riadok 231/3 vrátane jej frekvencie, PCI, hodnôt signálu, času, zdroja a čísla riadka. Súhrn pokrytia obce ďalej započítava každú zónu a jej obyvateľov len raz.
+
 - Pri voľbe **Obe možnosti** rozlíšite riadky podľa stĺpca `Scope`. V [nastavení stĺpcov](spracovanie.md#výber-stĺpcov-pri-ukladaní) odporúčame ponechať `Scope`, `Technology`, `ID` a pri obciach `KOD_OBEC`.
 - V rozšírenom CSV má `Scope` hodnotu `operator` pre sieť, `any_network` pre spoločný výsledok a v štatistikách aj `municipality` pre rozpis viacerých obcí. Jednotlivé druhy riadkov nesčítavajte. Na mapu v QGIS stačí filter `"Scope" = 'any_network' AND "Technology" = 'LTE'`.
-- V spoločnom riadku podrobného CSV sú počty meraných a vyhovujúcich sietí v `Networks_measured`, `Networks_outside`, `Networks_inside`. Výsledok vyjadrujú `Outside` a `Inside`. Údaje konkrétnej bunky a siete vrátane MCC, MNC, výkonu a SINR zostávajú v spoločnom riadku prázdne. Pri území sa indikácia NR odvodená z LTE nachádza v stĺpcoch LTE, v súhrne má samostatné hodnotenie.
+- K vybranému riadku sa pripájajú počty sietí v `Networks_measured`, `Networks_outside`, `Networks_inside`. Stĺpce `NR_from_LTE_Outside` a `NR_from_LTE_Inside` sa týkajú vybraného operátora LTE. Samostatný súhrn `NR z LTE` hodnotí všetky siete, preto v ňom môže vyhovieť aj iný operátor.
 - [Protokol PDF](protokol-pdf.md) má vlastný výber tabuliek a mapy. Bunky dodanej šablóny XLSX zostávajú v pôvodnom rozložení.
 
 ## Výstupy pre QGIS

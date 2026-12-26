@@ -17,14 +17,14 @@ V kroku **Výsledky** vyberte riadok siete alebo **Pozrieť na mape**. Odtiaľ m
 1. V **Výsledkoch** použite **Na mape** pri položke [Aspoň jedna sieť](pokrytie.md#aspoň-jedna-sieť) alebo vyberte konkrétneho operátora. Skontrolujte technológiu a voľbu **Vonku** alebo **Vnútri**. Prepínač **Obe vrstvy** ukazuje pôvodné merania nad vrstvou výsledkov. Spoločné pokrytie operátorov vyberáte samostatne.
 2. Priblížte miesto a otvorte **Vzhľad** vedľa prepínača názvov. V pohľade **Obe vrstvy** si vyberte, či upravujete výsledky alebo merania. Obe vrstvy môžu mať odlišné značky.
 3. Vyberte kruh, elipsu, štvorec, kosoštvorec alebo trojuholník. Pomocou plus a mínus nastavte šírku a lem značky. Pri elipse má výška samostatné nastavenie. **Auto** vráti automatický tvar a veľkosť.
-4. Zapnite **Natočiť v smere jazdy**. Dlhšia os elipsy sa zarovná s trasou, špička trojuholníka ukáže smer. Voľba **Auto** pri zapnutom smere používa elipsy. Na kruhoch otočenie nevidno.
+4. V časti **Natočenie podľa trasy GPS** zvoľte **V smere** alebo **Kolmo 90°**. Prvá voľba zarovná dlhšiu os elipsy alebo špičku trojuholníka so smerom jazdy. Druhá ich otočí o 90° doprava. Ak chcete úzke priečne značky cez cestu, skúste elipsu so šírkou 24 a výškou 6. Pri oboch voľbách použije **Auto** elipsy. **Pevné** vypne natáčanie. Na kruhoch otočenie nevidno.
 5. V časti **Farba na mape** najprv zvoľte, čo chcete prefarbiť, napríklad **Nevyhovuje**. Vyberte vzorku alebo zadajte kód, napríklad `#AD304B`, a stlačte **Použiť**. Farby mriežky, tunelov a referenčných zón sú dostupné, keď sú príslušné vrstvy zapnuté.
 6. Pod paletou môžete upraviť hranice a krytie výplne zón, stavové značky aj zvýraznenie výberu. V menšom okne sa pravý panel posúva. **Obnoviť pôvodný vzhľad** vráti predvolené značky a farby.
 7. Vyberte **Protokol PDF**. Ak ste mapu otvorili z formulára protokolu, použite **Použiť mapu v PDF**. [Návod na uloženie](protokol-pdf.md).
 
 Smer sa určuje zo susedných odlišných polôh GPS v poradí jazdy. Na zákrute sa berie do úvahy príchod aj odchod. Ak prístroj na jednej polohe zaznamená viac lúčov 5G, značky dostanú rovnaký smer aj pri rôznom poradí časov jednotlivých lúčov. Samostatné jazdy ani úseky oddelené časovým výrezom sa pri určovaní smeru výsledkov nespájajú.
 
-Pri meraniach sa vychádza z pôvodnej stopy, pri výsledkoch z prijatých meraní. Pri spoločnom pokrytí sa použije prvý dostupný smer v mieste. Bez zistiteľného smeru zostane značka neotočená. Pri výsledkoch pevných stanovíšť sa prepínač nezobrazuje.
+Pri meraniach sa vychádza z pôvodnej stopy, pri výsledkoch z prijatých meraní. Pri vrstve **Aspoň jedna sieť** sa použije smer [najlepšieho operátora daného miesta](pokrytie.md#uloženie-a-rozsah). Jeho kód aj namerané hodnoty uvidíte v detaile bodu. Samostatná indikácia NR odvodená z LTE používa prvý dostupný smer v mieste. Bez zistiteľného smeru zostane značka neotočená. Pri výsledkoch pevných stanovíšť sa prepínač nezobrazuje.
 
 Vzhľad sa mení pre celú zvolenú vrstvu alebo kategóriu. Súradnice meraní, rozmery hodnotených miest, výsledky a hodnotené časové úseky ostávajú rovnaké. Zmenenú mapu si uchováte uložením protokolu.
 

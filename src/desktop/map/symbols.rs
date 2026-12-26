@@ -44,6 +44,14 @@ pub(super) enum Shape {
     Triangle,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Orientation {
+    #[default]
+    Fixed,
+    Along,
+    Across,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Symbol {
     pub shape: Shape,
@@ -51,7 +59,7 @@ pub(super) struct Symbol {
     pub width: Option<u8>,
     pub height: u8,
     pub border: u8,
-    pub follow_drive: bool,
+    pub orientation: Orientation,
 }
 
 impl Default for Symbol {
@@ -61,7 +69,7 @@ impl Default for Symbol {
             width: None,
             height: 7,
             border: 1,
-            follow_drive: false,
+            orientation: Orientation::Fixed,
         }
     }
 }
@@ -152,7 +160,9 @@ impl Style {
         let mut symbol = self.results;
         // A shared session style must not turn a fixed station's default
         // circle into a directional symbol when changing tasks.
-        symbol.follow_drive &= plot.task != Mode::Points;
+        if plot.task == Mode::Points {
+            symbol.orientation = Orientation::Fixed;
+        }
         symbol.stamp(radius, plot.segmented || plot.task == Mode::Points)
     }
 
@@ -176,18 +186,21 @@ pub(super) struct Stamp {
     rx: f32,
     ry: f32,
     border: f32,
-    follow_drive: bool,
+    orientation: Orientation,
     // Image of the local x axis in screen coordinates.
     axis: (f32, f32),
 }
 
 impl Symbol {
     pub fn unchanged(self) -> bool {
-        self.shape == Shape::Auto && self.width.is_none() && self.border == 1 && !self.follow_drive
+        self.shape == Shape::Auto
+            && self.width.is_none()
+            && self.border == 1
+            && self.orientation == Orientation::Fixed
     }
     pub fn stamp(self, auto_radius: f32, round: bool) -> Stamp {
         let shape = match self.shape {
-            Shape::Auto if self.follow_drive => Shape::Ellipse,
+            Shape::Auto if self.orientation != Orientation::Fixed => Shape::Ellipse,
             Shape::Auto if round => Shape::Circle,
             Shape::Auto => Shape::Auto,
             s => s,
@@ -202,7 +215,7 @@ impl Symbol {
         );
         let ry = match self.shape {
             Shape::Ellipse => f32::from(self.height) * 0.5,
-            Shape::Auto if self.follow_drive => (rx * 0.55).max(1.5),
+            Shape::Auto if self.orientation != Orientation::Fixed => (rx * 0.55).max(1.5),
             _ => rx,
         };
         Stamp {
@@ -210,7 +223,7 @@ impl Symbol {
             rx,
             ry,
             border: f32::from(self.border),
-            follow_drive: self.follow_drive,
+            orientation: self.orientation,
             axis: (1., 0.),
         }
     }
@@ -218,16 +231,23 @@ impl Symbol {
 
 impl Stamp {
     pub fn oriented(mut self, heading: Option<engine::Heading>) -> Self {
-        if self.follow_drive
+        if self.orientation != Orientation::Fixed
             && let Some(h) = heading
         {
             // Screen y points south. Aim the long axis of an ellipse and
             // the tip of a triangle along the drive, keeping the GPS centre.
-            self.axis = match self.shape {
-                Shape::Circle | Shape::Auto => (1., 0.),
+            let (x, y) = match self.shape {
+                Shape::Circle | Shape::Auto => return self,
                 Shape::Triangle | Shape::Diamond => (h.north, h.east),
                 Shape::Ellipse if self.ry > self.rx => (h.north, h.east),
                 _ => (h.east, -h.north),
+            };
+            // One clockwise quarter-turn in screen coordinates. Drawing,
+            // PDF and hit testing all use this same local coordinate frame.
+            self.axis = if self.orientation == Orientation::Across {
+                (-y, x)
+            } else {
+                (x, y)
             };
         }
         self
@@ -388,12 +408,20 @@ mod tests {
             shape: Shape::Ellipse,
             width: Some(40),
             height: 6,
-            follow_drive: true,
+            orientation: Orientation::Along,
             ..Default::default()
         };
         let ellipse = stamp.stamp(5., false).oriented(heading);
         assert!(ellipse.contains(point(px(12.), px(-16.))));
         assert!(!ellipse.contains(point(px(16.), px(12.))));
+        let across = Symbol {
+            orientation: Orientation::Across,
+            ..stamp
+        }
+        .stamp(5., false)
+        .oriented(heading);
+        assert!(across.contains(point(px(16.), px(12.))));
+        assert!(!across.contains(point(px(12.), px(-16.))));
         let triangle = Symbol {
             shape: Shape::Triangle,
             ..stamp
@@ -427,7 +455,7 @@ mod tests {
                 ..Default::default()
             };
             let stamp = Symbol {
-                follow_drive: true,
+                orientation: Orientation::Along,
                 ..symbol
             }
             .stamp(4., false);
@@ -436,9 +464,18 @@ mod tests {
             assert_eq!(rotated.offset(start, 0., 0.), start);
             assert_eq!(symbol.stamp(4., false).oriented(bearing).axis, (1., 0.));
             assert_eq!(stamp.oriented(None).axis, (1., 0.));
+            let across = Symbol {
+                orientation: Orientation::Across,
+                ..symbol
+            }
+            .stamp(4., false);
+            let rotated = across.oriented(bearing);
+            assert_eq!(rotated.offset(start, tip.0, tip.1), point(px(29.), px(44.)));
+            assert_eq!(rotated.offset(start, 0., 0.), start);
+            assert_eq!(across.oriented(None).axis, (1., 0.));
         }
         let symbol = Symbol {
-            follow_drive: true,
+            orientation: Orientation::Along,
             ..Default::default()
         };
         assert!(!symbol.unchanged());

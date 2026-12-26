@@ -101,6 +101,7 @@ fn editable_combined_view_is_captured_in_a_separate_pdf_and_can_be_reopened(
         w.click(("style-more", 0usize), cx);
         w.click(("style-more", 1usize), cx);
         w.click("style-direction", cx);
+        w.click("style-across", cx);
         w.click(("style-swatch", 0usize), cx);
         w.click("style-highlight", cx);
         w.click("style-done", cx);
@@ -180,22 +181,64 @@ fn compact_route_export_keeps_the_result_layer_when_opening_the_raw_overlay(
         w.click("map-style", cx);
         w.click(("style-shape", 2usize), cx);
         assert!(w.find("style-direction").visible());
+        assert!(w.find("style-across").visible());
         w.click("style-direction", cx);
+        w.click("style-fixed", cx);
+        w.click("style-across", cx);
         w.click("style-done", cx);
         w.click("map-both", cx);
         w.click("map-export", cx);
         assert_eq!(v.desktop.read(cx).page, Page::Output);
-        assert_eq!(w.find("export").label(), Some("Uložiť spoločné CSV"));
+        assert_eq!(
+            w.find("export").label(),
+            Some("Uložiť CSV s najlepšou sieťou")
+        );
         for i in [0usize, 1, 2] {
             let button = w.find(("csv-scope", i));
             assert!(button.visible() && button.bounds().right() <= px(990.));
         }
         let last = w.find(("csv-columns", 1usize));
         assert!(last.visible() && last.bounds().bottom() <= w.find("export").bounds().top());
+        w.click(("csv-columns", 0usize), cx);
+        w.click(("csv-quick", 1usize), cx);
+        let app = v.desktop.read(cx);
+        let basic = app
+            .export_config(app.result.as_ref().unwrap(), cx)
+            .output_columns
+            .zones
+            .unwrap();
+        for field in ["MCC", "MNC", "SSS-RSRP", "SSS-SINR", "Generated"] {
+            assert!(basic.iter().any(|k| k == field), "{field}");
+        }
+        for field in ["RSRP", "SINR", "SS_PBCH-RSRP", "SS_PBCH-SINR"] {
+            assert!(!basic.iter().any(|k| k == field), "{field}");
+        }
+        w.click(("csv-quick", 0usize), cx);
+        w.click(("csv-columns", 0usize), cx);
     });
     let s = v.export(cx);
     assert_eq!(s.exported_rows, s.unique_zones);
     assert_eq!(s.exported_rows, 5);
+    let mut csv = csv::ReaderBuilder::new()
+        .delimiter(b';')
+        .from_path(&s.zones_file)
+        .unwrap();
+    let rows = csv
+        .deserialize::<HashMap<String, String>>()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(rows[0]["MNC"], "1");
+    assert_eq!(rows[0]["SSS-RSRP"], "-91.00");
+    assert_eq!(rows[1]["SSS-RSRP"], "-117.00");
+    assert_eq!(rows[1]["Outside"], "no");
+    for r in &rows[2..4] {
+        assert_eq!(r["MNC"], "");
+        assert_eq!(r["Generated"], "yes");
+        assert_eq!(r["SSS-RSRP"], "-175.00");
+        assert_eq!(r["SSS-SINR"], "-20.00");
+        assert_eq!(r["RSRP"], "");
+        assert_eq!(r["SINR"], "");
+    }
 }
 
 #[gpui_kit::test]
@@ -203,6 +246,12 @@ fn csv_from_combined_map_matches_all_zones_even_after_zooming(cx: &mut TestAppCo
     let v = area_view(cx);
     v.frame(cx, |w, cx| {
         w.click(("overall-map", 0usize), cx);
+        assert!(
+            w.find("map-reading")
+                .label()
+                .unwrap()
+                .contains("Najlepší operátor · Telekom (231/2)")
+        );
         w.click("map-zoom-in", cx);
         w.click(("location", 1usize), cx);
         w.click("map-export", cx);
@@ -210,7 +259,10 @@ fn csv_from_combined_map_matches_all_zones_even_after_zooming(cx: &mut TestAppCo
         assert_eq!(app.page, Page::Output);
         let cfg = app.export_config(app.result.as_ref().unwrap(), cx);
         assert_eq!(cfg.coverage_export, engine::CoverageExport::AnyNetwork);
-        assert_eq!(w.find("export").label(), Some("Uložiť spoločné CSV"));
+        assert_eq!(
+            w.find("export").label(),
+            Some("Uložiť CSV s najlepšou sieťou")
+        );
     });
     let s = v.export(cx);
     assert_eq!(s.exported_rows, 53);
@@ -227,10 +279,12 @@ fn csv_from_combined_map_matches_all_zones_even_after_zooming(cx: &mut TestAppCo
         .collect::<HashSet<_>>();
     assert_eq!(ids.len(), 53);
     assert_eq!(ids.len(), rows.len());
-    assert!(
-        rows.iter()
-            .all(|row| &row[column("Scope")] == "any_network")
-    );
+    assert!(rows.iter().all(|row| &row[column("Scope")] == "any_network"
+        && &row[column("MCC")] == "231"
+        && !row[column("MNC")].is_empty()
+        && row[column("PCI")].parse::<u16>().unwrap()
+            == row[column("MNC")].parse::<u16>().unwrap() * 10
+        && &row[column("SINR")] == "5.00"));
     for (field, n) in [
         ("Outside", s.overall_coverage[0].outside),
         ("Inside", s.overall_coverage[0].inside),
@@ -319,11 +373,9 @@ fn export_combined_area_only_projects_the_visible_fields_without_recalculation(
         let cfg = app.export_config(app.result.as_ref().unwrap(), cx);
         let basic = cfg.output_columns.zones.unwrap();
         assert!(basic.iter().any(|k| k == "Networks_outside"));
-        assert!(
-            !basic
-                .iter()
-                .any(|k| matches!(k.as_str(), "MNC" | "MCC" | "RSRP" | "SINR"))
-        );
+        for field in ["MNC", "MCC", "RSRP", "SINR", "Frequency", "Generated"] {
+            assert!(basic.iter().any(|k| k == field), "{field}");
+        }
         w.click(("csv-quick", 2usize), cx);
         assert_eq!(w.find("export").disabled(), Some(true));
         w.click(("csv-field", 0usize), cx);
@@ -492,7 +544,7 @@ fn print_and_return_keep_both_layers_zoom_and_independent_marker_styles(cx: &mut
         w.click(("style-shape", 2usize), cx);
         w.click("style-raw-layer", cx);
         w.click(("style-shape", 5usize), cx);
-        w.click("style-direction", cx);
+        w.click("style-across", cx);
         w.click(("style-less", 0usize), cx);
         replace(w, cx, "style-hex", "#12XX00");
         assert_eq!(w.find("style-custom").disabled(), Some(true));

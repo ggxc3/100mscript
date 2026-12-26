@@ -130,11 +130,13 @@ def municipality(i):
     return f"{1 + i % 3:06}"
 
 
-def check_union(root, cfg, baseline, winners, sites, scope):
-    # Repeat the calculation with a short, deliberately unordered selection.
-    # Independently union site IDs after evaluating each operator, not before.
-    columns = ["ID", "MNC", "Outside", "Inside", "KOD_OBEC", "Networks_measured",
-               "Networks_outside", "Networks_inside", "Scope"]
+def check_union(root, cfg, baseline, operators, winners, sites, scope):
+    # Check every field in both mode and an unordered subset in best-only mode.
+    by_network = {(int(r["ID"]) - 100, int(r["MNC"])): r for r in operators}
+    detail = list(operators[0]) if scope == "both" else [
+        "ID", "MCC", "MNC", "PCI", "Frequency", "RSRP", "SINR", "Samples", "Outside",
+        "Inside", "Source", "Row", "KOD_OBEC"]
+    columns = detail + ["Networks_measured", "Networks_outside", "Networks_inside", "Scope"]
     cfg = dict(cfg, coverage_export=scope, output_columns={"zones": columns[::-1]})
     p = subprocess.run([CLI, "-"], input=json.dumps(cfg), text=True, capture_output=True,
                        encoding="utf-8", timeout=60, cwd=root)
@@ -150,8 +152,16 @@ def check_union(root, cfg, baseline, winners, sites, scope):
     assert {int(row["ID"]) - 100 for row in combined} == sites
     for row in combined:
         site = int(row["ID"]) - 100
-        passing = [ok for (i, _), (_, _, ok) in winners.items() if i == site]
-        assert row["MNC"] == "" and row["KOD_OBEC"] == municipality(site)
+        candidates = {op: w for (i, op), w in winners.items() if i == site}
+        passing = [ok for _, _, ok in candidates.values()]
+        # Completed coverage first, then average signal, count, lower
+        # frequency, lower PCI and finally lower PLMN on a perfect tie.
+        chosen = max(candidates, key=lambda op: (
+            len(candidates[op][2]), *candidates[op][0][1:], -op))
+        original = by_network[site, chosen]
+        assert row["KOD_OBEC"] == municipality(site)
+        for field in detail:
+            assert row[field] == original[field], (site, chosen, field, row, original)
         assert int(row["Networks_measured"]) == len(passing)
         for side, field in enumerate(("outside", "inside")):
             networks = sum(side in sides for sides in passing)
@@ -221,7 +231,7 @@ def check(root, inputs, technology, sinr, corrections):
         assert abs(float(row["Longitude"]) - CENTRES[i][2]) < 2e-8
         assert (row["Generated"] == "yes") == (key not in winners)
         gsm = source == "gsm"
-        level = Decimal(row["GSM_dBm" if gsm else "RSRP"])
+        level = Decimal(row["GSM_dBm" if gsm else row["Power_column"]])
         if key in winners:
             (_, power, count, freq, pci), quality, passing = winners[key]
             assert level == power and int(row["Samples"]) == count, (row, winners[key])
@@ -231,7 +241,9 @@ def check(root, inputs, technology, sinr, corrections):
                 assert (Decimal(row["SINR"]) if row["SINR"] else None) == quality
         else:
             assert level == (-174 if gsm else -175) and row["Samples"] == "0"
-            assert gsm or Decimal(row["SINR"]) == -20
+            assert gsm or Decimal(row[row["SINR_column"]]) == -20
+            if source == "5g":
+                assert row["RSRP"] == row["SINR"] == ""
             passing = set()
         for side, column in enumerate(["Outside", "Inside"]):
             assert row[column] == ("yes" if side in passing else "no"), (row, key, passing)
@@ -251,7 +263,7 @@ def check(root, inputs, technology, sinr, corrections):
             for key, n, d in [(column, len(covered), len(sites)), ("residents_" + column, count, total)]:
                 assert abs(float(record[key.capitalize() + "_percent"]) - n * 100 / d) <= .005001
                 assert abs(summary[key + "_percent"] - n * 100 / d) < 1e-8
-    check_union(root, cfg, output, winners, sites, "both" if sinr else "any_network")
+    check_union(root, cfg, output, rows, winners, sites, "both" if sinr else "any_network")
     return len(rows)
 
 

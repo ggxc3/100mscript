@@ -1710,6 +1710,21 @@ fn first_run_repairs_file_roles_and_one_network_then_explains_and_saves(cx: &mut
     let summary = v.export(cx);
     assert_eq!(std::fs::read(&main).unwrap(), before);
     assert!(Path::new(&summary.zones_file).is_file());
+    let rows = csv::ReaderBuilder::new()
+        .delimiter(b';')
+        .from_path(&summary.zones_file)
+        .unwrap()
+        .deserialize::<HashMap<String, String>>()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(rows[0]["SSS-RSRP"], "-110.76");
+    assert_eq!(rows[0]["Outside"], "no");
+    assert_eq!(rows[0]["SS_PBCH-RSRP"], "-95.00");
+    assert_eq!(rows[1]["SSS-RSRP"], "-175.00");
+    assert_eq!(rows[1]["SSS-SINR"], "-20.00");
+    for key in ["RSRP", "SINR", "SS_PBCH-RSRP", "SS_PBCH-SINR"] {
+        assert_eq!(rows[1][key], "", "{key}");
+    }
     v.frame(cx, |w, cx| {
         w.click("reset", cx);
         w.click("reset-reuse", cx);

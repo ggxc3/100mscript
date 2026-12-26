@@ -299,21 +299,39 @@ impl Desktop {
         let mut lines = vec![data];
         if matches!(m.reading, Reading::Combined { .. }) {
             let active = &plot.layers[plot.layer];
-            let names = plot
-                .layers
-                .iter()
-                .filter(|l| l.technology == active.technology && !l.combined())
-                .filter_map(|l| {
-                    let idx = l.points.binary_search_by_key(&m.cell, |p| p.cell).ok()?;
-                    matches!(
-                        Outcome::of(l.points[idx].reading, plot.filters, plot.indoor),
-                        Outcome::Good
-                    )
-                    .then(|| format!("{}/{}", l.mcc, l.mnc))
-                })
-                .collect::<Vec<_>>();
+            let mut names = Vec::new();
+            let mut best = None;
+            for layer in plot.layers.iter() {
+                if layer.technology != active.technology || layer.combined() {
+                    continue;
+                }
+                let Ok(idx) = layer.points.binary_search_by_key(&m.cell, |p| p.cell) else {
+                    continue;
+                };
+                let point = layer.points[idx];
+                if let Some(plmn) = m.detail.best_network
+                    && (layer.mcc.parse().ok(), layer.mnc.parse().ok())
+                        == (Some(plmn.0), Some(plmn.1))
+                {
+                    best = Some((plmn, point));
+                }
+                if Outcome::of(point.reading, plot.filters, plot.indoor) == Outcome::Good {
+                    names.push(format!("{}/{}", layer.mcc, layer.mnc));
+                }
+            }
             if !names.is_empty() {
                 lines.push(format!("Vyhoveli · {}", names.join(", ")));
+            }
+            if let Some(((mcc, mnc), winner)) = best {
+                let code = format!("{mcc}/{mnc}");
+                let name = network((mcc, mnc));
+                let operator = if name == code {
+                    code
+                } else {
+                    format!("{name} ({code})")
+                };
+                lines.push(format!("Najlepší operátor · {operator}"));
+                lines.push(describe(winner, plot).1);
             }
         }
         if let Some((_, residents)) = m.detail.area {

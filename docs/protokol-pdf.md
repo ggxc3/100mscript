@@ -10,7 +10,7 @@ Ak potrebujete vyplniť aj predpísaný zošit, začnite v časti **Protokoly** 
 
 1. Po výpočte skontrolujte výsledky a upozornenia. Pre spoločné pokrytie obce zvoľte **Aspoň jedna sieť → Na mape**. Pre výsledky jedného operátora vyberte jeho riadok.
 2. Vyberte technológiu a prostredie. Priblížte zvolenú časť obce. Ak chcete vidieť aj pôvodné merania, prepnite na **Obe vrstvy**. Tieto body ukazujú aj vzorky spred filtrovania a časových výrezov.
-3. Cez **Vzhľad** upravte tvar a farbu značiek, hranice a výplň zón. Pri elipsách a trojuholníkoch môžete zapnúť **Natočiť v smere jazdy**. Ak chcete čistý výtlačok, vypnite zvýraznenie vybraného bodu.
+3. Cez **Vzhľad** upravte tvar a farbu značiek, hranice a výplň zón. Pri elipsách a trojuholníkoch vyberte natočenie podľa trasy GPS. Voľba **V smere** sleduje jazdu a **Kolmo 90°** otočí značky naprieč cestou. Ak chcete čistý výtlačok, vypnite zvýraznenie vybraného bodu.
 4. Vyberte **Protokol PDF**. V časti **Tabuľky pokrytia** zvoľte **Oboje**, **Aspoň jedna sieť** alebo **Operátori**. Tento výber sa týka tabuliek. Pri prepínači **Vložiť mapu** vidíte, ktorá vrstva a koľko bodov sa dostane do prílohy. Zmeniť výrez môžete cez **Upraviť mapu → Použiť mapu v PDF**.
 5. Podľa potreby doplňte miesto, dátum alebo obdobie merania, organizáciu, číslo protokolu a autora. Dátum vyhotovenia vyplní aplikácia. Názvy vstupných súborov sú predvolene skryté. Po zapnutí tejto voľby sa uvádzajú bez ciest k priečinkom.
 6. Skontrolujte cieľový súbor a stlačte **Uložiť PDF**. Existujúci dokument prepíšete až po potvrdení. Vo výsledkoch môžete PDF otvoriť a skontrolovať. CSV a Excel sa ukladajú samostatne.

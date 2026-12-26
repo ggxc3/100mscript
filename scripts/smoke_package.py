@@ -68,8 +68,22 @@ def examples(exe, root, version):
     with (work / coverage["zones_file"]).open(newline="", encoding="utf-8") as f:
         rows = [r for r in csv.DictReader(f, delimiter=";") if r["MNC"] == "1"]
         require([r["5G NR"] for r in rows] == ["yes", "no", "no", "no", "yes"], rows)
-        require([(r["RSRP"], r["SINR"]) for r in rows if r["Generated"] == "yes"] ==
-                [("-175.00", "-20.00")] * 2, rows)
+        require([(r["SSS-RSRP"], r["SSS-SINR"], r["RSRP"], r["SINR"])
+                 for r in rows if r["Generated"] == "yes"] ==
+                [("-175.00", "-20.00", "", "")] * 2, rows)
+    best_config = json.loads((work / "examples/pokrytie.json").read_text(encoding="utf-8"))
+    best_config.update(coverage_export="best_operator", output_zones_file_path="best.csv")
+    (work / "best.json").write_text(json.dumps(best_config), encoding="utf-8")
+    best = json.loads(execute("best.json"))
+    require((best["exported_rows"], best["generated_rows"]) == (5, 2), best)
+    with (work / "best.csv").open(newline="", encoding="utf-8") as f:
+        selected = list(csv.DictReader(f, delimiter=";"))
+        require([r["MNC"] for r in selected] == ["1", "1", "", "", "1"], selected)
+        for r, source in zip(selected, rows):
+            if source["Generated"] != "yes":
+                require(all(r[k] == value for k, value in source.items()), r)
+            else:
+                require(r["SSS-RSRP"] == "-175.00" and r["SSS-SINR"] == "-20.00", r)
     zones = json.loads(execute("examples/zony.json"))
     require(zones["exported_zones"] == 5 and zones["generated_rows"] == 2, zones)
     require(zones["operator_stats"] == [{"mcc": "231", "mnc": "1", "good": 2, "bad": 3}], zones)

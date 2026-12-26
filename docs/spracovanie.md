@@ -133,28 +133,28 @@ Tento režim nepoužíva prahy pokrytia, dopĺňanie prázdnych zón, vlastných
 
 ## Výber stĺpcov pri ukladaní
 
-Otvorte **Výsledky → Uložiť výsledky**. Pri pokrytí sa podľa zobrazenej siete ponúkne **Operátori samostatne** alebo **Všetci spolu**. Môžete zvoliť aj **Obe možnosti**. [Príklad s počtom riadkov pre každú možnosť](pokrytie.md#uloženie-a-rozsah). Pri každom výstupnom CSV je samostatné tlačidlo **Vybrať stĺpce**.
+Otvorte **Výsledky → Uložiť výsledky**. Pri pokrytí sa podľa zobrazenej siete ponúkne **Operátori samostatne** alebo **Najlepší operátor**. Môžete zvoliť aj **Obe možnosti**. [Príklad s počtom riadkov pre každú možnosť](pokrytie.md#uloženie-a-rozsah). Pri každom výstupnom CSV je samostatné tlačidlo **Vybrať stĺpce**.
 
-- **Všetky** vráti úplný zoznam. **Základné** vyberie najčastejšie potrebné údaje. Cez **Žiadne** si môžete vybrať vlastný krátky zoznam. Každý súbor s hlavičkou potrebuje aspoň jeden stĺpec.
+- **Všetky** vráti úplný zoznam. **Základné** pri pokrytí ponechá identitu siete a zvolené stĺpce signálu. Ak ste hodnotili `SSS-RSRP` a `SSS-SINR`, práve v nich uvidíte aj doplnené hodnoty −175 a −20. Cez **Žiadne** si môžete vybrať vlastný krátky zoznam. Každý súbor s hlavičkou potrebuje aspoň jeden stĺpec.
 - Stĺpce nájdete aj podľa slovenského vysvetlenia bez diakritiky. Napríklad `pokryte vonku` vyhľadá `Outside`. Vyhľadávanie len zúži zobrazený zoznam. Do CSV sa uložia všetky zaškrtnuté stĺpce v pôvodnom poradí, vrátane tých mimo vyhľadávania.
 - Výber sa používa až pri uložení. Pokojne vynechajte aj údaje potrebné pre filtre. Mapa, [PDF](protokol-pdf.md) a štatistiky používajú kompletný výpočet. Z rovnakého výsledku môžete uložiť ďalšiu kópiu s inými stĺpcami, kým ho nenahradí nový výpočet.
 - Pri frekvenciách sa 5G a LTE nastavujú zvlášť, aj keď oba skenery pochádzajú z jedného [SQC](sqc.md). Pri zónach sa zvlášť nastavujú podrobnosti a štatistiky. Vzory XLSX majú pevné bunky.
 
 ### Nastavenie pre measure
 
-Do [konfigurácie pokrytia](../examples/pokrytie.json) môžete pridať tieto polia na najvyššej úrovni. Príklad uloží spoločný výsledok bez riadkov za jednotlivé siete.
+Do [konfigurácie pokrytia](../examples/pokrytie.json) môžete pridať tieto polia na najvyššej úrovni. Príklad uloží vybrané údaje najlepšej siete za každý úsek. Vzorové meranie 5G má signál `SSS`. Pri vlastnom meraní použite názvy zvolenej dvojice.
 
 ```json
 {
-  "coverage_export": "any_network",
+  "coverage_export": "best_operator",
   "output_columns": {
-    "zones": ["ID", "Technology", "Latitude", "Longitude", "Outside", "Inside", "Networks_outside", "Scope"],
+    "zones": ["ID", "Technology", "MCC", "MNC", "Latitude", "Longitude", "PCI", "Frequency", "SSS-RSRP", "SSS-SINR", "Generated", "Outside", "Inside", "Scope"],
     "stats": ["Technology", "Zones", "Outside_percent", "Inside_percent", "KOD_OBEC", "Scope"]
   }
 }
 ```
 
-Pole `coverage_export` platí pre hodnotenie pokrytia. Hodnota `operators` je predvolená, `any_network` vyberie spoločné pokrytie a `both` zahrnie obe hodnotenia. V súhrne JSON sú `coverage_stats` pre operátorov, `overall_coverage` pre spoločné pokrytie a pri dostupných kódoch `municipal_coverage` pre obce.
+Pole `coverage_export` platí pre hodnotenie pokrytia. Predvolená hodnota `operators` uloží operátorov samostatne. `best_operator` aj pôvodné `any_network` uložia vždy [najlepšiu sieť za miesto a technológiu](pokrytie.md#uloženie-a-rozsah) a spoločný súhrn. Hodnota `both` zahrnie obe možnosti. V CSV zostáva označenie `Scope=any_network` pre existujúce filtre. V súhrne JSON sú `coverage_stats` pre operátorov, `overall_coverage` pre spoločné pokrytie a pri dostupných kódoch `municipal_coverage` pre obce.
 
 Pre [frekvencie](../examples/frekvencie.json) sú polia nasledujúce.
 

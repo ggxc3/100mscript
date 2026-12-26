@@ -91,13 +91,28 @@ pub(super) struct Winner {
     pub extra: Vec<Option<f64>>,
 }
 impl Winner {
-    fn better_than(&self, other: &Self, prefer_passing: bool) -> bool {
-        (prefer_passing && self.pass.outside)
-            .cmp(&(prefer_passing && other.pass.outside))
-            .then_with(|| self.power.total_cmp(&other.power))
+    fn by_signal(&self, other: &Self) -> std::cmp::Ordering {
+        self.power
+            .total_cmp(&other.power)
             .then_with(|| self.count.cmp(&other.count))
             .then_with(|| other.frequency.cmp(&self.frequency))
             .then_with(|| other.pci.cmp(&self.pci))
+    }
+
+    fn better_than(&self, other: &Self, prefer_passing: bool) -> bool {
+        (prefer_passing && self.pass.outside)
+            .cmp(&(prefer_passing && other.pass.outside))
+            .then_with(|| self.by_signal(other))
+            .is_gt()
+    }
+
+    // Compare the already selected cells of different operators. An NSA
+    // anchor can make a stronger signal usable in fewer environments.
+    fn better_coverage(&self, other: &Self) -> bool {
+        let score = |w: &Self| u8::from(w.pass.outside) + u8::from(w.pass.inside);
+        score(self)
+            .cmp(&score(other))
+            .then_with(|| self.by_signal(other))
             .is_gt()
     }
 }
@@ -272,19 +287,26 @@ impl<'a> Survey<'a> {
 
     /// Fold *finished decisions*, never power, SINR, NR flags or anchors.
     /// Two operators passing the same cell still cover its residents once.
-    pub fn availability(&self, zone: Zone, indication: bool) -> Availability {
+    /// Keep a single measured operator for the detailed CSV and map.
+    /// The separate "NR z LTE" indicator has no radio measurement of its own.
+    pub fn selection(&self, zone: Zone, indication: bool) -> (Availability, Option<Network>) {
         let mut a = Availability::default();
+        let mut best: Option<(Network, &Winner)> = None;
+        // Sorted PLMNs make exact ties deterministic, including shuffled files.
         for &network in &self.operators {
             let key = (zone, network);
             if let Some(w) = self.winners.get(&key) {
-                a.include(if indication {
-                    self.indication(key)
+                if indication {
+                    a.include(self.indication(key));
                 } else {
-                    w.pass
-                });
+                    a.include(w.pass);
+                    if best.is_none_or(|(_, old)| w.better_coverage(old)) {
+                        best = Some((network, w));
+                    }
+                }
             }
         }
-        a
+        (a, best.map(|(network, _)| network))
     }
 
     pub fn stats(

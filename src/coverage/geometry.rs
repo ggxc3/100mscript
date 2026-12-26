@@ -8,6 +8,9 @@ pub(super) struct Site {
     pub gps: Point,
     pub cell: Option<grid::Cell>,
     pub first: Option<Stamp>,
+    /// Schema for a gap in a multi-file drive. It supplies column names
+    /// only, never a fabricated timestamp, source row or measurement.
+    pub signal_source: usize,
     pub heading: Option<Heading>,
     pub radius_counts: Option<(usize, usize)>,
 }
@@ -169,6 +172,7 @@ pub(super) fn locate(
             }
         }
         Mode::Coverage => {
+            let mut segment_sources = BTreeMap::new();
             ds.samples
                 .par_iter_mut()
                 .enumerate()
@@ -196,6 +200,15 @@ pub(super) fn locate(
                     ));
                 }
                 diag.route_starts = starts;
+                if paths.len() > 1 {
+                    // Each route starts with a measured segment. Retain the
+                    // local schema even after excluding times or a route prefix.
+                    for s in &ds.samples {
+                        segment_sources
+                            .entry(s.zone)
+                            .or_insert(ds.table.rows[s.index].source);
+                    }
+                }
                 timing::cut(ds, c, &windows, out);
                 let start = c.coverage.start_segment.unwrap_or_default();
                 let end = c.coverage.end_segment.unwrap_or(u64::MAX);
@@ -235,6 +248,10 @@ pub(super) fn locate(
                     Site {
                         xy,
                         gps: projection::inverse(xy),
+                        signal_source: segment_sources
+                            .range(..=z)
+                            .next_back()
+                            .map_or(0, |(_, &i)| i),
                         ..Default::default()
                     },
                 );

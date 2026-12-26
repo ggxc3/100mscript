@@ -1,5 +1,5 @@
 use super::*;
-use symbols::{Shape, Symbol};
+use symbols::{Orientation, Shape, Symbol};
 
 #[derive(Clone, Copy)]
 enum Setting {
@@ -370,33 +370,46 @@ impl Desktop {
                 .child(self.stepper(Setting::Border, Some(symbol.border), cx)),
         );
         if raw || self.plot().is_some_and(|p| p.task != Mode::Points) {
+            let mut orientation = row().gap_1();
+            for (id, value, name) in [
+                ("style-fixed", Orientation::Fixed, "Pevné"),
+                ("style-direction", Orientation::Along, "V smere"),
+                ("style-across", Orientation::Across, "Kolmo 90°"),
+            ] {
+                let b = Button::new(id)
+                    .small()
+                    .compact()
+                    .flex_1()
+                    .label(name)
+                    .on_click(cx.listener(move |a, _, _, cx| {
+                        a.map.symbol_mut().orientation = value;
+                        cx.notify()
+                    }));
+                orientation = orientation.child(if symbol.orientation == value {
+                    b.primary()
+                } else {
+                    b.outline()
+                });
+            }
             let hint = match symbol.shape {
                 Shape::Circle => "Pri kruhu smer nevidno. Skúste elipsu alebo trojuholník.",
                 Shape::Ellipse if symbol.width == Some(symbol.height) => {
                     "Pre viditeľný smer nastavte rozdielnu šírku a výšku."
                 }
-                Shape::Auto => "V režime Auto sa použije elipsa podľa trasy GPS.",
-                _ => "Smer určuje trasa GPS. Bez smeru zostane značka neotočená.",
+                Shape::Auto | Shape::Ellipse if symbol.orientation == Orientation::Across => {
+                    "Dlhšia os elipsy pretína trasu kolmo."
+                }
+                Shape::Auto => "V režime Auto sa použije elipsa v smere jazdy.",
+                _ => "Bez smeru z GPS zostane značka neotočená.",
             };
             content = content.child(
                 col()
                     .gap_1()
-                    .child(
-                        row()
-                            .child(label("Natočiť v smere jazdy"))
-                            .child(spring())
-                            .child(
-                                Switch::new("style-direction")
-                                    .accessibility_label("Natočiť v smere jazdy")
-                                    .checked(symbol.follow_drive)
-                                    .color(p.accent)
-                                    .on_change(cx.listener(|a, on: &bool, _, cx| {
-                                        a.map.symbol_mut().follow_drive = *on;
-                                        cx.notify()
-                                    })),
-                            ),
-                    )
-                    .when(symbol.follow_drive, |v| v.child(note(hint, p))),
+                    .child(label("Natočenie podľa trasy GPS"))
+                    .child(orientation)
+                    .when(symbol.orientation != Orientation::Fixed, |v| {
+                        v.child(note(hint, p))
+                    }),
             );
         }
         content = content

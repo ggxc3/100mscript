@@ -698,7 +698,8 @@ impl Desktop {
                     let primary = cfg.coverage.technology.label();
                     layers.sort_by_key(|layer| layer.technology != Some(primary));
                 }
-                let csv = csv_options::Selection::new(draft.csv_headers()?);
+                let csv =
+                    csv_options::Selection::new(draft.csv_headers()?, &summary.signal_columns);
                 verified.verify(&cfg)?;
                 Ok((summary, layers, draft, version, verified, csv))
             },

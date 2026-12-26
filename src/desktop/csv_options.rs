@@ -7,6 +7,7 @@ use gpui_kit::component::scroll::ScrollableElement;
 #[derive(Default)]
 pub(super) struct Selection {
     headers: [CsvHeader; 2],
+    signals: Vec<String>,
     scope: CoverageExport,
     pub(super) suggested: Option<CoverageExport>,
     manual: bool,
@@ -15,9 +16,10 @@ pub(super) struct Selection {
     open: Option<usize>,
 }
 impl Selection {
-    pub fn new(headers: [CsvHeader; 2]) -> Self {
+    pub fn new(headers: [CsvHeader; 2], signals: &[String]) -> Self {
         Self {
             headers,
+            signals: signals.to_vec(),
             ..Default::default()
         }
     }
@@ -68,7 +70,7 @@ impl Selection {
     pub fn save_label(&self) -> &'static str {
         match self.scope {
             CoverageExport::Operators => "Uložiť CSV po operátoroch",
-            CoverageExport::AnyNetwork => "Uložiť spoločné CSV",
+            CoverageExport::AnyNetwork => "Uložiť CSV s najlepšou sieťou",
             CoverageExport::Both => "Uložiť obe hodnotenia",
         }
     }
@@ -89,8 +91,17 @@ impl Selection {
         let cols = self.columns(i);
         let essential = |name: &str| {
             let key = engine::token(&searchable(name));
-            if self.scope == CoverageExport::AnyNetwork
-                && matches!(key.as_str(), "mcc" | "mnc" | "frequency" | "rsrp" | "sinr")
+            if i == 0 && !self.signals.is_empty() {
+                if self.signals.iter().any(|k| k == name) {
+                    return true;
+                }
+                if key.ends_with("rsrp") || key.ends_with("sinr") {
+                    return false;
+                }
+            }
+            if i == 1
+                && self.scope == CoverageExport::AnyNetwork
+                && matches!(key.as_str(), "mcc" | "mnc")
             {
                 return false;
             }
@@ -109,6 +120,9 @@ impl Selection {
                     | "pocetobyv"
                     | "kodobec"
                     | "frequency"
+                    | "pci"
+                    | "gsmdbm"
+                    | "generated"
                     | "frekvenciahz"
                     | "technologia"
                     | "zonalatitude"
@@ -118,8 +132,6 @@ impl Selection {
                     | "networksmeasured"
                     | "operatorsedi"
                     | "operatorsedibw"
-                    | "rsrp"
-                    | "sinr"
                     | "outside"
                     | "inside"
                     | "zones"
@@ -132,8 +144,8 @@ impl Selection {
                     | "networksoutside"
                     | "networksinside"
             ) || name.starts_with("RSRP ")
-                || (self.scope != CoverageExport::AnyNetwork
-                    && (name.ends_with("-RSRP") || name.ends_with("-SINR")))
+                || key.ends_with("rsrp")
+                || key.ends_with("sinr") && key != "usesinr"
         };
         let hide = cols
             .iter()
@@ -163,7 +175,7 @@ impl Desktop {
         let mut buttons = row().gap_2().flex_wrap();
         for (i, (scope, name)) in [
             (CoverageExport::Operators, "Operátori samostatne"),
-            (CoverageExport::AnyNetwork, "Všetci spolu"),
+            (CoverageExport::AnyNetwork, "Najlepší operátor"),
             (CoverageExport::Both, "Obe možnosti"),
         ]
         .into_iter()
@@ -193,15 +205,15 @@ impl Desktop {
             }
             CoverageExport::AnyNetwork => {
                 if done.task() == Mode::Points {
-                    "Jeden riadok za stanovište a technológiu. Stačí, ak vyhovuje aspoň jedna sieť. Súhrn bude spoločný."
+                    "Za každé stanovište a technológiu sa uloží celý riadok jednej siete. Rozhoduje pokrytie vonku a vnútri, pri zhode sila signálu."
                 } else if done.segmented() {
-                    "Jeden riadok za úsek a technológiu. Stačí, ak vyhovuje aspoň jedna sieť. Súhrn bude spoločný."
+                    "Za každý úsek a technológiu sa uloží celý riadok jednej siete. Rozhoduje pokrytie vonku a vnútri, pri zhode sila signálu."
                 } else {
-                    "Jeden riadok za zónu a technológiu. Stačí, ak vyhovuje aspoň jedna sieť. Súhrn bude spoločný."
+                    "Za každú zónu a technológiu sa uloží celý riadok jednej siete. Rozhoduje pokrytie vonku a vnútri, pri zhode sila signálu."
                 }
             }
             CoverageExport::Both => {
-                "V stĺpci Scope rozlíšite operátorov a spoločné pokrytie. Počty obyvateľov medzi týmito riadkami nesčítavajte."
+                "Najlepší riadok sa v súbore objaví aj medzi samostatnými operátormi. Rozlíšite ich podľa stĺpca Scope. Obyvateľov nesčítavajte dvakrát."
             }
         };
         let (rows, _) = done.summary.coverage_csv_counts(done.csv.scope);
@@ -296,7 +308,7 @@ impl Desktop {
         } else if file.scope == CoverageExport::Both && file.hidden[i].contains("Scope") {
             box_ = box_.child(
                 note(
-                    "Bez stĺpca Scope sa spoločné pokrytie môže zameniť s riadkami operátorov.",
+                    "Ponechajte stĺpec Scope, aby ste rozlíšili najlepšiu sieť od samostatných riadkov operátorov.",
                     p,
                 )
                 .text_color(p.warn),
@@ -304,6 +316,12 @@ impl Desktop {
         }
         if !open {
             return box_;
+        }
+        if i == 0 && !file.signals.is_empty() {
+            box_ = box_.child(note(
+                format!("Zvolené stĺpce signálu · {}", file.signals.join(", ")),
+                p,
+            ));
         }
         let mut actions = row().gap_1().flex_wrap();
         for (k, name) in ["Všetky", "Základné", "Žiadne"].into_iter().enumerate() {
@@ -409,8 +427,8 @@ fn display_column(name: &str, index: usize) -> String {
         "frequency" => "frekvencia",
         "frekvenciahz" => "frekvencia v Hz",
         "channel" | "nrarfcn" | "earfcn" | "arfcn" => "číslo kanála",
-        "rsrp" | "sssrsrp" | "sspbchrsrp" => "výkon signálu",
-        "sinr" | "ssssinr" | "sspbchsinr" => "kvalita signálu",
+        k if k.ends_with("rsrp") => "výkon signálu",
+        k if k.ends_with("sinr") && k != "usesinr" => "kvalita signálu",
         "5gnr" => "indikácia NR",
         "samples" | "pocetmerani" => "počet meraní",
         "generated" => "bez vlastného merania",

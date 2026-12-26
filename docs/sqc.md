@@ -20,7 +20,7 @@ Ak chcete vidieť polohu alebo zvoliť časový úsek, otvorte **Ukázať na map
 
 ## Ako zmenšiť výsledné súbory
 
-Po výpočte vyberte **Uložiť výsledky → Vybrať stĺpce**. Každý súbor má vlastný výber. Pri frekvenciách môžete napríklad pre 5G ponechať `SSRef` a pre LTE `Frequency`. V oboch súboroch je dostupná aj odvodená `Frekvencia_Hz`. Pri pokrytí môžete vybrať spoločné hodnotenie **Všetci spolu**. Vynechané stĺpce ostávajú dostupné pre výpočet, mapu a [PDF](protokol-pdf.md).
+Po výpočte vyberte **Uložiť výsledky → Vybrať stĺpce**. Každý súbor má vlastný výber. Pri frekvenciách môžete napríklad pre 5G ponechať `SSRef` a pre LTE `Frequency`. V oboch súboroch je dostupná aj odvodená `Frekvencia_Hz`. Pri pokrytí vyberte **Najlepší operátor**, ak chcete za každé miesto a technológiu celý riadok jedinej siete. Ponechajte aj zvolenú dvojicu signálov, napríklad `SS_PBCH-RSRP` a `SS_PBCH-SINR`. Do nej sa pri chýbajúcom meraní dopĺňajú hodnoty −175 a −20. Vynechané stĺpce ostávajú dostupné pre výpočet, mapu a [PDF](protokol-pdf.md).
 
 Výber funguje aj pri pôvodných meraniach CSV. [Podrobný postup a nastavenie pre CLI](spracovanie.md#výber-stĺpcov-pri-ukladaní).
 

@@ -14,6 +14,45 @@ fn name(path: &str) -> String {
         .into_owned()
 }
 
+// Resolve the actual signal once per input schema. The six standard NR
+// pairs keep their existing positions. SS, NRSS and manually mapped names
+// may require additional columns, including in mixed LTE/NR exports.
+fn signal_column(
+    header: &mut Vec<String>,
+    first_pair: usize,
+    metric: &str,
+    name: &str,
+) -> Option<usize> {
+    if name.is_empty() {
+        return None;
+    }
+    let key = token(name);
+    if key == token(metric) {
+        return header.iter().position(|v| v == metric);
+    }
+    if let Some(i) = header[first_pair..].iter().position(|v| token(v) == key) {
+        return Some(first_pair + i);
+    }
+    // A custom input name must never overwrite e.g. ID or Scope.
+    let label = if header[..first_pair].iter().any(|v| v == name) || EXTENDED.contains(&name) {
+        format!("{metric} ({name})")
+    } else {
+        name.to_owned()
+    };
+    if let Some(i) = header.iter().position(|v| v == &label) {
+        return Some(i);
+    }
+    header.push(label);
+    Some(header.len() - 1)
+}
+
+const EXTENDED: [&str; 4] = [
+    "Networks_measured",
+    "Networks_outside",
+    "Networks_inside",
+    "Scope",
+];
+
 pub(super) fn write(
     plan: &Plan,
     surveys: &[&Survey],
@@ -86,21 +125,33 @@ pub(super) fn write(
         header.extend(["TotalPower", "SCHPower", "GSM_dBm"]);
     }
     let mut fields = header.into_iter().map(str::to_owned).collect::<Vec<_>>();
+    let first_pair = fields.len();
     if nr {
         for p in radio::PAIRS {
             fields.extend([format!("{p}-RSRP"), format!("{p}-SINR")]);
         }
     }
+    let mut signals = Vec::with_capacity(surveys.len());
+    for survey in surveys {
+        let mut sources = Vec::with_capacity(survey.power_names.len());
+        for (power, quality) in survey.power_names.iter().zip(&survey.quality_names) {
+            let pair = [("RSRP", power), ("SINR", quality)].map(|(metric, name)| {
+                if survey.profile.tech == Technology::Gsm {
+                    return None;
+                }
+                let index = signal_column(&mut fields, first_pair, metric, name)?;
+                if !out.signal_columns.contains(&fields[index]) {
+                    out.signal_columns.push(fields[index].clone());
+                }
+                Some(index)
+            });
+            sources.push(pair);
+        }
+        signals.push(sources);
+    }
+    let normal = fields.len();
     if extended {
-        fields.extend(
-            [
-                "Networks_measured",
-                "Networks_outside",
-                "Networks_inside",
-                "Scope",
-            ]
-            .map(str::to_owned),
-        );
+        fields.extend(EXTENDED.map(str::to_owned));
     }
     csv.write_record(&fields)?;
     let total: usize = surveys
@@ -108,7 +159,7 @@ pub(super) fn write(
         .map(|s| s.sites.len() * s.operators.len())
         .sum();
     let mut processed = 0usize;
-    for &survey in surveys {
+    for (&survey, signals) in surveys.iter().zip(signals) {
         let p = survey.profile;
         let tech = p.tech;
         let is_gsm = tech == Technology::Gsm;
@@ -125,42 +176,32 @@ pub(super) fn write(
                 progress.step("Export pre QGIS", 85 + 8 * processed / total.max(1))?;
             }
             processed += survey.operators.len();
-            // The common site fields, including all grid labels and route
-            // numbers, are identical for the union and for an operator.
-            // None represents a union, never a made-up PLMN.
-            let combined = extended.then_some(None);
+            // Write the same row for the chosen PLMN as in operator mode.
+            // Only the counts and Scope identify the additional row. If
+            // the entire segment is empty, do not invent an operator.
+            let combined = extended.then(|| {
+                let (counts, best) = survey.selection(zone, false);
+                (best, Some(counts))
+            });
             let networks = survey
                 .operators
                 .iter()
                 .copied()
                 .filter(|_| scope.includes(false))
-                .map(Some);
-            for network in combined.into_iter().chain(networks) {
-                let union = network.is_none().then(|| survey.availability(zone, false));
+                .map(|n| (Some(n), None));
+            for (network, union) in combined.into_iter().chain(networks) {
                 let (mcc, mnc) = network
                     .map(|(a, b)| (a.to_string(), b.to_string()))
                     .unwrap_or_default();
                 let w = network.and_then(|key| survey.winners.get(&(zone, key)));
-                let result = union.map_or_else(|| w.map(|v| v.pass), aggregate::Availability::pass);
-                let missing = result.is_none();
-                let pass = result.unwrap_or_default();
-                // Radio identity and averages only have meaning for one network.
-                let by_network = |value: String| {
-                    if network.is_some() {
-                        value
-                    } else {
-                        String::new()
-                    }
-                };
+                let missing = w.is_none();
+                let pass = w.map(|v| v.pass).unwrap_or_default();
                 let power =
                     w.map(|v| v.power)
                         .unwrap_or(if is_gsm { MISSING_GSM } else { MISSING_POWER });
                 let quality = w.map_or(Some(MISSING_QUALITY), |v| v.quality);
-                let stamp = w
-                    .map(|v| &v.stamp)
-                    .or(site.first.as_ref())
-                    .filter(|_| network.is_some());
-                let source = stamp.map_or(0, |v| v.source);
+                let stamp = w.map(|v| &v.stamp).or(site.first.as_ref());
+                let source = stamp.map_or(site.signal_source, |v| v.source);
                 let flags = |v: bool| {
                     if nsa && network.is_some() {
                         yes(v).to_owned()
@@ -196,14 +237,12 @@ pub(super) fn write(
                     w.filter(|_| channel)
                         .map(|v| v.frequency.to_string())
                         .unwrap_or_default(),
-                    decimal((!is_gsm && network.is_some()).then_some(power)),
-                    if is_gsm || network.is_none() {
-                        String::new()
-                    } else {
-                        decimal(quality)
-                    },
+                    // Retain normalized averages for measured rows. Synthetic
+                    // values go exclusively in the evaluated columns below.
+                    decimal(w.filter(|_| !is_gsm).map(|v| v.power)),
+                    decimal(w.and_then(|v| v.quality)),
                     nr_flag,
-                    by_network(w.map_or(0, |v| v.count).to_string()),
+                    w.map_or(0, |v| v.count).to_string(),
                     yes(missing).into(),
                     yes(pass.outside).into(),
                     yes(pass.inside).into(),
@@ -216,8 +255,8 @@ pub(super) fn write(
                         .map(|v| name(&survey.paths[v.source]))
                         .unwrap_or_default(),
                     w.map(|v| v.stamp.row.to_string()).unwrap_or_default(),
-                    by_network(survey.power_names[source].clone()),
-                    by_network(survey.quality_names[source].clone()),
+                    survey.power_names[source].clone(),
+                    survey.quality_names[source].clone(),
                     p.power.to_string(),
                     p.quality.map(|q| q.to_string()).unwrap_or_default(),
                     c.coverage.antenna_db.to_string(),
@@ -234,10 +273,9 @@ pub(super) fn write(
                 }
                 if indication {
                     if tech == Technology::Lte {
-                        let eligible = network.map_or_else(
-                            || survey.availability(zone, true).pass().unwrap_or_default(),
-                            |n| survey.indication((zone, n)),
-                        );
+                        let eligible = network
+                            .map(|n| survey.indication((zone, n)))
+                            .unwrap_or_default();
                         fields.extend([
                             yes(eligible.outside).to_owned(),
                             yes(eligible.inside).to_owned(),
@@ -256,13 +294,13 @@ pub(super) fn write(
                 }
                 if gsm {
                     for i in 0..2 {
-                        fields.push(decimal(if !is_gsm || network.is_none() {
+                        fields.push(decimal(if !is_gsm {
                             None
                         } else {
                             w.map_or(Some(MISSING_GSM), |v| v.extra[i])
                         }));
                     }
-                    fields.push(decimal((is_gsm && network.is_some()).then_some(power)));
+                    fields.push(decimal(is_gsm.then_some(power)));
                 }
                 if nr {
                     for i in 0..12 {
@@ -271,6 +309,14 @@ pub(super) fn write(
                         } else {
                             None
                         }));
+                    }
+                }
+                fields.resize_with(normal, String::new);
+                for (column, value) in signals[source].into_iter().zip([Some(power), quality]) {
+                    if let Some(j) = column
+                        && fields[j].is_empty()
+                    {
+                        fields[j] = decimal(value);
                     }
                 }
                 if let Some(a) = union {
@@ -421,6 +467,7 @@ pub(super) fn collect_map(
                 let heading = w.and_then(|v| v.stamp.heading);
                 marker.heading = heading;
                 marker.detail = MarkerDetail {
+                    best_network: None,
                     source: w.map(|v| (v.stamp.source, v.stamp.row)),
                     radius_counts: site.radius_counts,
                     samples: w.map_or(0, |v| v.count),
@@ -457,7 +504,7 @@ pub(super) fn collect_map(
                     if via_lte && !(indication && tech == Technology::Lte) {
                         continue;
                     }
-                    let a = survey.availability(zone, via_lte);
+                    let (a, best) = survey.selection(zone, via_lte);
                     let reading = Reading::Combined {
                         measured: a.measured,
                         outside: a.outside,
@@ -469,7 +516,11 @@ pub(super) fn collect_map(
                         tech.label()
                     };
                     let marker = plot.record(("", ""), Some(label), zone, site.xy, reading);
-                    marker.heading = site.heading;
+                    marker.heading = match best {
+                        Some(network) => survey.winners[&(zone, network)].stamp.heading,
+                        None => site.heading,
+                    };
+                    marker.detail.best_network = best;
                     marker.detail.area = area;
                 }
             }

@@ -28,6 +28,7 @@ impl OutputColumns {
 pub enum CoverageExport {
     #[default]
     Operators,
+    #[serde(alias = "best_operator")]
     AnyNetwork,
     Both,
 }
@@ -421,6 +422,10 @@ pub struct Summary {
     pub workbook_file: String,
     #[serde(skip)]
     pub workbook_rows: Vec<WorkbookRow>,
+    /// Actual power and quality headings mapped by the coverage export.
+    /// A desktop column preset can reuse them without reopening the inputs.
+    #[serde(skip)]
+    pub signal_columns: Vec<String>,
     #[serde(skip)]
     pub segment_times: BTreeMap<i64, BTreeMap<usize, (i64, i64)>>,
     pub frequency_5g_file: String,

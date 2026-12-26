@@ -52,6 +52,8 @@ pub struct Marker {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MarkerDetail {
+    /// Measured network selected for the single-row coverage export.
+    pub best_network: Option<(u16, u16)>,
     /// Index in the technology's source list and original CSV row for the
     /// first sample of the winning group. Missing cells have no source.
     pub source: Option<(usize, usize)>,

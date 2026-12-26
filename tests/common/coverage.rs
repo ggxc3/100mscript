@@ -33,6 +33,23 @@ fn row<'a>(rows: &'a [Record], id: &str, mnc: &str) -> &'a Record {
         .find(|r| r["ID"] == id && r["MNC"] == mnc)
         .unwrap()
 }
+fn best_row<'a>(rows: &'a [Record], id: &str, mnc: &str) -> &'a Record {
+    let best = rows
+        .iter()
+        .find(|r| r["ID"] == id && r["Scope"] == "any_network")
+        .unwrap();
+    assert_eq!(best["MNC"], mnc);
+    let normal = rows
+        .iter()
+        .find(|r| r["ID"] == id && r["Scope"] == "operator" && r["MNC"] == mnc)
+        .unwrap();
+    for (field, value) in normal {
+        if field != "Scope" && !field.starts_with("Networks_") {
+            assert_eq!(best[field], *value, "{id} · {mnc} · {field}");
+        }
+    }
+    best
+}
 
 #[test]
 fn visited_ids_share_denominators_and_mapped_centres_across_operators() {
@@ -554,6 +571,10 @@ fn segments_include_completely_empty_gaps_without_reintroducing_exclusions() {
         let r = row(&rows, "segment_2", mnc);
         assert_eq!(r["Generated"], "yes");
         assert_eq!(r["Outside"], "no");
+        assert_eq!(r["SSS-RSRP"], "-175.00");
+        assert_eq!(r["SSS-SINR"], "-20.00");
+        assert_eq!(r["RSRP"], "");
+        assert_eq!(r["SINR"], "");
     }
     assert_eq!(stats(&s, 1).outside_percent, 40.);
     c.time_windows = vec![TimeWindow {
@@ -572,6 +593,48 @@ fn segments_include_completely_empty_gaps_without_reintroducing_exclusions() {
     assert_eq!(rows[7]["ID"], "segment_3");
     c.coverage.end_segment = Some(1);
     failure(&c, "rozsah úsekov");
+}
+
+#[test]
+fn gaps_use_the_schema_of_their_own_drive_even_with_a_segment_cut() {
+    let dir = tempdir().unwrap();
+    let input = include_str!("../../examples/meranie_5g.csv");
+    let east = input
+        .replace("SSS-", "SS-")
+        .replace("17.10", "20.10")
+        .replace("14:00:", "15:00:");
+    let mut c = config(&dir, input);
+    c.input_file_paths = vec![c.file_path.clone(), put(&dir, "east.csv", east)];
+    c.mode = Some(Mode::Coverage);
+    c.coverage.technology = Technology::Sa;
+    c.coverage_export = measurements::CoverageExport::AnyNetwork;
+    let summary = process(&c);
+    let rows = read(&summary.zones_file);
+    let gaps: Vec<_> = rows.iter().filter(|r| r["Generated"] == "yes").collect();
+    assert_eq!(gaps.len(), 4);
+    assert_eq!(gaps[0]["SSS-RSRP"], "-175.00");
+    assert_eq!(gaps[0]["SS-RSRP"], "");
+    let n = gaps[2]["ID"]
+        .strip_prefix("segment_")
+        .unwrap()
+        .parse()
+        .unwrap();
+    c.coverage.start_segment = Some(n);
+    c.coverage.end_segment = Some(n);
+    let only_gap = process(&c);
+    assert_eq!((only_gap.exported_rows, only_gap.generated_rows), (1, 1));
+    let rows = read(&only_gap.zones_file);
+    let gap = &rows[0];
+    assert_eq!(*gap, *gaps[2]);
+    for field in [
+        "MCC", "MNC", "PCI", "Row", "Time", "Source", "RSRP", "SINR", "SSS-RSRP", "SSS-SINR",
+    ] {
+        assert_eq!(gap[field], "", "{field}");
+    }
+    assert_eq!(gap["SS-RSRP"], "-175.00");
+    assert_eq!(gap["SS-SINR"], "-20.00");
+    assert_eq!(gap["Samples"], "0");
+    assert_eq!(gap["Networks_measured"], "0");
 }
 
 #[test]
@@ -1078,8 +1141,56 @@ fn coverage_recognizes_reference_signals_without_channel_or_ssref() {
         let rows = read(&s.zones_file);
         assert_eq!(rows[0]["Power_column"], format!("{signal}-RSRP"));
         assert_eq!(rows[0]["SINR_column"], format!("{signal}-SINR"));
+        let power = &rows[0]["Power_column"];
+        let quality = &rows[0]["SINR_column"];
+        assert_eq!(rows[0][power], "-102.00");
+        assert_eq!(rows[0][quality], "3.00");
+        assert_eq!(rows[1][power], "-175.00");
+        assert_eq!(rows[1][quality], "-20.00");
+        for field in [
+            "RSRP",
+            "SINR",
+            "SSS-RSRP",
+            "SSS-SINR",
+            "SS_PBCH-RSRP",
+            "SS_PBCH-SINR",
+        ] {
+            if field != power && field != quality {
+                assert_eq!(rows[1][field], "", "unexpected {field} for {signal}");
+            }
+        }
         assert_eq!(rows[0]["Outside"], "yes");
     }
+}
+
+#[test]
+fn custom_signal_headers_survive_projection_and_an_unmapped_quality_stays_empty() {
+    let dir = tempdir().unwrap();
+    let csv = format!("{HEAD}\n{NEXT}").replace("RSRP;SINR", "Scanner A;Scanner B");
+    let mut c = area(&dir, &csv);
+    c.column_mapping_names = HashMap::from([
+        ("rsrp".into(), "Scanner A".into()),
+        ("sinr".into(), "Scanner B".into()),
+    ]);
+    c.output_columns.zones = Some(
+        ["MNC", "Scanner A", "Scanner B", "RSRP", "SINR"]
+            .map(String::from)
+            .to_vec(),
+    );
+    let rows = read(&process(&c).zones_file);
+    assert_eq!(rows[0]["Scanner A"], "-102.00");
+    assert_eq!(rows[0]["Scanner B"], "3.00");
+    assert_eq!(rows[1]["Scanner A"], "-175.00");
+    assert_eq!(rows[1]["Scanner B"], "-20.00");
+    assert_eq!(rows[1]["RSRP"], "");
+    assert_eq!(rows[1]["SINR"], "");
+    c.coverage.use_sinr = false;
+    c.column_mapping_names.remove("sinr");
+    c.output_columns.zones = None;
+    let rows = read(&process(&c).zones_file);
+    assert_eq!(rows[1]["Scanner A"], "-175.00");
+    assert_eq!(rows[1]["SINR_column"], "");
+    assert_eq!(rows[1]["SINR"], "");
 }
 
 #[test]
@@ -1093,6 +1204,12 @@ fn a_single_5g_mapping_override_selects_its_partner_or_reports_it_missing() {
         assert_eq!(rows[0]["Power_column"], "SSS-RSRP");
         assert_eq!(rows[0]["SINR_column"], "SSS-SINR");
         assert_eq!(rows[0]["SINR"], "-1.00");
+        assert_eq!(rows[0]["SSS-RSRP"], "-118.00");
+        assert_eq!(rows[0]["Outside"], "no");
+        assert_eq!(rows[1]["SSS-RSRP"], "-175.00");
+        assert_eq!(rows[1]["SSS-SINR"], "-20.00");
+        assert_eq!(rows[1]["SS_PBCH-RSRP"], "");
+        assert_eq!(rows[1]["SS_PBCH-SINR"], "");
     }
     c.column_mapping_names
         .insert("rsrp".into(), "SS_PBCH-RSRP".into());
@@ -1601,6 +1718,8 @@ fn any_network_counts_a_zone_once_keeps_indoor_separate_and_groups_by_village() 
         measurements::calculate_with_map(&c, &|_| {}, &Cancellation::default()).unwrap();
     let map = layers.iter().find(|l| l.combined()).unwrap();
     assert_eq!(map.points.len(), 2);
+    assert_eq!(map.points[0].detail.best_network, Some((231, 6)));
+    assert_eq!(map.points[1].detail.best_network, Some((231, 2)));
     assert_eq!(
         map.points[0].reading,
         Reading::Combined {
@@ -1621,9 +1740,11 @@ fn any_network_counts_a_zone_once_keeps_indoor_separate_and_groups_by_village() 
     save(&c);
     let rows = read(&per_op.zones_file);
     assert_eq!(rows.len(), 10);
-    assert_eq!(row(&rows, "41", "")["Networks_inside"], "1");
-    assert_eq!(row(&rows, "41", "")["RSRP"], "");
-    assert_eq!(row(&rows, "42", "")["Scope"], "any_network");
+    let best = best_row(&rows, "41", "6");
+    assert_eq!(best["Networks_inside"], "1");
+    assert_eq!(best["RSRP"], "-90.00");
+    assert_eq!(best["Samples"], "1");
+    assert_eq!(best_row(&rows, "42", "2")["PCI"], "33");
     assert_eq!(read(&per_op.stats_file).len(), 7);
     c.coverage_export = CoverageExport::AnyNetwork;
     c.output_columns.zones = Some(vec!["Outside".into(), "ID".into(), "Inside".into()]);
@@ -1645,6 +1766,76 @@ fn any_network_counts_a_zone_once_keeps_indoor_separate_and_groups_by_village() 
     let stats = read(&isolated.stats_file);
     assert_eq!(stats.len(), 1);
     assert_eq!(stats[0]["KOD_OBEC"], "0010");
+}
+
+#[test]
+fn best_operator_keeps_a_whole_measured_record_including_failures_and_exact_ties() {
+    let dir = tempdir().unwrap();
+    let clean = NEXT.replace("231;01", "231;6");
+    let weak = SECOND.replace("-107", "-180");
+    let weaker = weak.replace("-180", "-182").replace("231;2", "231;3");
+    let mut c = area(&dir, &format!("{HEAD}\n{FIRST}\n{weaker}"));
+    c.input_file_paths = vec![
+        c.file_path.clone(),
+        put(&dir, "other.csv", format!("{HEAD}\n{clean}\n{weak}")),
+    ];
+    c.coverage_export = measurements::CoverageExport::Both;
+    let rows = read(&process(&c).zones_file);
+    // Stronger network 1 failed SINR, network 6 passed.
+    let best = best_row(&rows, "41", "6");
+    assert_eq!(best["Source"], "other.csv");
+    assert_eq!(best["Row"], "2");
+    assert_eq!(best["RSRP"], "-102.00");
+    assert_eq!(best["SINR"], "3.00");
+    assert_eq!(best["NR_from_LTE_Outside"], "yes");
+    // Both failed. Even a value below the placeholder beats a generated row.
+    let failed = best_row(&rows, "42", "2");
+    assert_eq!(failed["Generated"], "no");
+    assert_eq!(failed["Outside"], "no");
+    assert_eq!(failed["RSRP"], "-180.00");
+    c.coverage.use_sinr = false;
+    let rows = read(&process(&c).zones_file);
+    let best = best_row(&rows, "41", "1");
+    assert_eq!(best["NR_from_LTE_Outside"], "no");
+    assert_eq!(best["5G NR"], "no");
+    assert_eq!(best["SINR"], "-12.00");
+    // Lower PLMN wins an exact tie even when its file comes last.
+    fs::write(&c.input_file_paths[0], format!("{HEAD}\n{NEXT}")).unwrap();
+    for _ in 0..2 {
+        c.input_file_paths.reverse();
+        best_row(&read(&process(&c).zones_file), "41", "1");
+    }
+}
+
+#[test]
+fn best_nsa_prefers_both_environments_over_stronger_outdoor_only_service() {
+    let dir = tempdir().unwrap();
+    let first = FIVE.lines().nth(1).unwrap().replace("-92;2", "-81;2");
+    let second = first
+        .replace("231;1;12", "231;2;43")
+        .replace("-81;2", "-88;7")
+        .replace("-118;-1", "-121;6");
+    let mut c = area(
+        &dir,
+        &format!("{}\n{first}\n{second}", FIVE.lines().next().unwrap()),
+    );
+    c.coverage.technology = Technology::Nsa;
+    c.coverage.building_db = 15.;
+    c.coverage_export = measurements::CoverageExport::Both;
+    let anchor = NEXT.replace("231;01", "231;2").replace("-102", "-91");
+    c.coverage
+        .lte
+        .input_file_paths
+        .push(put(&dir, "lte.csv", format!("{HEAD}\n{NEXT}\n{anchor}")));
+    let s = process(&c);
+    let rows = read(&s.zones_file);
+    let best = best_row(&rows, "41", "2");
+    assert_eq!(best["Networks_outside"], "2");
+    assert_eq!(best["Networks_inside"], "1");
+    assert_eq!(best["LTE_Inside"], "yes");
+    assert_eq!(best["SS_PBCH-RSRP"], "-88.00");
+    assert_eq!(best["SSS-RSRP"], "-121.00");
+    assert_eq!(best["PCI"], "43");
 }
 
 #[test]

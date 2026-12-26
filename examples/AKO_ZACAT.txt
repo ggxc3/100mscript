@@ -40,15 +40,16 @@ obyvatelia navštívených zón. Prepínajte Vonku a Vnútri.
 
 Cez Na mape alebo Pozrieť na mape otvorte mapu. Tlačidlom Vzhľad
 zmeníte tvar, veľkosť a farby značiek. Pri elipse alebo trojuholníku
-skúste Natočiť v smere jazdy. Priblížte požadované miesto.
+skúste V smere alebo Kolmo 90° podľa trasy GPS. Priblížte miesto.
 Vyberte Protokol PDF, skontrolujte výrez, podľa potreby doplňte číslo,
 organizáciu, termín a autora. Vyberte Uložiť PDF. PDF je samostatný
 výstup, dostupný aj bez šablóny Excelu v časti Zóny a merania.
 
-Pre CSV vyberte Uložiť výsledky. Pri pokrytí zvoľte Všetci spolu pre
-jeden výsledok za každé miesto alebo Operátori samostatne pre pôvodný
-rozpis všetkých sietí. Pri každom súbore si môžete samostatne
-zvoliť Vybrať stĺpce. Cez Základné získate kratší zoznam. Tlačidlo
+Pre CSV vyberte Uložiť výsledky. Najlepší operátor uloží za každé
+miesto a technológiu celý riadok jednej siete. Rozhoduje pokrytie vonku
+a vnútri, pri zhode sila signálu. Operátori samostatne uloží všetky
+siete. Cez Vybrať stĺpce ponechajte aj hodnotený signál. V príklade 5G
+je to SSS-RSRP a SSS-SINR. Cez Základné získate kratší zoznam. Tlačidlo
 Všetky vráti celý výber. Výpočet, mapa a PDF používajú úplné údaje.
 
 Prvé meranie
