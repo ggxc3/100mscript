@@ -1,6 +1,21 @@
 use super::*;
 use std::fmt::Write as _;
 
+// Krilla writes the page dictionaries outside the compressed content streams.
+// Check the saved file too, so a correct preview alone cannot pass this test.
+fn pdf_pages(bytes: &[u8]) -> usize {
+    regex::bytes::Regex::new(r"/Type\s*/Page\b")
+        .unwrap()
+        .find_iter(bytes)
+        .count()
+}
+
+fn map_count(w: &Window, n: usize) {
+    let node = w.find("pdf-map-count");
+    let summary = node.label().unwrap();
+    assert!(summary.starts_with(&format!("{n} ")), "{summary}");
+}
+
 // Synthesise a small two-dimensional trip. All measurements, population
 // counts and network results are artificial. The map is the built-in atlas.
 fn area_view(cx: &mut TestAppContext) -> View {
@@ -112,6 +127,7 @@ fn editable_combined_view_is_captured_in_a_separate_pdf_and_can_be_reopened(
         assert_eq!(app.page, Page::Pdf);
         let done = app.result.as_ref().unwrap();
         let snapshot = done.snapshot.as_ref().unwrap();
+        map_count(w, 5);
         assert!(snapshot.description().contains("Aspoň jedna sieť"));
         assert!(snapshot.counts().contains("53 / 53"));
         let path = PathBuf::from(value(&done.pdf.as_ref().unwrap().path, cx));
@@ -135,6 +151,7 @@ fn editable_combined_view_is_captured_in_a_separate_pdf_and_can_be_reopened(
         );
         let bytes = std::fs::read(&pdf).unwrap();
         assert!(bytes.starts_with(b"%PDF-"));
+        assert_eq!(pdf_pages(&bytes), 6);
         assert!(bytes.len() > 10_000);
         assert!(!bytes.windows(4).any(|s| s == b"/tmp"));
         save_sample(v.files.path());
@@ -146,6 +163,7 @@ fn editable_combined_view_is_captured_in_a_separate_pdf_and_can_be_reopened(
         assert_eq!(v.desktop.read(cx).collisions, [pdf.to_str().unwrap()]);
         w.click("pdf-keep", cx);
         w.click("pdf-map", cx);
+        assert!(w.try_find("pdf-map-count").is_none());
         w.click(("pdf-scope", 1usize), cx);
         w.click("pdf-export", cx);
     });
@@ -155,7 +173,7 @@ fn editable_combined_view_is_captured_in_a_separate_pdf_and_can_be_reopened(
     v.frame(cx, |w, cx| {
         let app = v.desktop.read(cx);
         assert_eq!(app.page, Page::Results, "{:?}", app.error);
-        assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF-"));
+        assert_eq!(pdf_pages(&std::fs::read(&pdf).unwrap()), 1);
         w.click("paths", cx);
     });
     let s = v.export(cx);
@@ -167,6 +185,136 @@ fn editable_combined_view_is_captured_in_a_separate_pdf_and_can_be_reopened(
             .count(),
         2
     );
+}
+
+#[gpui_kit::test]
+fn pdf_maps_follow_the_tables_even_when_opened_from_one_indoor_operator(cx: &mut TestAppContext) {
+    let v = area_view(cx);
+    v.frame(cx, |w, cx| {
+        w.click(("coverage-row", 1usize), cx);
+        w.click(("location", 1usize), cx);
+        w.click("map-pdf", cx);
+        map_count(w, 5);
+        let app = v.desktop.read(cx);
+        let maps = app
+            .protocol_maps(Palette::new(cx), Some(engine::CoverageExport::Both))
+            .unwrap();
+        for (i, label) in [
+            "Orange (231/1)",
+            "Telekom (231/2)",
+            "4ka (231/3)",
+            "O2 (231/6)",
+            "Aspoň jedna sieť",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let page = maps.page(i);
+            assert_eq!(page.description(), format!("LTE  ·  {label}  ·  interiér"));
+            assert!(page.counts().contains("53 / 53"));
+        }
+        assert!(
+            app.result
+                .as_ref()
+                .unwrap()
+                .snapshot
+                .as_ref()
+                .unwrap()
+                .description()
+                .contains("Telekom")
+        );
+    });
+    for (scope, mode, n, name) in [
+        (2, "pdf-all-maps", 4, "operatori"),
+        (1, "pdf-all-maps", 1, "spolocna"),
+        (0, "pdf-current-map", 1, "aktualna"),
+    ] {
+        let path = v.files.path().join(format!("{name}.pdf"));
+        v.frame(cx, |w, cx| {
+            if v.desktop.read(cx).page == Page::Results {
+                w.click("results-pdf", cx);
+            }
+            w.click(("pdf-scope", scope as usize), cx);
+            w.click(mode, cx);
+            map_count(w, n);
+            let summary = w.find("pdf-map-count");
+            let text = summary.label().unwrap();
+            assert!(text.contains("interiér"), "{text}");
+            if mode == "pdf-current-map" {
+                assert!(text.contains("Telekom (231/2)"), "{text}");
+            }
+            replace(w, cx, "pdf-path", path.to_str().unwrap());
+            w.click("pdf-export", cx);
+        });
+        v.settle(cx);
+        assert_eq!(pdf_pages(&std::fs::read(&path).unwrap()), 1 + n);
+        if let Some(dir) = std::env::var_os("MEASURE_PDF_AUX_DIR") {
+            let target = Path::new(&dir).join(format!("{name}.pdf"));
+            if !target.exists() {
+                std::fs::copy(&path, target).unwrap();
+            }
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn compact_pdf_keeps_a_raw_only_view_once_after_the_result_maps(cx: &mut TestAppContext) {
+    let v = View::open(cx, (990., 640.), &["meranie_5g.csv"]);
+    v.settings(cx);
+    v.calculate(cx);
+    v.frame(cx, |w, cx| {
+        w.click("results-map", cx);
+        w.click("map-raw", cx);
+    });
+    v.frame(cx, |w, cx| {
+        w.click("map-pdf", cx);
+        for id in [
+            "pdf-all-maps",
+            "pdf-current-map",
+            "pdf-map",
+            "pdf-map-count",
+            "pdf-edit-map",
+        ] {
+            let control = w.find(id);
+            assert!(
+                control.visible() && control.bounds().right() <= px(990.),
+                "{id}"
+            );
+            assert!(
+                control.bounds().bottom() <= w.find("pdf-export").bounds().top(),
+                "{id}"
+            );
+        }
+        map_count(w, 6);
+        let maps = v
+            .desktop
+            .read(cx)
+            .protocol_maps(Palette::new(cx), Some(engine::CoverageExport::Both))
+            .unwrap();
+        for i in 0..5 {
+            assert_eq!(maps.page(i).title(), "Mapa výsledkov");
+        }
+        assert_eq!(maps.page(5).title(), "Mapa pôvodných meraní");
+        w.click("pdf-current-map", cx);
+        map_count(w, 1);
+        assert!(
+            w.find("pdf-map-count")
+                .label()
+                .unwrap()
+                .contains("Pôvodné merania")
+        );
+        w.click("pdf-map", cx);
+        assert!(w.try_find("pdf-map-count").is_none());
+        w.click("pdf-all-maps", cx);
+        map_count(w, 6);
+        w.click("pdf-export", cx);
+    });
+    v.settle(cx);
+    v.frame(cx, |_, cx| {
+        let done = v.desktop.read(cx).result.as_ref().unwrap();
+        let file = done.pdf.as_ref().unwrap().saved.as_ref().unwrap();
+        assert_eq!(pdf_pages(&std::fs::read(file).unwrap()), 7);
+    });
 }
 
 #[gpui_kit::test]
@@ -438,6 +586,14 @@ fn sqc_two_csv_pickers_stay_independent_and_pdf_uses_complete_inputs(cx: &mut Te
     }
     v.frame(cx, |w, cx| {
         w.click("results-pdf", cx);
+        let maps = v
+            .desktop
+            .read(cx)
+            .protocol_maps(Palette::new(cx), Some(engine::CoverageExport::Both))
+            .unwrap();
+        map_count(w, maps.len());
+        assert!(maps.summary().contains("5G, LTE"));
+        assert!(maps.len() >= 2);
         w.click("pdf-export", cx);
     });
     v.settle(cx);
@@ -504,6 +660,36 @@ pub(super) fn check_workbook_pdf(v: &View, cx: &mut TestAppContext, path: &str, 
         assert_eq!(done.summary.overall_coverage.len(), count);
         assert!(done.map.is_some() && done.summary.zones_file.is_empty());
         w.click("results-pdf", cx);
+        let app = v.desktop.read(cx);
+        let done = app.result.as_ref().unwrap();
+        let expected = done.summary.coverage_stats.len() + count;
+        map_count(w, expected);
+        let maps = app
+            .protocol_maps(Palette::new(cx), Some(engine::CoverageExport::Both))
+            .unwrap();
+        let names = (0..maps.len())
+            .map(|i| maps.page(i).description())
+            .collect::<HashSet<_>>();
+        assert_eq!(
+            names.len(),
+            expected,
+            "each operator and technology appears once"
+        );
+        for s in &done.summary.coverage_stats {
+            let code = format!("{}/{}", s.mcc, s.mnc);
+            assert!(
+                names
+                    .iter()
+                    .any(|name| name.starts_with(&s.technology) && name.contains(&code)),
+                "{s:?}"
+            );
+        }
+        w.click(("pdf-scope", 1usize), cx);
+        map_count(w, count);
+        w.click(("pdf-scope", 2usize), cx);
+        map_count(w, expected - count);
+        w.click(("pdf-scope", 0usize), cx);
+        map_count(w, expected);
         let done = v.desktop.read(cx).result.as_ref().unwrap();
         let target = PathBuf::from(value(&done.pdf.as_ref().unwrap().path, cx));
         w.click("pdf-sources", cx);
@@ -520,6 +706,9 @@ pub(super) fn check_workbook_pdf(v: &View, cx: &mut TestAppContext, path: &str, 
         assert_eq!(std::fs::read(path).unwrap(), workbook);
         let bytes = std::fs::read(&pdf).unwrap();
         assert!(bytes.starts_with(b"%PDF-"));
+        assert!(
+            pdf_pages(&bytes) > app.result.as_ref().unwrap().summary.coverage_stats.len() + count
+        );
         assert!(!bytes.windows(4).any(|s| s == b"/tmp"));
         if let Some(target) = std::env::var_os("MEASURE_PDF_AUX_DIR") {
             let copy = Path::new(&target).join(pdf.file_name().unwrap());
@@ -563,6 +752,18 @@ fn print_and_return_keep_both_layers_zoom_and_independent_marker_styles(cx: &mut
         assert!(view.description().contains("Pôvodné merania"));
         assert!(view.counts().contains("/ 192"), "{}", view.counts());
         assert!(!view.counts().contains("53 / 53"), "{}", view.counts());
+        let maps = app
+            .protocol_maps(Palette::new(cx), Some(engine::CoverageExport::Both))
+            .unwrap();
+        let visible = view.counts();
+        for (i, mnc) in [1, 2, 3, 6].iter().enumerate() {
+            let page = maps.page(i);
+            assert!(page.description().contains(&format!("Merania 231/{mnc}")));
+            let counts = page.counts();
+            assert!(counts.ends_with("/ 48"), "{counts}");
+            assert_eq!(counts.split('·').next(), visible.split('·').next());
+        }
+        assert_eq!(maps.page(4).counts(), visible);
         w.click("pdf-edit-map", cx);
         assert_eq!(v.desktop.read(cx).map_position(0), position);
         w.click("map-style", cx);

@@ -21,7 +21,7 @@ mod measurements;
 mod paint;
 mod panel;
 mod symbols;
-pub(super) use paint::Snapshot;
+pub(super) use paint::{PrintAtlas, PrintMaps, Snapshot};
 use symbols::{Key, Style};
 mod reference;
 mod route;
@@ -183,7 +183,11 @@ impl Plot {
         let mut parts = vec![];
         let layer = &self.layers[self.layer];
         if let Some(tech) = layer.technology {
-            parts.push(tech.to_string());
+            parts.push(if self.task == Mode::Frequencies {
+                tech.to_uppercase()
+            } else {
+                tech.to_owned()
+            });
         }
         if layer.combined() {
             parts.push("Aspoň jedna sieť".to_owned());
@@ -627,8 +631,8 @@ impl Plot {
     }
 }
 impl Desktop {
-    /// With no user-selected view, the initial PDF shows the main technology
-    /// and matches the scope of its tables. A chosen view always takes priority.
+    /// Pick the initial layer for the map editor. The PDF series itself is
+    /// independent of the currently displayed network.
     pub(super) fn default_pdf_layer(&mut self, scope: engine::CoverageExport) {
         if self.page == Page::Map {
             return;

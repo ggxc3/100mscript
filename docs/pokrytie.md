@@ -138,7 +138,7 @@ Napríklad sieť 231/1 má −82 dBm, ale nevyhovujúci SINR. Sieť 231/3 má �
 - Pri voľbe **Obe možnosti** rozlíšite riadky podľa stĺpca `Scope`. V [nastavení stĺpcov](spracovanie.md#výber-stĺpcov-pri-ukladaní) odporúčame ponechať `Scope`, `Technology`, `ID` a pri obciach `KOD_OBEC`.
 - V rozšírenom CSV má `Scope` hodnotu `operator` pre sieť, `any_network` pre spoločný výsledok a v štatistikách aj `municipality` pre rozpis viacerých obcí. Jednotlivé druhy riadkov nesčítavajte. Na mapu v QGIS stačí filter `"Scope" = 'any_network' AND "Technology" = 'LTE'`.
 - K vybranému riadku sa pripájajú počty sietí v `Networks_measured`, `Networks_outside`, `Networks_inside`. Stĺpce `NR_from_LTE_Outside` a `NR_from_LTE_Inside` sa týkajú vybraného operátora LTE. Samostatný súhrn `NR z LTE` hodnotí všetky siete, preto v ňom môže vyhovieť aj iný operátor.
-- [Protokol PDF](protokol-pdf.md) má vlastný výber tabuliek a mapy. Bunky dodanej šablóny XLSX zostávajú v pôvodnom rozložení.
+- [Protokol PDF](protokol-pdf.md) má vlastný výber tabuliek. Predvolene priloží mapu každej siete a spoločného pokrytia podľa zvolených tabuliek. Bunky dodanej šablóny XLSX zostávajú v pôvodnom rozložení.
 
 ## Výstupy pre QGIS
 
@@ -171,7 +171,7 @@ Na úvode vyberte **Protokoly → Protokol obce** alebo **Protokol stanovíšť*
 2. Pre **obec** vždy vložte aj mriežku CSV a jednu šablónu obce XLSX. Pole **Meraná obec** vyplní názov v zošite. Územie obmedzuje iba **Kód obce** podľa `KOD_OBEC`, aj s prípadnými úvodnými nulami. Bez kódu sa spracujú všetky navštívené zóny. Pre **stanovištia** pridajte iba merania podľa tabuľky a jednu šablónu stanovíšť XLSX. Pri NSA skontrolujte poradie každej dvojice.
 3. Vyberte **Skontrolovať podklady**. Ak aplikácia označí riadok, cez **Upraviť** zmeníte zoznam meraní a cez **Vymeniť** zmeníte mriežku alebo šablónu. Pri doplnkovom LTE a GSM sú v rozbalenom riadku aj voľby kontroly stĺpcov.
 4. Po kontrole overte prahy a vyberte **Pripraviť protokol**. Náhľad vychádza z riadkov skutočne vyplnených v kópii prvého hárka. Pri stanovištiach ukáže najviac päť miest, v zošite sú všetky vyhodnotené miesta. Skontrolujte aj prípadné upozornenia.
-5. Cez **Uložiť protokol → Uložiť XLSX** uložíte jeden nový zošit. Predvolene vznikne vedľa prvého hlavného merania. Zdrojová šablóna aj merania ostanú zachované. Cez **Pozrieť na mape** skontrolujte výsledok priamo v tomto postupe. **Protokol PDF** uloží samostatný dokument, voliteľne aj s aktuálnym výrezom mapy.
+5. Cez **Uložiť protokol → Uložiť XLSX** uložíte jeden nový zošit. Predvolene vznikne vedľa prvého hlavného merania. Zdrojová šablóna aj merania ostanú zachované. Cez **Pozrieť na mape** skontrolujte výsledok priamo v tomto postupe. **Protokol PDF** uloží samostatný dokument s mapami všetkých vyhodnotených sietí v rovnakom výreze.
 
 **Pri zmene technológie alebo prepnutí voľby Protokol DB** vyberte šablónu XLSX znova. Aplikácia zruší jej výber vo formulári. Súbor na disku, pridané merania, mriežka aj pripravený výsledok zostanú zachované.
 

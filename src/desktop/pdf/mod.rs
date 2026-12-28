@@ -27,7 +27,7 @@ struct Report {
     info: Info,
     config: Config,
     summary: Summary,
-    map: Option<map::Snapshot>,
+    maps: Option<map::PrintMaps>,
 }
 
 impl Report {
@@ -39,7 +39,7 @@ impl Report {
         ensure!(!stop.is_cancelled(), "Spracovanie bolo zrušené.");
         progress(engine::Activity::Phase("Pripravujem výsledky pre PDF", 5));
         let book = self.layout()?;
-        book.finish(self.map.as_ref(), progress, stop)
+        book.finish(self.maps.as_ref(), progress, stop)
     }
 
     fn layout(&self) -> Result<Book<'_>> {
@@ -47,9 +47,6 @@ impl Report {
         self.results(&mut book);
         if self.info.sources {
             self.sources(&mut book);
-        }
-        if let Some(view) = &self.map {
-            book.map(view);
         }
         Ok(book)
     }

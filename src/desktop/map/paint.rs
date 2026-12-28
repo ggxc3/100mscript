@@ -172,6 +172,7 @@ pub(in crate::desktop) struct Snapshot {
 }
 #[path = "print.rs"]
 mod print;
+pub(in crate::desktop) use print::{PrintAtlas, PrintMaps};
 
 impl Snapshot {
     fn draw_shapes(&self, plot: &Plot, view: View, p: Palette, w: &mut Painter) {

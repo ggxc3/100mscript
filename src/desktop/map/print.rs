@@ -1,7 +1,140 @@
-//! Print exactly one viewport. Preserve the aspect ratio and scale even when
-//! the window is unusually wide or tall. The legend is outside the clip.
+//! Keep the viewport, styling and scale constant across the protocol. Only
+//! the layer changes. The legend and visible counts belong to each page.
 use super::*;
+use engine::CoverageExport;
 use krilla::{geom::Transform, paint::FillRule, surface::Surface};
+
+/// Share the decoded Freemap tiles and vector paths across the document.
+#[derive(Default)]
+pub(in crate::desktop) struct PrintAtlas(basemap::Atlas);
+
+/// Cheap plan for the form preview. Prepare the actual overlays one at a time
+/// on the PDF worker. None in the page list means the exact source view.
+pub(in crate::desktop) struct PrintMaps {
+    view: Snapshot,
+    results: Plot,
+    pages: Vec<Option<usize>>,
+    streams: Vec<&'static str>,
+}
+
+impl Desktop {
+    pub(in crate::desktop) fn protocol_maps(
+        &self,
+        p: Palette,
+        scope: Option<CoverageExport>,
+    ) -> Option<PrintMaps> {
+        let view = self.protocol_map(p)?;
+        let done = self.result.as_ref()?;
+        let results = done.map.as_ref()?.clone();
+        let mut pages = Vec::new();
+        if let Some(scope) = scope {
+            if results.task.is_coverage() {
+                // Follow the order of the technology tables, including GSM,
+                // LTE anchors and NR indication if present. A network with
+                // only generated points still has a row and a map.
+                for total in &done.summary.overall_coverage {
+                    if scope != CoverageExport::AnyNetwork {
+                        for stats in &done.summary.coverage_stats {
+                            if stats.technology == total.technology
+                                && let Some(i) = results.find_layer(stats)
+                            {
+                                pages.push(Some(i));
+                            }
+                        }
+                    }
+                    if scope != CoverageExport::Operators
+                        && let Some(i) = results.find_combined(&total.technology)
+                    {
+                        pages.push(Some(i));
+                    }
+                }
+            } else {
+                pages.extend((0..results.layers.len()).map(Some));
+            }
+        }
+        // A raw-only selection has no results layer to switch. Preserve
+        // that exact view once, separately from the requested result maps.
+        if scope.is_none() || view.plot.is_none() {
+            pages.push(None);
+        }
+        (!pages.is_empty()).then_some(PrintMaps {
+            view,
+            results,
+            pages,
+            streams: done.map_inputs.report_streams(done.config()),
+        })
+    }
+}
+
+impl PrintMaps {
+    pub fn len(&self) -> usize {
+        self.pages.len()
+    }
+
+    pub fn summary(&self) -> String {
+        let n = self.len();
+        let unit = match n {
+            1 => "mapa",
+            2..=4 => "mapy",
+            _ => "máp",
+        };
+        let mut parts = vec![format!("{} {unit}", count(n))];
+        if self.pages == [None] {
+            parts.push(self.view.description());
+        } else {
+            let mut techs = self
+                .pages
+                .iter()
+                .flatten()
+                .filter_map(|&i| self.results.layers[i].technology)
+                .collect::<Vec<_>>();
+            techs.dedup();
+            if !techs.is_empty() {
+                let techs = techs.join(", ");
+                parts.push(if self.results.task == Mode::Frequencies {
+                    techs.to_uppercase()
+                } else {
+                    techs
+                });
+            }
+            if self.results.task.is_coverage() {
+                parts.push(
+                    if self.results.indoor {
+                        "interiér"
+                    } else {
+                        "exteriér"
+                    }
+                    .to_owned(),
+                );
+            }
+            if self.view.plot.is_none() {
+                parts.push("vrátane mapy meraní".to_owned());
+            }
+        }
+        parts.join("  ·  ")
+    }
+
+    pub fn page(&self, index: usize) -> Snapshot {
+        let mut view = self.view.clone();
+        let Some(layer) = self.pages[index] else {
+            return view;
+        };
+        let mut plot = self.results.clone();
+        plot.choose_layer(layer);
+        // A saved caption counts the original layer only.
+        view.caption_counts = None;
+        if view.plot.is_none() {
+            view.raw = None;
+            view.reference = None;
+            view.inspect_raw = false;
+            view.style.highlight = false;
+        } else if let Some(raw) = &view.raw {
+            view.raw = raw.for_layer(&plot.layers[layer], &self.streams);
+        }
+        view.plot = Some(plot);
+        view
+    }
+}
 
 impl Snapshot {
     pub fn aspect(&self) -> f32 {
@@ -63,7 +196,13 @@ impl Snapshot {
         }
     }
 
-    pub fn draw_pdf(&self, page: &mut Surface, fonts: &pdf::Fonts, bounds: [f32; 4]) -> Result<()> {
+    pub fn draw_pdf(
+        &self,
+        page: &mut Surface,
+        fonts: &pdf::Fonts,
+        bounds: [f32; 4],
+        atlas: &mut PrintAtlas,
+    ) -> Result<()> {
         let [x, y, width, height] = bounds;
         let f = self.frame;
         let (w, h) = (f32::from(f.size.width), f32::from(f.size.height));
@@ -80,7 +219,7 @@ impl Snapshot {
             dy - k * f32::from(f.top()),
         ));
         let mut painter = Painter::Paper(page, fonts, self.label_widths.as_deref());
-        self.paint(f, &mut painter, &mut basemap::Atlas::default(), None);
+        self.paint(f, &mut painter, &mut atlas.0, None);
         page.pop();
         page.pop();
         let p = self.palette;

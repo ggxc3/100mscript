@@ -20,7 +20,7 @@ V kroku **Výsledky** vyberte riadok siete alebo **Pozrieť na mape**. Odtiaľ m
 4. V časti **Natočenie podľa trasy GPS** zvoľte **V smere** alebo **Kolmo 90°**. Prvá voľba zarovná dlhšiu os elipsy alebo špičku trojuholníka so smerom jazdy. Druhá ich otočí o 90° doprava. Ak chcete úzke priečne značky cez cestu, skúste elipsu so šírkou 24 a výškou 6. Pri oboch voľbách použije **Auto** elipsy. **Pevné** vypne natáčanie. Na kruhoch otočenie nevidno.
 5. V časti **Farba na mape** najprv zvoľte, čo chcete prefarbiť, napríklad **Nevyhovuje**. Vyberte vzorku alebo zadajte kód, napríklad `#AD304B`, a stlačte **Použiť**. Farby mriežky, tunelov a referenčných zón sú dostupné, keď sú príslušné vrstvy zapnuté.
 6. Pod paletou môžete upraviť hranice a krytie výplne zón, stavové značky aj zvýraznenie výberu. V menšom okne sa pravý panel posúva. **Obnoviť pôvodný vzhľad** vráti predvolené značky a farby.
-7. Vyberte **Protokol PDF**. Ak ste mapu otvorili z formulára protokolu, použite **Použiť mapu v PDF**. [Návod na uloženie](protokol-pdf.md).
+7. Vyberte **Protokol PDF**. Ak ste mapu otvorili z formulára protokolu, použite **Použiť mapu v PDF**. Pri voľbe **Podľa tabuliek** sa rovnaký výrez a vzhľad použijú pre všetky siete a technológie. Ak potrebujete len zvolenú vrstvu, vyberte **Iba aktuálna mapa**. [Návod na uloženie](protokol-pdf.md).
 
 Smer sa určuje zo susedných odlišných polôh GPS v poradí jazdy. Na zákrute sa berie do úvahy príchod aj odchod. Ak prístroj na jednej polohe zaznamená viac lúčov 5G, značky dostanú rovnaký smer aj pri rôznom poradí časov jednotlivých lúčov. Samostatné jazdy ani úseky oddelené časovým výrezom sa pri určovaní smeru výsledkov nespájajú.
 

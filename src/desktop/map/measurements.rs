@@ -15,6 +15,25 @@ pub(in crate::desktop) struct Inputs {
 pub(in crate::desktop) struct Version(Vec<(u64, SystemTime)>);
 
 impl Inputs {
+    /// Use the stream selected for the finished calculation. A generic
+    /// Latitude/Longitude/RSRP CSV may have no technology in its header.
+    pub(super) fn report_streams(&self, config: &Config) -> Vec<&'static str> {
+        self.files
+            .iter()
+            .map(|f| {
+                if config.task() == Mode::Frequencies {
+                    if f.technology == Some(Technology::Lte) {
+                        "lte"
+                    } else {
+                        "5g"
+                    }
+                } else {
+                    f.technology.unwrap_or(config.coverage.technology).label()
+                }
+            })
+            .collect()
+    }
+
     fn stamp(path: &str) -> Option<(u64, SystemTime)> {
         let metadata = std::fs::metadata(path).ok()?;
         Some((metadata.len(), metadata.modified().ok()?))
@@ -65,10 +84,14 @@ pub(super) struct Subset {
 }
 
 impl Subset {
-    fn new(files: &[SourceData], file: Option<usize>, network: Option<Network>) -> Self {
+    fn new(
+        files: &[SourceData],
+        network: Option<Network>,
+        include: impl Fn(usize) -> bool,
+    ) -> Self {
         let mut subset = Self::default();
         for (i, f) in files.iter().enumerate() {
-            if file.is_some_and(|s| s != i) {
+            if !include(i) || network.is_some_and(|n| !f.networks.contains(&n)) {
                 continue;
             }
             for (part, points) in f.data.points.chunks(256).enumerate() {
@@ -132,7 +155,7 @@ impl Raw {
         if stop.is_cancelled() {
             return None;
         }
-        let visible = Arc::new(Subset::new(&files, None, None));
+        let visible = Arc::new(Subset::new(&files, None, |_| true));
         let csv_version = csv_version.filter(|v| Some(v) == input.csv_version().as_ref());
         let version = version.filter(|before| {
             Some(before)
@@ -154,8 +177,54 @@ impl Raw {
     pub fn filter(&mut self, file: Option<usize>, network: Option<Network>) {
         self.file = file;
         self.network = network;
-        self.visible = Arc::new(Subset::new(&self.files, file, network));
+        self.visible = Arc::new(Subset::new(&self.files, network, |i| {
+            file.is_none_or(|f| f == i)
+        }));
         self.selected = 0;
+    }
+
+    /// Intersect the overlay with the printed layer. Never widen a user's
+    /// file or network filter, or highlight an unrelated row after filtering.
+    pub fn for_layer(&self, layer: &MapLayer, streams: &[&str]) -> Option<Self> {
+        let network = if layer.combined() {
+            self.network
+        } else {
+            let key = (layer.mcc.parse().ok()?, layer.mnc.parse().ok()?);
+            if self.network.is_some_and(|n| n != key) {
+                return None;
+            }
+            Some(key)
+        };
+        let stream = match layer.technology {
+            Some("NR z LTE") => Some("LTE"),
+            other => other,
+        };
+        let visible = Subset::new(&self.files, network, |i| {
+            self.file.is_none_or(|f| f == i) && stream.is_none_or(|t| streams.get(i) == Some(&t))
+        });
+        if visible.len == 0 {
+            return None;
+        }
+        let index = self.at(self.selected).and_then(|(source, observation)| {
+            visible
+                .chunks
+                .iter()
+                .filter(|c| c.source == source)
+                .find_map(|c| {
+                    let points = &self.files[source].data.points;
+                    c.rows
+                        .iter()
+                        .position(|&i| std::ptr::eq(&points[i], observation))
+                        .map(|i| c.start + i)
+                })
+        });
+        Some(Self {
+            // A print-only view may have no selected point on this page.
+            selected: index.unwrap_or(visible.len),
+            visible: Arc::new(visible),
+            network,
+            ..self.clone()
+        })
     }
     pub fn current(&self) -> Option<(&SourceData, &Observation)> {
         let (source, p) = self.at(self.selected)?;
@@ -568,6 +637,30 @@ mod tests {
         raw.filter(None, None);
         raw.selected = 2050;
         assert_eq!(raw.current().unwrap().1.row, 2);
+        let mut layer = MapLayer {
+            mcc: "231".into(),
+            mnc: "1".into(),
+            technology: Some("NR z LTE"),
+            ..Default::default()
+        };
+        let streams = ["5G NSA", "LTE"];
+        let lte = raw.for_layer(&layer, &streams).unwrap();
+        assert_eq!(lte.current().unwrap().0.name, "1.csv");
+        assert_eq!(lte.visible.len, 684);
+        lte.visit(lte.visible.extent, |_, p| {
+            assert_eq!(p.network, Some((231, 1)))
+        });
+        layer.technology = Some("5G NSA");
+        let nr = raw.for_layer(&layer, &streams).unwrap();
+        assert!(
+            nr.current().is_none(),
+            "the selected raw point belongs to the LTE file"
+        );
+        assert_eq!(nr.at(0).unwrap().0, 0);
+        raw.filter(Some(1), None);
+        assert!(raw.for_layer(&layer, &streams).is_none());
+        raw.filter(None, Some((231, 2)));
+        assert!(raw.for_layer(&layer, &streams).is_none());
         stop.cancel();
         assert!(Raw::read(&inputs, &stop).is_none());
     }

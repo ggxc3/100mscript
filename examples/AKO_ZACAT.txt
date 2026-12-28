@@ -41,9 +41,11 @@ obyvatelia navštívených zón. Prepínajte Vonku a Vnútri.
 Cez Na mape alebo Pozrieť na mape otvorte mapu. Tlačidlom Vzhľad
 zmeníte tvar, veľkosť a farby značiek. Pri elipse alebo trojuholníku
 skúste V smere alebo Kolmo 90° podľa trasy GPS. Priblížte miesto.
-Vyberte Protokol PDF, skontrolujte výrez, podľa potreby doplňte číslo,
-organizáciu, termín a autora. Vyberte Uložiť PDF. PDF je samostatný
-výstup, dostupný aj bez šablóny Excelu v časti Zóny a merania.
+Vyberte Protokol PDF. Ponechajte Oboje a Mapová príloha → Podľa tabuliek.
+Pri štyroch operátoroch vzniknú štyri mapy a jedna spoločná mapa za
+každú technológiu. Výrez nastavíte raz pre všetky strany. Na uloženie
+jedného pohľadu vyberte Iba aktuálna mapa. Doplňte údaje a vyberte
+Uložiť PDF. PDF je dostupné aj bez šablóny Excelu v časti Zóny a merania.
 
 Pre CSV vyberte Uložiť výsledky. Najlepší operátor uloží za každé
 miesto a technológiu celý riadok jednej siete. Rozhoduje pokrytie vonku

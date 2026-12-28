@@ -282,7 +282,7 @@ impl Desktop {
             .child(rule(p))
             .child(page_title("Aspoň jedna sieť", "Pri každej technológii sa miesto započíta raz, ak v ňom vyhovie jedna alebo viac sietí. Exteriér a interiér sa hodnotia zvlášť. Pri obciach sa počítajú len navštívené zóny a ich obyvatelia.", p))
             .child(page_title("Stĺpce CSV", "Pri ukladaní zvoľte Operátori samostatne alebo Najlepší operátor. Druhá možnosť uloží za každé miesto a technológiu celý riadok najlepšej siete. Cez Vybrať stĺpce ponechajte aj zvolenú dvojicu RSRP a SINR.", p))
-            .child(page_title("Protokol PDF", "Na mape vyberte vrstvu a priblíženie. Vo Vzhľade môžete značky natočiť v smere jazdy aj kolmo na trasu. Tlačidlom Protokol PDF uložíte výsledky s miestom na podpis a voliteľnou mapovou prílohou.", p))
+            .child(page_title("Protokol PDF", "Pri voľbe Podľa tabuliek má každá sieť vlastnú mapu. Výrez, prostredie a vzhľad značiek nastavíte raz pre všetky mapy. Ak chcete uložiť len otvorený pohľad, zvoľte Iba aktuálna mapa.", p))
             .child(note(shortcuts, p))
             .child(note("Jakub Vysocan  ·  Rust a GPUI", p))
             .child(rule(p))
@@ -394,7 +394,7 @@ impl Desktop {
             v = v.child(col().gap_1().child(section(title)).child(note(details, p)));
         }
         v.child(section("Ako odovzdať výsledky s mapou?"))
-            .child(note("Pri pokrytí zvoľte Aspoň jedna sieť alebo konkrétneho operátora. Na mape nastavte výrez a cez Vzhľad upravte farby a značky. Vyberte Protokol PDF, skontrolujte vrstvu a zvoľte Uložiť PDF. Tabuľky zahrnú celý výpočet. Počty pri mape platia pre výrez.",p))
+            .child(note("Na mape nastavte výrez a cez Vzhľad upravte značky. V Protokole PDF ponechajte Oboje a Podľa tabuliek pre mapy všetkých operátorov aj spoločného pokrytia. Skontrolujte počet máp a zvoľte Uložiť PDF. Tabuľky zahŕňajú celý výpočet, legenda len zobrazený výrez.",p))
             .child(rule(p))
             .child(section("Pojmy v meraniach"))
             .child(note("MCC je kód krajiny a MNC je kód mobilnej siete. Napríklad 231/1 je Orange. PCI označuje rádiovú bunku na danej frekvencii. RSRP je sila signálu a SINR jeho kvalita oproti šumu a rušeniu.", p))

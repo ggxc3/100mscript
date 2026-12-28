@@ -1,4 +1,12 @@
 use super::*;
+use gpui_kit::{Role, TestSupportExt};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MapChoice {
+    Tables,
+    Current,
+    Off,
+}
 
 /// This form belongs to one completed result, like its editable CSV choices.
 /// Paths, optional names and signature lines never migrate to another job.
@@ -10,7 +18,7 @@ pub(in crate::desktop) struct Form {
     author: Field,
     location: Field,
     measured: Field,
-    map: bool,
+    maps: MapChoice,
     sources: bool,
     scope: CoverageExport,
 }
@@ -39,7 +47,7 @@ impl Form {
                 cx,
             ),
             measured: field("", "Dátum alebo obdobie merania", w, cx),
-            map: done.map.is_some(),
+            maps: MapChoice::Tables,
             sources: false,
             scope: CoverageExport::Both,
         }
@@ -72,22 +80,34 @@ impl Form {
 
 impl Desktop {
     pub(in crate::desktop) fn include_map(&mut self) {
-        if let Some(form) = self.pdf_form_mut() {
-            form.map = true;
+        if let Some(form) = self.pdf_form_mut()
+            && form.maps == MapChoice::Off
+        {
+            form.maps = MapChoice::Tables;
+        }
+    }
+    fn pdf_maps(&self, form: &Form, p: Palette) -> Option<map::PrintMaps> {
+        match form.maps {
+            MapChoice::Tables => self.protocol_maps(p, Some(form.scope)),
+            MapChoice::Current => self.protocol_maps(p, None),
+            MapChoice::Off => None,
         }
     }
     pub(in crate::desktop) fn pdf_button(&self, id: &'static str, cx: &Cx) -> Button {
         action(id, Glyph::FileOutput, "Protokol PDF")
             .outline()
             .disabled(self.locked())
-            .tooltip("Uložiť výsledky a aktuálny výrez mapy do tlačového PDF")
+            .tooltip("Uložiť výsledky a mapy jednotlivých sietí do PDF")
             .on_click(cx.listener(|a, _, w, cx| {
                 if let Some(done) = &mut a.result {
                     if done.pdf.is_none() {
                         done.pdf = Some(Form::new(done, w, cx));
                     }
-                    let scope = done.pdf.as_ref().unwrap().scope;
-                    a.default_pdf_layer(scope);
+                    let form = done.pdf.as_ref().unwrap();
+                    if form.maps == MapChoice::Tables {
+                        let scope = form.scope;
+                        a.default_pdf_layer(scope);
+                    }
                     a.navigate(Page::Pdf, cx);
                 }
             }))
@@ -160,11 +180,7 @@ impl Desktop {
             info,
             config: done.config().clone(),
             summary: done.summary.clone(),
-            map: if form.map {
-                self.protocol_map(Palette::new(cx))
-            } else {
-                None
-            },
+            maps: self.pdf_maps(form, Palette::new(cx)),
         };
         let draft = done.draft.clone();
         let mut protected = self.protected_inputs(cx);
@@ -206,7 +222,7 @@ impl Desktop {
         };
         let mut v = col().gap_4().child(intro(
             "Protokol PDF",
-            "PDF obsahuje výsledky za celý výpočet a miesto na podpis. Môžete priložiť aj aktuálny výrez mapy.",
+            "PDF obsahuje výsledky za celý výpočet a miesto na podpis. Každá mapa má vlastnú stranu s legendou.",
             p,
         ));
         if let Some(path) = self.collisions.first() {
@@ -255,7 +271,9 @@ impl Desktop {
                         if let Some(f) = a.pdf_form_mut() {
                             f.scope = scope;
                         }
-                        a.default_pdf_layer(scope);
+                        if a.pdf_form().is_some_and(|f| f.maps == MapChoice::Tables) {
+                            a.default_pdf_layer(scope);
+                        }
                         a.change(cx)
                     }));
                 list = list.child(if scope == form.scope {
@@ -275,32 +293,73 @@ impl Desktop {
                 )
                 .child(rule(p));
         }
-        if let Some(view) = self.protocol_map(p) {
-            let include = Switch::new("pdf-map")
-                .checked(form.map)
-                .color(p.accent)
-                .accessibility_label("Vložiť mapu")
-                .on_change(cx.listener(|app, on: &bool, _, cx| {
-                    if let Some(form) = app.pdf_form_mut() {
-                        form.map = *on;
-                    }
-                    app.change(cx)
-                }));
-            let layer = col()
-                .flex_1()
-                .gap_1()
-                .child(label("Vložiť mapu"))
-                .child(note(view.description(), p))
-                .child(note(view.counts(), p));
-            let edit = self
-                .jump("pdf-edit-map", Glyph::Map, "Upraviť mapu", Page::Map, cx)
-                .outline();
-            options = options
-                .child(row().gap_2().child(include).child(layer).child(edit))
-                .child(note(
-                    "Mapa v PDF zachová váš výrez, vrstvy, farby aj natočenie značiek.",
-                    p,
+        if let Some(done) = self.result.as_ref().filter(|d| d.map.is_some()) {
+            let coverage = !done.summary.overall_coverage.is_empty();
+            let mut list = row().gap_2().flex_wrap();
+            for (id, choice, name) in [
+                (
+                    "pdf-all-maps",
+                    MapChoice::Tables,
+                    if coverage {
+                        "Podľa tabuliek"
+                    } else {
+                        "Všetky siete"
+                    },
+                ),
+                ("pdf-current-map", MapChoice::Current, "Iba aktuálna mapa"),
+                ("pdf-map", MapChoice::Off, "Bez máp"),
+            ] {
+                let button = Button::new(id).label(name).small().on_click(cx.listener(
+                    move |a, _, _, cx| {
+                        if let Some(f) = a.pdf_form_mut() {
+                            f.maps = choice;
+                        }
+                        a.change(cx)
+                    },
                 ));
+                list = list.child(if form.maps == choice {
+                    button.primary()
+                } else {
+                    button.outline()
+                });
+            }
+            options = options.child(
+                row()
+                    .gap_3()
+                    .flex_wrap()
+                    .child(label("Mapová príloha"))
+                    .child(spring())
+                    .child(list),
+            );
+            if let Some(maps) = self.pdf_maps(form, p) {
+                let summary = maps.summary();
+                let hint = if form.maps == MapChoice::Current {
+                    maps.page(0).counts()
+                } else if coverage && form.scope == CoverageExport::AnyNetwork {
+                    "Za každú technológiu sa vloží spoločná mapa pokrytia.".into()
+                } else if coverage && form.scope == CoverageExport::Both {
+                    "Pre každú technológiu sa vložia mapy operátorov aj spoločná mapa.".into()
+                } else {
+                    "Každý operátor má pre každú technológiu samostatnú mapu.".into()
+                };
+                let layer = col()
+                    .min_w_0()
+                    .flex_1()
+                    .gap_1()
+                    .child(
+                        label(summary.clone())
+                            .id("pdf-map-count")
+                            .role(Role::Group)
+                            .aria_label(summary)
+                            .test_support(),
+                    )
+                    .child(note(hint, p));
+                let edit = self
+                    .jump("pdf-edit-map", Glyph::Map, "Upraviť mapu", Page::Map, cx)
+                    .outline()
+                    .tooltip("Zmeniť výrez, priblíženie a vzhľad značiek pre všetky mapy v PDF");
+                options = options.child(row().gap_3().child(layer).child(edit));
+            }
         } else {
             options = options.child(note("Vo výsledkoch chýbajú body na mape. PDF bude obsahovať tabuľky a miesto na podpis.",p));
         }

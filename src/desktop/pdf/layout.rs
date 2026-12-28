@@ -1,7 +1,15 @@
 //! A4 layout, measured in typographic points. Pages are composed before
 //! serialization so headers can be repeated and every page numbered.
 use super::*;
-use krilla::{Document, metadata::Metadata, page::PageSettings, surface::Surface};
+use krilla::{
+    Document,
+    destination::XyzDestination,
+    geom::Point,
+    metadata::Metadata,
+    outline::{Outline, OutlineNode},
+    page::PageSettings,
+    surface::Surface,
+};
 
 pub const WIDTH: f32 = 595.28;
 pub const HEIGHT: f32 = 841.89;
@@ -123,6 +131,7 @@ impl Sheet {
         fonts: &Fonts,
         surface: &mut Surface,
         map: Option<&map::Snapshot>,
+        atlas: &mut map::PrintAtlas,
     ) -> Result<()> {
         for element in &self.items {
             match element {
@@ -137,7 +146,7 @@ impl Sheet {
                 }
                 Item::Map { area, legend } => {
                     let view = map.context("Mapa už nie je k dispozícii.")?;
-                    view.draw_pdf(surface, fonts, *area)?;
+                    view.draw_pdf(surface, fonts, *area, atlas)?;
                     view.print_legend(surface, fonts, *legend);
                 }
             }
@@ -249,10 +258,10 @@ impl<'a> Book<'a> {
         s.text(M, y + 16., "Vyhotovil / vyhotovila", NOTE);
         s.text(WIDTH - M - 226., y + 16., "Podpis", NOTE);
     }
-    pub fn map(&mut self, view: &map::Snapshot) {
+    fn map(&mut self, view: &map::Snapshot, number: usize, total: usize) {
         // Choose the layout that maximises the printed width at the original aspect ratio.
         let wide = view.aspect() * (WIDTH - 105. - 10. - 43. - 93.) > SPACE;
-        self.start("MAPOVÁ PRÍLOHA", wide);
+        self.start(&format!("MAPOVÁ PRÍLOHA   {number} / {total}"), wide);
         let fonts = &self.fonts;
         let s = self.pages.last_mut().unwrap();
         let width = s.w - 2. * M;
@@ -266,7 +275,7 @@ impl<'a> Book<'a> {
         if wide {
             let edge = s.w - M;
             let name = view.description();
-            let size = ((width - 300.) / fonts.width(&name, 1., true)).min(10.5);
+            let size = ((width - 300.) / fonts.width(&name, 1., true)).min(13.);
             s.right(fonts, edge, 91., &name, Type(size, true, GREEN));
         } else {
             s.fit(
@@ -307,7 +316,7 @@ impl<'a> Book<'a> {
     }
     pub fn finish(
         mut self,
-        map: Option<&map::Snapshot>,
+        maps: Option<&map::PrintMaps>,
         progress: &engine::ActivityListener,
         stop: &engine::Cancellation,
     ) -> Result<Vec<u8>> {
@@ -320,23 +329,41 @@ impl<'a> Book<'a> {
             meta = meta.authors(vec![self.info.author.clone()]);
         }
         doc.set_metadata(meta);
-        let total = self.pages.len();
-        for (index, s) in self.pages.iter_mut().enumerate() {
+        let sheets = self.pages.len();
+        let map_count = maps.map_or(0, map::PrintMaps::len);
+        let total = sheets + map_count;
+        let mut atlas = map::PrintAtlas::default();
+        let bookmark =
+            |page, name| OutlineNode::new(name, XyzDestination::new(page, Point::from_xy(0., 0.)));
+        let mut outline = Outline::new();
+        outline.push_child(bookmark(0, "Výsledky meraní".into()));
+        for index in 0..total {
             ensure!(!stop.is_cancelled(), "Spracovanie bolo zrušené.");
-            let is_map = s.items.iter().any(|e| matches!(e, Item::Map { .. }));
             progress(engine::Activity::Phase(
-                if is_map {
+                if index >= sheets {
                     "Kreslím mapu do PDF"
                 } else {
                     "Pripravujem strany PDF"
                 },
                 12 + 70 * index / total,
             ));
+            // Compose the title, visible counts, drawing and legend from the
+            // same snapshot. Drop the raw subset before preparing the next map.
+            let view = index.checked_sub(sheets).and_then(|i| {
+                let view = maps?.page(i);
+                self.map(&view, i + 1, map_count);
+                outline.push_child(bookmark(index, view.description()));
+                Some(view)
+            });
+            let s = &mut self.pages[index];
             s.footer(&self.fonts, index + 1, total, &self.info.reference);
             let settings =
                 PageSettings::from_wh(s.w, s.h).context("Neplatný formát strany protokolu.")?;
             let mut page = doc.start_page_with(settings);
-            s.render(&self.fonts, &mut page.surface(), map)?;
+            s.render(&self.fonts, &mut page.surface(), view.as_ref(), &mut atlas)?;
+        }
+        if map_count > 0 {
+            doc.set_outline(outline);
         }
         ensure!(!stop.is_cancelled(), "Spracovanie bolo zrušené.");
         progress(engine::Activity::Phase(
@@ -492,7 +519,7 @@ mod tests {
                 ..Config::default()
             },
             summary: Summary::default(),
-            map: None,
+            maps: None,
         };
         for sources in [false, true] {
             report.info.sources = sources;

@@ -24,7 +24,7 @@ Ak máte obe technológie v jednom **SQC**, vyberte súbor iba raz. Pri **5G NSA
 
 1. Vyberte **Obec alebo územie**. Pridajte meranie a mriežku. Ak obsahuje viac obcí, výpočet môžete obmedziť kódom obce. Na tento postup stačia merania jednej technológie a mriežka.
 2. Po výpočte pozrite **Aspoň jedna sieť**. Prepínajte **Vonku** a **Vnútri**. Ak v zóne vyhoveli tri siete, zóna aj jej obyvatelia sa započítajú raz. [Ako sa počíta spoločné pokrytie](docs/pokrytie.md#aspoň-jedna-sieť).
-3. Cez **Na mape → Vzhľad** upravte značky, farby a výplň. Pri elipse skúste **V smere** alebo **Kolmo 90°** podľa trasy GPS. Cez **Protokol PDF** uložíte výsledky s priestorom na podpis a mapu vo zvolenom výreze. Šablónu Excelu na to nepotrebujete.
+3. Cez **Na mape → Vzhľad** upravte značky, farby a výplň. Pri elipse skúste **V smere** alebo **Kolmo 90°** podľa trasy GPS. Cez **Protokol PDF** uložíte výsledky s priestorom na podpis a mapy jednotlivých sietí v rovnakom výreze. Šablónu Excelu na to nepotrebujete.
 4. Cez **Uložiť výsledky** skontrolujte predvoľbu exportu. Pri spoločnej mape sa ponúkne **Najlepší operátor** s celým riadkom vybranej siete za každú zónu a technológiu. Pri konkrétnej sieti sa ponúkne **Operátori samostatne** so všetkými sieťami v pôvodnom formáte. Tlačidlom **Vybrať stĺpce** upravíte každý súbor samostatne. [Výber stĺpcov a príklady pre CLI](docs/spracovanie.md#výber-stĺpcov-pri-ukladaní).
 
 ## Prvé spustenie
@@ -37,7 +37,7 @@ Rozbaľte celý ZIP pre Windows x64 a otvorte `100mscript.exe`. Prenosný balík
 2. Vložte SQC alebo pôvodné exporty CSV z prístroja. Ak sa pri LTE zobrazí **Zo SQC**, tento riadok už máte vyplnený. Každý riadok predstavuje jeden druh podkladu. Pridajte vzor XLSX. Pri obci môžete zadať názov do Excelu a obmedziť výpočet kódom obce. [Podklady a rozloženie šablón](docs/pokrytie.md#protokoly-v-exceli).
 3. Vyberte **Skontrolovať podklady**. Overte priradenie sietí a prípadné upozornenia. V nastaveniach skontrolujte prahy a korekcie a vyberte **Pripraviť protokol**.
 4. Porovnajte náhľad s riadkami šablóny. Pri stanovištiach náhľad zobrazí prvých päť miest. Cez **Uložiť protokol → Uložiť XLSX** uložíte celý zošit. Pôvodná šablóna ostane nezmenená.
-5. Na obrazovke **Výsledky** je aj **Protokol PDF**. Pri exporte PDF môžete použiť aktuálnu mapu a vybrať, či majú byť v tabuľkách jednotlivé siete, spoločné pokrytie alebo oboje. Excel a PDF sa ukladajú samostatne.
+5. Vo **Výsledkoch → Protokol PDF** ponechajte **Mapová príloha → Podľa tabuliek**. Pri voľbe **Oboje** má každá technológia samostatné mapy operátorov aj spoločnú mapu. Pre jeden výrez vybranej siete slúži **Iba aktuálna mapa**. Excel a PDF sa ukladajú samostatne.
 
 ### Ako vytvoriť zóny a prezrieť merania na mape
 
