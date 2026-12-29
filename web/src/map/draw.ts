@@ -1,4 +1,4 @@
-import { PL, RAW, GRID, bounds, screen, colors, inBox, outcomes, rawNames, samePick } from './data'
+import { PL, RAW, GRID, bounds, screen, world, colors, inBox, outcomes, rawNames, samePick } from './data'
 import type { Box, XY, View, Pick, Scene, SymbolStyle, Shape, Raw } from './data'
 import type { Backdrop } from './atlas'
 import { paintBase } from './atlas'
@@ -223,14 +223,8 @@ function scaleBar(ctx: Context, v: View, dark: boolean) {
 }
 
 type Visitor = (x: number, y: number, p: Pick, k: number, angle: number) => void
-function visit(s: Scene, cb: Visitor, pad = 0) {
+function visit(s: Scene, cb: Visitor, box: Box = bounds(s.view)) {
   const { points: a, view: v, data: m } = s
-  const box = bounds(v),
-    d = pad / v.scale
-  box[0] -= d
-  box[1] -= d
-  box[2] += d
-  box[3] += d
   const pos = current(s)
   for (let i = 0; i < a.length; i += PL) {
     if (inBox(box, a[i], a[i + 1])) {
@@ -249,10 +243,7 @@ function visit(s: Scene, cb: Visitor, pad = 0) {
   }
 }
 function rawCount(raw: Raw, net: number | null) {
-  if (net === null) return raw.size
-  let sum = 0
-  for (let i = 4; i < raw.data.length; i += RAW) if (raw.data[i] === net) sum++
-  return sum
+  return net === null ? raw.size : raw.networkCounts.get(net) || 0
 }
 export function paint(ctx: Context, s: Scene, base: Backdrop, tubes: Tunnel[]) {
   const { data: m, view: v, dark } = s,
@@ -267,8 +258,12 @@ export function paint(ctx: Context, s: Scene, base: Backdrop, tubes: Tunnel[]) {
   overdraw(ctx, s, palette)
   const counts = Array<number>(11).fill(0)
   const cutTimes = s.cut?.map((p) => p.raw.data[p.index * RAW + 3]).sort((a, b) => a - b)
-  const seen = new Set<number>()
   const total = s.rasters.reduce((n, r) => n + rawCount(r, s.net), 0)
+  // Only reduce overlapping screen symbols. Counts, exact hit testing and
+  // timestamps still include every fix. A selected interval takes precedence
+  // over other visits to the same pixel, independent of recording order.
+  const stride = Math.floor(v.width / 3) + 1
+  const seen = total > 2500 ? new Uint8Array(stride * (Math.floor(v.height / 3) + 1)) : undefined
   const round = m.origin.segmented || m.origin.points
   const radius = Math.min(6, Math.max(2.2, v.scale * m.size * 0.32))
   let highlight: (() => void) | undefined
@@ -287,6 +282,13 @@ export function paint(ctx: Context, s: Scene, base: Backdrop, tubes: Tunnel[]) {
     const raw = !!p.raw
     const ms = p.raw?.data[p.index * RAW + 3]
     const inCut = ms !== undefined && cutTimes?.length === 2 && ms >= cutTimes[0] && ms <= cutTimes[1]
+    const selected = st.highlight && samePick(s.selected, p)
+    if (raw && seen) {
+      const cell = Math.trunc(x / 3) + Math.trunc(y / 3) * stride
+      const rank = inCut ? 2 : 1
+      if (!selected && seen[cell] >= rank) return
+      if (seen[cell] < rank) seen[cell] = rank
+    }
     const color = inCut ? (dark ? '#ffb062' : '#c55312') : palette[k]
     const draw = (highlight: boolean) =>
       stamp(
@@ -302,12 +304,7 @@ export function paint(ctx: Context, s: Scene, base: Backdrop, tubes: Tunnel[]) {
         !raw && (st.marks || k === 3) ? k : -1,
         highlight,
       )
-    if (st.highlight && samePick(s.selected, p)) highlight = () => draw(true)
-    if (raw && total > 2500 && !inCut) {
-      const code = Math.floor(x / 3) + Math.floor(y / 3) * 65536
-      if (seen.has(code)) return
-      seen.add(code)
-    }
+    if (selected) highlight = () => draw(true)
     if (!raw && compact && k !== 3 && !st.marks) return
     draw(false)
   })
@@ -371,12 +368,12 @@ export function hits(s: Scene, x: number, y: number): Pick[] {
   const list: { dist: number; p: Pick }[] = []
   const { style: st, size, origin } = s.data
   const zone = st.zones && !origin.segmented ? size * s.view.scale : 0
-  const margin = Math.max(
-    13,
-    zone,
-    Math.hypot(st.raw.width, st.raw.height) / 2 + 7,
-    Math.hypot(st.results.width, st.results.height) / 2 + 7,
-  )
+  // Limit expensive shape and angle checks to the pointer's neighbourhood.
+  // Include the diagonal of rotated squares, the border and the zone itself.
+  const reach = (sym: SymbolStyle) => Math.SQRT2 * (Math.max(12, sym.width, sym.height) / 2 + sym.border + 1)
+  const margin = Math.max(13, zone / 2, reach(st.raw), reach(st.results)) + 1
+  const lo = world(s.view, x - margin, y + margin)
+  const hi = world(s.view, x + margin, y - margin)
   visit(
     s,
     (a, b, p, _k, angle) => {
@@ -409,7 +406,7 @@ export function hits(s: Scene, x: number, y: number): Pick[] {
       )
         list.push({ dist: d, p })
     },
-    margin,
+    [lo[0], lo[1], hi[0], hi[1]],
   )
   list.sort((a, b) => a.dist - b.dist || Number(!a.p.raw) - Number(!b.p.raw) || a.p.index - b.p.index)
   const d = list[0]?.dist

@@ -23,7 +23,7 @@ export type MapScreen = { data: MapData; cut: boolean; editIndex?: number; retur
 export type Raw = {
   scan: Scan
   name: string
-  networkKeys: Set<number>
+  networkCounts: Map<number, number>
   idx: number
   data: Float64Array
   skipped: number
@@ -161,7 +161,7 @@ export function rawFilter(result: MapData, layer?: Layer) {
     (r) =>
       (result.rawFile < 0 || r.idx === result.rawFile) &&
       (!layer || rawMatch(r, layer)) &&
-      (net === null || r.networkKeys.has(net)),
+      (net === null || r.networkCounts.has(net)),
   )
   return { net, sources }
 }
@@ -214,7 +214,7 @@ export class MapData {
   get networks() {
     const all = new Set<number>()
     for (const f of this.rawData || [])
-      if (this.rawFile < 0 || f.idx === this.rawFile) for (const key of f.networkKeys) all.add(key)
+      if (this.rawFile < 0 || f.idx === this.rawFile) for (const key of f.networkCounts.keys()) all.add(key)
     return [...all].sort((a, b) => a - b)
   }
   choose(index: number) {
@@ -266,13 +266,16 @@ export class MapData {
             continue
           }
           const data = joinChunks(r.chunks)
-          const keys = new Set<number>()
-          for (let i = 4; i < data.length; i += RAW) if (Number.isFinite(data[i])) keys.add(data[i])
+          const networkCounts = new Map<number, number>()
+          for (let i = 4; i < data.length; i += RAW) {
+            const key = data[i]
+            if (Number.isFinite(key)) networkCounts.set(key, (networkCounts.get(key) || 0) + 1)
+          }
           out.push({
             ...r.result,
             scan,
             idx: out.length,
-            networkKeys: keys,
+            networkCounts,
             name: nice(src.path) + ' · ' + r.result.tech,
             data,
           })

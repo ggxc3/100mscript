@@ -38,7 +38,10 @@ jobs:
       - run: npm --prefix web run build
       - run: cargo build --locked --no-default-features --bin measure
       - run: npm --prefix web test
-      - run: node web/node_modules/playwright-core/cli.js install --with-deps chromium firefox
+      - name: Install system libraries for browser tests
+        run: node web/node_modules/playwright-core/cli.js install-deps chromium firefox
+      - name: Install Chromium headless shell and Firefox
+        run: node web/node_modules/playwright-core/cli.js install --only-shell chromium firefox
       - run: npm --prefix web run test:browser
         env:
           MEASURE_TEST_OFFLINE: full

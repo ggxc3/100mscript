@@ -109,6 +109,7 @@ export class Controller {
   current: Workspace
   dark = localGet('appearance') === 'dark'
   preset = readPreset()
+  webUpdate?: 'installing' | 'ready'
   error = ''
   message = ''
   logs: string[] = []

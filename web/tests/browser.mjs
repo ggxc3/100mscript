@@ -11,7 +11,8 @@ import { example, generate, dispose, sample, root } from './fixtures.mjs'
 
 let address = process.env.MEASURE_TEST_URL,
   browser,
-  server
+  server,
+  stageUpdate
 const target = process.env.MEASURE_BROWSER || 'chromium'
 const output = join(root, 'output', 'playwright', target)
 const offline = process.env.MEASURE_TEST_OFFLINE === 'full'
@@ -45,7 +46,7 @@ function staticRequest(url) {
 before(async () => {
   generate()
   await mkdir(output, { recursive: true })
-  if (!address) ({ server, address } = await serve())
+  if (!address) ({ server, address, stageUpdate } = await serve())
   browser = await { chromium, webkit, firefox }[target].launch({
     headless: true,
     ...(process.env.MEASURE_CHANNEL ? { channel: process.env.MEASURE_CHANNEL } : {}),
@@ -122,7 +123,11 @@ async function task(t, width = 1360, height = 850) {
   const screenshot = async (name) => page.screenshot({ path: join(output, name + '.png'), fullPage: false })
   t.after(async () => {
     try {
-      if ((!t.passed || errors.length || traffic.length) && new URL(page.url()).origin === origin) {
+      if (
+        (!t.passed || errors.length || traffic.length) &&
+        !page.isClosed() &&
+        new URL(page.url()).origin === origin
+      ) {
         await screenshot('failed-' + t.name.replace(/\W+/g, '-')).catch(() => {})
         console.error(
           'Browser state',
@@ -362,6 +367,66 @@ test('Time exclusion from actual map pixels, edit it and recalculate', async (t)
   await a.run()
   await a.heading('Výsledky merania')
 })
+test('Dense tracks keep every time and network while drawing overlapping markers once', async (t) => {
+  const a = await task(t, 1280, 720)
+  await a.click('Trasa alebo štvorce', false)
+  const [head, first, , middle, last] = (await readFile(example('meranie_5g.csv'), 'utf8')).trim().split(/\r?\n/)
+  const repeat = (line) =>
+    Array.from({ length: 1000 }, (_, ms) =>
+      line.replace(/14:00:\d\d/, (time) => time + '.' + String(ms).padStart(3, '0')),
+    )
+  const rows = [head, ...repeat(first), ...repeat(middle), ...repeat(last), last.replace(';231;1;', ';231;2;')]
+  await a.main({ name: 'repeated.csv', mimeType: 'text/csv', buffer: Buffer.from(rows.join('\r\n')) })
+  await a.click('Ukázať na mape')
+  await a.map()
+  const net = a.page.getByRole('combobox', { name: 'Sieť merania', exact: true })
+  const info = a.page.locator('.legend small')
+  await info.getByText(/3\s*001\s*\/\s*3\s*001/).waitFor()
+  await net.selectOption('231002')
+  await info.getByText(/1\s*\/\s*1$/).waitFor()
+  await net.selectOption('')
+  await info.getByText(/3\s*001\s*\/\s*3\s*001/).waitFor()
+  await a.click('Vynechať časový úsek')
+  await a.map()
+  const canvas = a.page.locator('canvas.map-canvas')
+  const size = await canvas.boundingBox()
+  await canvas.click({ position: { x: size.width * 0.076, y: size.height * 0.44 } })
+  const pick = (name) => a.page.getByRole('combobox', { name, exact: true })
+  const from = pick('A · prvý bod')
+  await from.waitFor()
+  assert.equal(await from.locator('option').count(), 1000)
+  await from.selectOption('123')
+  await canvas.click({ position: { x: size.width * 0.36, y: size.height * 0.48 } })
+  const to = pick('B · druhý bod')
+  await to.waitFor()
+  assert.equal(await to.locator('option').count(), 1000)
+  await to.selectOption('876')
+  // Count actual canvas operations on a redraw, independently of machine speed.
+  const marks = await canvas.evaluate(async (el) => {
+    const ctx = el.getContext('2d')
+    const ellipse = ctx.ellipse
+    let stamps = 0
+    try {
+      ctx.ellipse = function (...args) {
+        if (args[0] === 0 && args[1] === 0 && args[2] === 4) stamps++
+        return ellipse.apply(this, args)
+      }
+      el.dispatchEvent(
+        new WheelEvent('wheel', { clientX: 240, clientY: 240, deltaY: -5, bubbles: true, cancelable: true }),
+      )
+      await new Promise((resolve) => requestAnimationFrame(resolve))
+      return stamps
+    } finally {
+      ctx.ellipse = ellipse
+    }
+  })
+  assert.ok(marks > 0 && marks < 32, 'Expected a few visible stamps for 3 positions, got ' + marks)
+  await a.click('Pridať úsek')
+  await a.page
+    .getByText(/14:00:00\.123.*14:00:12\.876/)
+    .first()
+    .waitFor()
+})
 test('Municipality - grid details, raw and aggregate, PDF maps per technology', async (t) => {
   const a = await task(t)
   await reportFiles(a, true)
@@ -479,6 +544,12 @@ test('Offline restart and new calculation' + (offline ? ' with full Freemap' : '
   const a = await task(t)
   await a.click('Mapa offline a informácie o aplikácii')
   await a.page.getByText('Aplikácia je pripravená na prácu offline.').waitFor({ timeout: 35000 })
+  // The cache inventory reads the atlas index on this page. Let it finish
+  // before disconnecting so Firefox does not cancel an in-flight response.
+  await a.page
+    .getByText(/Uložené podklady ·/)
+    .first()
+    .waitFor({ timeout: 35000 })
   if (offline) {
     await a.page.getByRole('button', { name: /Stiahnuť celú mapu|Doplniť celú mapu/ }).click()
     await a.page.getByText(/Podklady Freemap Slovenska sú uložené/).waitFor({ timeout: 240000 })
@@ -486,6 +557,12 @@ test('Offline restart and new calculation' + (offline ? ' with full Freemap' : '
   await a.disconnect()
   await a.page.reload({ waitUntil: 'domcontentloaded' })
   await a.heading('Čo chcete vytvoriť?')
+  assert.ok(
+    await a.page.evaluate(async () => {
+      const response = await fetch('./atlas/index.json')
+      return response.ok && (await response.json()).chunks.length > 0
+    }),
+  )
   await homeArt(a.page)
   await a.click('Trasa alebo štvorce', false)
   await a.main(example('meranie_5g.csv'))
@@ -500,3 +577,75 @@ test('Offline restart and new calculation' + (offline ? ' with full Freemap' : '
     assert.ok(bytes.length > 120000)
   }
 })
+
+if (!process.env.MEASURE_TEST_URL) {
+  test('A slow web update preserves a pending export until every tab closes', async (t) => {
+    const a = await task(t)
+    await a.click('Trasa alebo štvorce', false)
+    await a.main(example('meranie_5g.csv'))
+    await a.run()
+    const ctx = a.page.context()
+    const second = await ctx.newPage()
+    await second.goto(address)
+    await second.getByRole('heading', { name: 'Čo chcete vytvoriť?' }).waitFor()
+    await second.waitForFunction(() => navigator.serviceWorker.controller !== null)
+    // The host might propagate the service worker before the new interface.
+    // Discard the mixed version, then complete a coherent update below.
+    const allowStale = stageUpdate(true)
+    allowStale()
+    const status = await second.evaluate(async () => {
+      const reg = await navigator.serviceWorker.ready
+      const result = new Promise((resolve) => {
+        const timer = setTimeout(() => resolve('timed out'), 15000)
+        reg.addEventListener(
+          'updatefound',
+          () => {
+            const worker = reg.installing
+            const state = () => {
+              if (worker.state !== 'installing') {
+                clearTimeout(timer)
+                resolve(worker.state)
+              }
+            }
+            worker.addEventListener('statechange', state)
+            state()
+          },
+          { once: true },
+        )
+      })
+      await reg.update()
+      return result
+    })
+    assert.equal(status, 'redundant')
+    assert.equal(
+      await second.evaluate(async () =>
+        (await caches.keys()).some((k) => k.startsWith('100mscript-shell-stale-')),
+      ),
+      false,
+    )
+    const release = stageUpdate()
+    try {
+      await second.evaluate(async () => {
+        const reg = await navigator.serviceWorker.ready
+        void reg.update()
+      })
+      await second.getByText(/Sťahuje sa nová verzia/).waitFor({ timeout: 18000 })
+    } finally {
+      release()
+    }
+    await second.getByText(/Nová verzia je pripravená/).waitFor({ timeout: 30000 })
+    await a.click('Uložiť výsledky')
+    const files = await a.download('Uložiť súbory', 2, 'update')
+    assert.ok(files.every((f) => f.bytes.length > 0))
+    await second.close()
+    await a.page.close()
+    const reopened = await ctx.newPage()
+    await reopened.goto(address)
+    await reopened.getByRole('heading', { name: 'Čo chcete vytvoriť?' }).waitFor()
+    const shells = await reopened.evaluate(async () =>
+      (await caches.keys()).filter((k) => k.startsWith('100mscript-shell-')),
+    )
+    assert.equal(shells.length, 1)
+    assert.ok(shells[0].startsWith('100mscript-shell-test-'))
+  })
+}

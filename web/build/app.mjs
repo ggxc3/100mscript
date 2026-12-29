@@ -88,10 +88,16 @@ const publicFiles = [
   'atlas/ODbL.txt',
 ]
 const hash = createHash('sha256')
-for (const name of publicFiles) hash.update(readFileSync('dist/' + name))
+const manifest = publicFiles.map((name) => {
+  const bytes = readFileSync('dist/' + name)
+  hash.update(bytes)
+  // The host can add its own browser check to the HTML. All other
+  // resources, including the atlas index, must be byte-identical.
+  return [name, name === 'index.html' ? '' : 'sha256-' + createHash('sha256').update(bytes).digest('base64')]
+})
 const sw = readFileSync('src/service-worker.js', 'utf8')
 const buildId = hash.update(sw).digest('hex').slice(0, 16)
-writeFileSync('dist/sw.js', sw.replace('__BUILD__', buildId).replace('__FILES__', JSON.stringify(publicFiles)))
+writeFileSync('dist/sw.js', sw.replace('__BUILD__', buildId).replace('__FILES__', JSON.stringify(manifest)))
 const allowed = new Set([...publicFiles, 'sw.js', 'atlas', '.openai'])
 for (const name of readdirSync('dist')) {
   if (!allowed.has(name)) throw Error('Neznámy súbor v dist/' + name)

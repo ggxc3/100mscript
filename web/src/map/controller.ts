@@ -13,21 +13,20 @@ import { tunnels, visible, passages, hitTube } from './tunnels'
 import type { Pass, Tunnel } from './tunnels'
 
 type Drag = { at: XY; from: XY; moved: boolean }
+// A single click can give thousands of possible times on a dense drive.
+const clock = new Intl.DateTimeFormat('sk-SK', {
+  timeZone: 'Europe/Bratislava',
+  day: '2-digit',
+  month: '2-digit',
+  year: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  fractionalSecondDigits: 3,
+  hourCycle: 'h23',
+})
 export function localTime(ms: number) {
-  if (!Number.isFinite(ms)) return 'Bez dátumu a času'
-  return new Intl.DateTimeFormat('sk-SK', {
-    timeZone: 'Europe/Bratislava',
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    fractionalSecondDigits: 3,
-    hourCycle: 'h23',
-  })
-    .format(ms)
-    .replaceAll(',', '.')
+  return Number.isFinite(ms) ? clock.format(ms).replaceAll(',', '.') : 'Bez dátumu a času'
 }
 const timestamp = async (time: number) =>
   (await reader.request<[string, string]>({ cmd: 'interval', time })).result.join(' ')

@@ -5,9 +5,26 @@ const name = '100mscript-shell-__BUILD__'
 // reliably satisfy an offline navigation, so cache the canonical URL directly.
 const home = self.registration.scope
 const index = new URL('./index.html', home).href
-const assets = __FILES__.map((path) => (path === 'index.html' ? home : new URL('./' + path, home).href))
+const assets = new Map(
+  __FILES__.map(([path, integrity]) => [
+    path === 'index.html' ? home : new URL('./' + path, home).href,
+    integrity,
+  ]),
+)
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(name).then((cache) => cache.addAll(assets)))
+  // A rollout can briefly serve different revisions of individual files.
+  // A failed integrity check rejects the batch and leaves the old app active.
+  const requests = Array.from(assets, ([url, integrity]) => new Request(url, { integrity, cache: 'no-cache' }))
+  event.waitUntil(
+    caches.open(name).then(async (cache) => {
+      try {
+        await cache.addAll(requests)
+      } catch (error) {
+        await caches.delete(name)
+        throw error
+      }
+    }),
+  )
 })
 self.addEventListener('activate', (event) => {
   event.waitUntil(
@@ -25,6 +42,8 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url)
   url.search = ''
   const key = url.href === index ? home : url.href
-  if (assets.includes(key))
-    event.respondWith(caches.open(name).then(async (c) => (await c.match(key)) || fetch(request)))
+  if (assets.has(key))
+    event.respondWith(
+      caches.open(name).then(async (c) => (await c.match(key)) || fetch(request, { integrity: assets.get(key) })),
+    )
 })
