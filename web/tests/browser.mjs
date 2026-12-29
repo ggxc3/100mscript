@@ -15,6 +15,33 @@ let address = process.env.MEASURE_TEST_URL,
 const target = process.env.MEASURE_BROWSER || 'chromium'
 const output = join(root, 'output', 'playwright', target)
 const offline = process.env.MEASURE_TEST_OFFLINE === 'full'
+// Public shell, license files and content-addressed map chunks only. Never
+// permit arbitrary query strings, paths or names derived from the input.
+const assets = new Set([
+  '',
+  'index.html',
+  'sw.js',
+  'app.css',
+  'app.js',
+  'compute.js',
+  'measure.wasm',
+  'area.svg',
+  'route.svg',
+  'points.svg',
+  'hills.svg',
+  'icon.png',
+  'tunely.json',
+  'InterVariable.ttf',
+  'Inter-LICENSE',
+  'atlas/index.json',
+  'atlas/ODbL.txt',
+])
+function staticRequest(url) {
+  const base = new URL('.', address)
+  if (url.search || url.origin !== base.origin || !url.pathname.startsWith(base.pathname)) return false
+  const path = url.pathname.slice(base.pathname.length)
+  return assets.has(path) || /^atlas\/[a-f0-9]{20}\.bin$/.test(path)
+}
 before(async () => {
   generate()
   await mkdir(output, { recursive: true })
@@ -38,31 +65,52 @@ async function task(t, width = 1360, height = 850) {
     locale: 'en-US',
   })
   const page = await ctx.newPage()
+  const origin = new URL(address).origin
+  // Sites injects a browser check into the hosted HTML. Its own script
+  // cannot load during the offline restart. Keep app traffic GET-only.
+  const hostCheck = (url) =>
+    process.env.MEASURE_TEST_URL &&
+    url.origin === origin &&
+    url.hostname.endsWith('.chatgpt.site') &&
+    url.pathname.startsWith('/cdn-cgi/challenge-platform/')
   const errors = [],
     traffic = [],
     downloads = []
   page.setDefaultTimeout(process.env.MEASURE_TEST_URL ? 30000 : 9500)
   page.on('pageerror', (e) => errors.push(e.message))
   page.on('console', (m) => {
-    if (m.type() === 'error') errors.push(m.text().slice(0, 350))
+    if (m.type() !== 'error') return
+    const source = m.location().url
+    if (source && hostCheck(new URL(source, address)) && m.text().includes('ERR_INTERNET_DISCONNECTED')) return
+    errors.push(m.text().slice(0, 350))
   })
   page.on('dialog', (dialog) => dialog.accept())
   page.on('download', (d) => downloads.push(d))
   ctx.on('request', (req) => {
     const url = new URL(req.url())
     if (!['http:', 'https:'].includes(url.protocol)) return
+    const payload = req.postData() || ''
+    const check =
+      hostCheck(url) &&
+      /^\/cdn-cgi\/challenge-platform\/h\/[a-z]\/jsd\/oneshot\//.test(url.pathname) &&
+      req.method() === 'POST' &&
+      req.resourceType() === 'xhr' &&
+      req.headers()['content-type']?.startsWith('text/plain')
+    const data = new URLSearchParams(
+      'data=' + (url.pathname + url.search + ' ' + payload).replaceAll('&', '%26'),
+    ).get('data')
     if (
-      req.method() !== 'GET' ||
-      req.postData() ||
-      url.origin !== new URL(address).origin ||
-      /\.sqc|\.csv|\.xlsx|\.pdf|meranie_|station\.|Skúšobná/i.test(url.pathname + url.search)
+      url.origin !== origin ||
+      (!hostCheck(url) && !staticRequest(url)) ||
+      (!check && (req.method() !== 'GET' || payload)) ||
+      /\.(sqc|csv|xlsx|pdf)\b|meranie_|station\.|Skúšobná|SS_PBCH|Frequency;RSRP/i.test(data)
     )
-      traffic.push(req.method() + ' ' + url.pathname)
+      traffic.push(req.method() + ' ' + url.origin + (hostCheck(url) ? '/cdn-cgi/…' : url.pathname.slice(0, 80)))
   })
   const screenshot = async (name) => page.screenshot({ path: join(output, name + '.png'), fullPage: false })
   t.after(async () => {
     try {
-      if (!t.passed || errors.length || traffic.length) {
+      if ((!t.passed || errors.length || traffic.length) && new URL(page.url()).origin === origin) {
         await screenshot('failed-' + t.name.replace(/\W+/g, '-')).catch(() => {})
         console.error(
           'Browser state',
@@ -152,7 +200,9 @@ async function task(t, width = 1360, height = 850) {
     assert.equal(await page.getByRole('alert').count(), 0)
     assert.equal(await page.getByText(/Časť mapy nie je/).count(), 0)
   }
-  await page.goto(address, { waitUntil: 'domcontentloaded', timeout: 35000 })
+  const response = await page.goto(address, { waitUntil: 'domcontentloaded', timeout: 35000 })
+  assert.equal(response?.status(), 200)
+  assert.equal(new URL(page.url()).origin, origin)
   await heading('Čo chcete vytvoriť?')
   return {
     page,
@@ -345,6 +395,12 @@ test('Legacy and frequency calculations with separate workspaces', async (t) => 
   await a.click('Uložiť výsledky')
   const csv = await a.download('Uložiť súbory', 2, 'frequency')
   assert.equal(csv.filter((f) => f.name.includes('_frequencies_')).length, 2)
+  for (const { bytes } of csv) {
+    const [header, ...records] = bytes.toString().trim().split(/\r?\n/)
+    const source = header.split(';').indexOf('Zdrojovy_subor')
+    assert.ok(source >= 0 && records.length)
+    for (const row of records) assert.equal(row.split(';')[source], 'station.sqc')
+  }
   await a.page.getByRole('button', { name: /Výber úlohy/ }).click()
   await a.click('Späť na výsledky · Pôvodné zóny')
   await a.heading('Podľa operátora')

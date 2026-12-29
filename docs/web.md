@@ -4,7 +4,7 @@
 
 Na začiatku si vyberte zóny, protokol, frekvencie alebo pôvodné zóny. Web pracuje so súbormi CSV aj ROMES SQC. Šablóny XLSX podľa druhu protokolu a definičnú mriežku pre obec treba vybrať rovnako ako na desktope. Mapa a PDF sú dostupné vo výsledkoch.
 
-**Výsledky si stiahnite pred zatvorením alebo obnovením karty.** Rozpracované úlohy môžete počas práce striedať. Prehliadač riadi cieľový priečinok a môže druhé automatické stiahnutie zablokovať. Oba súbory ostanú na obrazovke **Pripravené súbory** s vlastnými tlačidlami **Stiahnuť**. Skontrolujte, či sú v stiahnutých súboroch obidva.
+**Výsledky si stiahnite pred zatvorením alebo obnovením karty.** Rozpracované úlohy môžete počas práce striedať. V stĺpci `Zdrojovy_subor` pri frekvenciách uvidíte názov súboru. Prehliadač neposkytuje cestu v počítači. Pri viacerých súboroch s rovnakým názvom ich pred importom pomenujte odlišne, aby sa dali rozlíšiť aj v exporte. Prehliadač riadi cieľový priečinok a môže druhé automatické stiahnutie zablokovať. Oba súbory ostanú na obrazovke **Pripravené súbory** s vlastnými tlačidlami **Stiahnuť**. Skontrolujte, či sú v stiahnutých súboroch obidva.
 
 ## Práca bez internetu
 
@@ -13,12 +13,12 @@ Na začiatku si vyberte zóny, protokol, frekvencie alebo pôvodné zóny. Web p
 3. Na cestu stlačte **Stiahnuť celú mapu** alebo **Doplniť celú mapu**. Freemap Slovenska zaberie približne 255 MB plus priestor na samotný program. Prerušené sťahovanie sa dá doplniť.
 4. Po potvrdení odpojte internet, otvorte rovnakú adresu v tom istom profile a vyskúšajte výrez, ktorý budete potrebovať. Pri neúplnom podklade web upozorní na chýbajúcu časť mapy. PDF je vtedy možné uložiť aj bez mapovej prílohy.
 
-Prehliadač môže úložisko vyprázdniť pri nedostatku miesta, po vymazaní dát stránky alebo pri ukončení súkromného prehliadania. Ak je práca bez siete nevyhnutná, prenosný desktop má celý mapový podklad priamo v balíku. Obe verzie vychádzajú z rovnakej [databázy Freemap Slovakia a OpenStreetMap](../assets/freemap/), zdroj a licenciu ODbL nájdete aj na [priamo pri mapových dátach](https://app-100mscript.jakubvysocan.chatgpt.site/atlas/ODbL.txt).
+Prehliadač môže úložisko vyprázdniť pri nedostatku miesta, po vymazaní dát stránky alebo pri ukončení súkromného prehliadania. Ak je práca bez siete nevyhnutná, prenosný desktop má celý mapový podklad priamo v balíku. Obe verzie vychádzajú z rovnakej [databázy Freemap Slovakia a OpenStreetMap](../assets/freemap/), zdroj a licenciu ODbL nájdete aj [priamo pri mapových dátach](https://app-100mscript.jakubvysocan.chatgpt.site/atlas/ODbL.txt).
 
 ## Súkromie a limity
 
 - Program číta výhradne vybrané súbory. Merania, tabuľky, filtre používateľa a vygenerované výsledky spracúva lokálne. Aplikácia nemá službu na odosielanie meraní ani zdieľané úložisko výsledkov.
-- Hosting prijíma bežné požiadavky na otvorenie stránky, verziu programu a verejné súbory. Mapa pri pripojení doťahuje potrebné časti podkladu z rovnakého webu. Z požadovaných častí sa môže dať odvodiť približná oblasť. Ak chcete pracovať bez takýchto požiadaviek, stiahnite celý podklad ešte pred otvorením meraní a odpojte internet.
+- Hosting prijíma bežné požiadavky na otvorenie stránky, verziu programu a verejné súbory. Na verejnej stránke prebieha aj bezpečnostné overenie prehliadača zo strany hostingu. Mapa pri pripojení doťahuje potrebné časti podkladu z rovnakého webu. Z požadovaných častí sa môže dať odvodiť približná oblasť. Ak chcete pracovať bez takýchto požiadaviek, stiahnite celý podklad ešte pred otvorením meraní a odpojte internet.
 - V prehliadači ostáva vzhľad, na vyžiadanie parametre výpočtu a vyrovnávacia pamäť verejných podkladov. Denník v karte môže obsahovať názvy súborov. Pred skopírovaním alebo poslaním ho skontrolujte.
 - Použite moderný prehliadač s WebAssembly SIMD, webovými pracovnými vláknami a podporou lokálnych súborov. Výpočty bežia mimo hlavnej stránky. Veľké nahrávky sa čítajú po 256 KiB. Dekódované merania, vrstvy mapy, náhľady a výstupy potrebujú operačnú pamäť. Adresný priestor jedného 32-bitového modulu je obmedzený a prehliadač môže nastaviť nižší limit. Pri nedostatku pamäte použite desktop, najmä ak sa súbory musia vyhodnotiť spolu.
 - Web a desktop používajú samostatné rozhrania. Výber súborov, sťahovanie, niektoré systémové skratky, mierka a vyhladzovanie mapy závisia od prehliadača. Dávkový nástroj `measure` zostáva natívny.

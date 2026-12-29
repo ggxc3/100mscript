@@ -132,6 +132,20 @@ pub(super) fn save(
     mut map: Option<&mut overview::Collector>,
 ) -> Result<()> {
     let t = &ds.table;
+    // The browser's in/<id>/ prefix distinguishes separate File handles
+    // inside one worker. Only the original user-facing name belongs in CSV.
+    let sources: Vec<_> = c
+        .frequency_inputs
+        .iter()
+        .map(|input| {
+            let path = input.file_path.as_str();
+            if cfg!(target_os = "wasi") && path.starts_with("in/") {
+                path.rsplit('/').next().unwrap_or(path)
+            } else {
+                path
+            }
+        })
+        .collect();
     let compiled = t
         .maps
         .iter()
@@ -296,7 +310,7 @@ pub(super) fn save(
                 k.zone.label(c),
                 projection::coordinate(y),
                 projection::coordinate(x),
-                c.frequency_inputs[r.source].file_path.clone(),
+                sources[r.source].to_owned(),
                 r.original.to_string(),
                 g.count.to_string(),
                 yes(center),
