@@ -8,7 +8,17 @@ import { mkdirSync, writeFileSync, readFileSync, readdirSync, statSync, copyFile
 import { cpus } from 'node:os'
 import { join, resolve } from 'node:path'
 import assert from 'node:assert/strict'
-import { root, temp, build, generate, dispose, config, sample, protocol } from '../tests/fixtures.mjs'
+import {
+  root,
+  temp,
+  build,
+  generate,
+  dispose,
+  config,
+  sample,
+  protocol,
+  browserOptions,
+} from '../tests/fixtures.mjs'
 import { serve } from '../tests/serve.mjs'
 import { measureMap } from './map.mjs'
 
@@ -120,10 +130,7 @@ try {
     globalName: 'bench',
     define: { __RULES__: '{}' },
   })
-  browser = await { chromium, firefox, webkit }[target].launch({
-    headless: true,
-    ...(env.MEASURE_CHANNEL ? { channel: env.MEASURE_CHANNEL } : {}),
-  })
+  browser = await { chromium, firefox, webkit }[target].launch(browserOptions(target))
   const page = await browser.newPage()
   await page.route('**/__bench', (route) =>
     route.fulfill({ contentType: 'text/html', body: '<!doctype html><input type="file" multiple>' }),

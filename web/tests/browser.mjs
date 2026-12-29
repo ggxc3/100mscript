@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { readFile, mkdir } from 'node:fs/promises'
 import { chromium, firefox, webkit } from 'playwright-core'
 import { unzipSync } from 'fflate'
-import { example, generate, dispose, sample, root } from './fixtures.mjs'
+import { example, generate, dispose, sample, root, browserOptions } from './fixtures.mjs'
 
 let address = process.env.MEASURE_TEST_URL,
   browser,
@@ -47,10 +47,7 @@ before(async () => {
   generate()
   await mkdir(output, { recursive: true })
   if (!address) ({ server, address, stageUpdate } = await serve())
-  browser = await { chromium, webkit, firefox }[target].launch({
-    headless: true,
-    ...(process.env.MEASURE_CHANNEL ? { channel: process.env.MEASURE_CHANNEL } : {}),
-  })
+  browser = await { chromium, webkit, firefox }[target].launch(browserOptions(target))
 })
 after(async () => {
   await browser?.close()
@@ -67,17 +64,16 @@ async function task(t, width = 1360, height = 850) {
   })
   const page = await ctx.newPage()
   const origin = new URL(address).origin
+  const sites = process.env.MEASURE_TEST_URL && new URL(address).hostname.endsWith('.chatgpt.site')
   // Sites injects a browser check into the hosted HTML. Its own script
   // cannot load during the offline restart. Keep app traffic GET-only.
   const hostCheck = (url) =>
-    process.env.MEASURE_TEST_URL &&
-    url.origin === origin &&
-    url.hostname.endsWith('.chatgpt.site') &&
-    url.pathname.startsWith('/cdn-cgi/challenge-platform/')
+    sites && url.origin === origin && url.pathname.startsWith('/cdn-cgi/challenge-platform/')
   const errors = [],
     traffic = [],
     downloads = []
   let disconnected = false
+  let hostCookies = 0
   const disconnect = async () => {
     await ctx.setOffline(true)
     disconnected = true
@@ -86,6 +82,20 @@ async function task(t, width = 1360, height = 850) {
   page.on('pageerror', (e) => errors.push(e.message))
   page.on('console', (m) => {
     if (m.type() !== 'error') return
+    // Firefox reports this rejected host cookie on individual asset responses.
+    // Report it separately without accepting any other cookie or script error.
+    if (
+      sites &&
+      target === 'firefox' &&
+      m
+        .text()
+        .startsWith(
+          '[JavaScript Error: "Cookie “__cf_bm” has been rejected for invalid domain." {file: "' + origin + '/',
+        )
+    ) {
+      hostCookies++
+      return
+    }
     const source = new URL(m.location().url || '', address)
     if (
       disconnected &&
@@ -123,6 +133,8 @@ async function task(t, width = 1360, height = 850) {
   const screenshot = async (name) => page.screenshot({ path: join(output, name + '.png'), fullPage: false })
   t.after(async () => {
     try {
+      if (hostCookies)
+        t.diagnostic('Firefox rejected the hosting provider’s __cf_bm cookie on ' + hostCookies + ' responses.')
       if (
         (!t.passed || errors.length || traffic.length) &&
         !page.isClosed() &&
@@ -617,12 +629,15 @@ if (!process.env.MEASURE_TEST_URL) {
       return result
     })
     assert.equal(status, 'redundant')
-    assert.equal(
-      await second.evaluate(async () =>
-        (await caches.keys()).some((k) => k.startsWith('100mscript-shell-stale-')),
-      ),
-      false,
-    )
+    // The failed worker state and Cache Storage deletion can be observed
+    // on separate turns. Never proceed until the rejected cache is gone.
+    await second.evaluate(async () => {
+      const deadline = performance.now() + 5000
+      while ((await caches.keys()).some((k) => k.startsWith('100mscript-shell-stale-'))) {
+        if (performance.now() > deadline) throw Error('Rejected update still cached')
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      }
+    })
     const release = stageUpdate()
     try {
       await second.evaluate(async () => {

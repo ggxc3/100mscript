@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -7,6 +7,22 @@ import { fileURLToPath } from 'node:url'
 export const root = fileURLToPath(new URL('../../', import.meta.url))
 export const build = join(root, 'web', 'dist')
 export const temp = mkdtempSync(join(tmpdir(), 'measure-web-'))
+export function browserOptions(target) {
+  const options = { headless: true }
+  if (process.env.MEASURE_CHANNEL) options.channel = process.env.MEASURE_CHANNEL
+  // Local Firefox on a Mac with no existing profiles needs an Application
+  // Support directory in addition to Playwright's own temporary profile.
+  if (target === 'firefox' && process.platform === 'darwin') {
+    const firefoxHome = join(temp, 'firefox-home')
+    // Let the test own the disposable folders from the start. Otherwise
+    // the OS creates them as protected home folders during the first run.
+    for (const dir of ['Library/Application Support/Firefox/Profiles', 'Documents', 'Downloads']) {
+      mkdirSync(join(firefoxHome, dir), { recursive: true })
+    }
+    options.env = { ...process.env, CFFIXED_USER_HOME: firefoxHome }
+  }
+  return options
+}
 export const fixture = join(temp, 'cases')
 export const bin = resolve(
   root,
@@ -36,7 +52,7 @@ export function generate() {
   )
 }
 export function dispose() {
-  rmSync(temp, { recursive: true, force: true })
+  rmSync(temp, { recursive: true, force: true, maxRetries: 4 })
 }
 export function load() {
   const files = {}
