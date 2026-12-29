@@ -76,12 +76,24 @@ async function task(t, width = 1360, height = 850) {
   const errors = [],
     traffic = [],
     downloads = []
+  let disconnected = false
+  const disconnect = async () => {
+    await ctx.setOffline(true)
+    disconnected = true
+  }
   page.setDefaultTimeout(process.env.MEASURE_TEST_URL ? 30000 : 9500)
   page.on('pageerror', (e) => errors.push(e.message))
   page.on('console', (m) => {
     if (m.type() !== 'error') return
-    const source = m.location().url
-    if (source && hostCheck(new URL(source, address)) && m.text().includes('ERR_INTERNET_DISCONNECTED')) return
+    const source = new URL(m.location().url || '', address)
+    if (
+      disconnected &&
+      hostCheck(source) &&
+      source.pathname.endsWith('/main.js') &&
+      (m.text().includes('ERR_INTERNET_DISCONNECTED') ||
+        (target === 'webkit' && m.text() === 'Failed to load resource: WebKit encountered an internal error'))
+    )
+      return
     errors.push(m.text().slice(0, 350))
   })
   page.on('dialog', (dialog) => dialog.accept())
@@ -206,7 +218,7 @@ async function task(t, width = 1360, height = 850) {
   await heading('Čo chcete vytvoriť?')
   return {
     page,
-    ctx,
+    disconnect,
     button,
     click,
     heading,
@@ -221,6 +233,18 @@ async function task(t, width = 1360, height = 850) {
     download,
     screenshot,
   }
+}
+async function homeArt(page) {
+  const illustrations = await page.evaluate(async () => {
+    await document.fonts.ready
+    const images = Array.from(document.images)
+    await Promise.all(images.map((i) => i.decode()))
+    return images
+      .filter((i) => i.naturalWidth && i.naturalHeight)
+      .map((i) => new URL(i.src).pathname.split('/').pop())
+      .sort()
+  })
+  assert.deepEqual(illustrations, ['area.svg', 'hills.svg', 'points.svg', 'route.svg'])
 }
 const reportFiles = async (a, area) => {
   await a.click(area ? 'Protokol obce' : 'Protokol stanovíšť', false)
@@ -254,6 +278,7 @@ for (const mode of ['area', 'points']) {
 test('Route - map, symbols, all PDF maps and projected CSV', async (t) => {
   const a = await task(t)
   const { click, page } = a
+  await homeArt(page)
   await a.screenshot('home')
   await click('Trasa alebo štvorce', false)
   await click('5G NSA')
@@ -458,14 +483,20 @@ test('Offline restart and new calculation' + (offline ? ' with full Freemap' : '
     await a.page.getByRole('button', { name: /Stiahnuť celú mapu|Doplniť celú mapu/ }).click()
     await a.page.getByText(/Podklady Freemap Slovenska sú uložené/).waitFor({ timeout: 240000 })
   }
-  await a.ctx.setOffline(true)
+  await a.disconnect()
   await a.page.reload({ waitUntil: 'domcontentloaded' })
   await a.heading('Čo chcete vytvoriť?')
+  await homeArt(a.page)
   await a.click('Trasa alebo štvorce', false)
   await a.main(example('meranie_5g.csv'))
   await a.run()
   if (offline) {
     await a.click('Pozrieť na mape')
     await a.map()
+    await a.click('Protokol PDF')
+    await a.page.getByText('5 máp', { exact: true }).waitFor()
+    const [{ bytes }] = await a.download('Uložiť PDF', 1, 'offline')
+    assert.equal(bytes.subarray(0, 5).toString(), '%PDF-')
+    assert.ok(bytes.length > 120000)
   }
 })
