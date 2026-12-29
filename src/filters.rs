@@ -94,6 +94,7 @@ pub(super) fn paths(c: &Config) -> Result<Vec<String>> {
 /// Parsed TXT condition. Equal endpoints denote equality. Otherwise the
 /// lower endpoint is included and the upper endpoint is excluded.
 #[derive(Debug)]
+#[cfg_attr(target_os = "wasi", derive(serde::Serialize))]
 pub struct FilterCondition {
     pub field: String,
     pub lo: f64,
@@ -108,6 +109,7 @@ impl FilterCondition {
     }
 }
 #[derive(Debug)]
+#[cfg_attr(target_os = "wasi", derive(serde::Serialize))]
 pub struct Rule {
     pub name: String,
     pub groups: Vec<Vec<FilterCondition>>,

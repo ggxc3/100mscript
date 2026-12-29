@@ -1,0 +1,199 @@
+import { test, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { join } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { unzipSync } from 'fflate'
+import { makeRuntime } from '../src/runtime.mjs'
+import { root, temp, build, bin, generate, dispose, load, config, protocol, sample } from './fixtures.mjs'
+
+after(dispose)
+generate()
+const module = await WebAssembly.compile(readFileSync(join(build, 'measure.wasm')))
+const inputs = load()
+const filters = Object.keys(inputs).filter((path) => /^(filters|filtre_5G)\//.test(path))
+const blobBytes = async (blob) => Buffer.from(await blob.arrayBuffer())
+for (const name of ['zony', 'pokrytie', 'frekvencie']) {
+  test('CLI and browser export the same CSV bytes · ' + name, async () => {
+    const run = await makeRuntime(module)
+    const c = config(name)
+    c.filter_paths ??= filters
+    const a = join(temp, name + '-1.csv'),
+      b = join(temp, name + '-2.csv')
+    const native = {
+      ...c,
+      progress_enabled: false,
+      ...(name === 'frekvencie'
+        ? { frequency_5g_output_path: a, frequency_lte_output_path: b }
+        : { output_zones_file_path: a, output_stats_file_path: b }),
+    }
+    const summary = JSON.parse(execFileSync(bin, ['-'], { cwd: root, input: JSON.stringify(native) }))
+    const { result: check } = run({ cmd: 'inspect', config: c }, inputs)
+    assert.equal(check.blocked, null)
+    assert.ok(check.read > 0)
+    const { result: result } = run({ cmd: 'calculate', config: c }, inputs)
+    assert.equal(summary.exported_rows, result.summary.exported_rows)
+    assert.deepEqual(result.summary.coverage_stats, summary.coverage_stats)
+    assert.deepEqual(result.summary.frequency_stats, summary.frequency_stats)
+    assert.deepEqual(result.summary.operator_stats, summary.operator_stats)
+    for (const l of result.layers) {
+      const { chunks } = run({ cmd: 'layer', index: l.id })
+      assert.equal(
+        chunks.reduce((n, x) => n + x.byteLength / 8, 0),
+        15 * l.size,
+      )
+      const xy = chunks.flatMap((buf) => Array.from(new Float64Array(buf)))
+      const x = xy.filter((_, idx) => idx % 15 === 0),
+        y = xy.filter((_, idx) => idx % 15 === 1)
+      assert.deepEqual(l.extent, [Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y)])
+      assert.equal(run({ cmd: 'detail', index: l.id, point: 0 }).result.coordinates.length, 2)
+    }
+    const { outputs } = run({ cmd: 'export' })
+    assert.equal(outputs.length, 2)
+    for (const [i, file] of [a, b].entries()) assert.deepEqual(await blobBytes(outputs[i]), readFileSync(file))
+    assert.ok(
+      (await run({ cmd: 'pdf', info: { reference: 'Skúšobný protokol' }, maps: [] })
+        .outputs[0].slice(0, 5)
+        .text()) === '%PDF-',
+    )
+  })
+}
+for (const mode of ['points', 'area']) {
+  test('Real SQC reader, both scanners and native XLSX parity · ' + mode, async () => {
+    const run = await makeRuntime(module)
+    const c = protocol(mode)
+    const scans = run({ cmd: 'preview', path: c.input_file_paths[0] }, inputs).result
+    assert.deepEqual(
+      scans.map((x) => x.schema.technology),
+      ['lte', '5g'],
+    )
+    assert.equal(run({ cmd: 'inspect', config: c }, inputs).result.blocked, null)
+    const { result } = run({ cmd: 'calculate', config: c, protocol: true }, inputs)
+    const expected = JSON.parse(readFileSync(sample(mode + '.json')))
+    assert.deepEqual(result.summary.coverage_stats, expected.coverage_stats)
+    assert.deepEqual(result.summary.overall_coverage, expected.overall_coverage)
+    assert.equal(result.layers.length, mode === 'area' ? 15 : 5)
+    assert.ok(result.rows.length)
+    const [xlsx] = run({ cmd: 'export' }).outputs
+    const native = unzipSync(readFileSync(sample('result-' + mode + '.xlsx')))
+    const web = unzipSync(new Uint8Array(await xlsx.arrayBuffer()))
+    assert.deepEqual(Object.keys(web).sort(), Object.keys(native).sort())
+    for (const part of Object.keys(web)) assert.deepEqual(Buffer.from(web[part]), Buffer.from(native[part]), part)
+    const info = {
+      reference: 'SK 01',
+      organization: 'Test',
+      location: 'Skúšobná obec',
+      scope: 'both',
+      sources: true,
+    }
+    const [pdf] = run({ cmd: 'pdf', info, maps: [] }).outputs
+    assert.ok(pdf.size > 15000)
+  })
+}
+test('Real measurement coordinates, reference grid, and local timestamps survive transfer', async () => {
+  const run = await makeRuntime(module)
+  const { result, chunks } = run(
+    { cmd: 'observations', path: 'in/station.sqc', tech: '5g_nsa', names: {} },
+    inputs,
+  )
+  const points = new Float64Array(chunks[0])
+  assert.equal(points.length, result.size * 12)
+  assert.ok(Number.isFinite(points[3]))
+  assert.equal(points[4], 231001)
+  assert.ok(Math.abs(points[6] - 48.14) < 0.01)
+  const q = { cmd: 'grid', path: 'in/grid.csv', code: '' }
+  assert.equal(run(q, inputs).result.count, 3)
+  assert.equal(run({ ...q, point: [points[0], points[1]] }).result.id, 41)
+  // As on desktop the reference grid only probes local views (<=25k centres).
+  const area = [
+    [points[0] - 400, points[1] - 400],
+    [points[0] + 400, points[1] + 400],
+  ]
+  assert.equal(run({ ...q, area }).chunks[0].byteLength, 3 * 10 * 8)
+  const [a, b] = ['2026-10-25T00:30:00Z', '2026-10-25T01:30:00Z'].map((t) =>
+    run({ cmd: 'interval', time: Date.parse(t) }).result.join(' '),
+  )
+  assert.match(a, /\+02:00$/)
+  assert.match(b, /\+01:00$/)
+  assert.equal(run({ cmd: 'validateTime', window: { start: a, end: b } }).result, null)
+  assert.throws(() => run({ cmd: 'validateTime', window: { start: b, end: a } }))
+})
+test('Switching scope or columns keeps the original result intact after an error', async () => {
+  const run = await makeRuntime(module)
+  const c = config('pokrytie')
+  c.filter_paths = filters
+  const { result } = run({ cmd: 'calculate', config: c }, inputs)
+  assert.throws(() => run({ cmd: 'export', columns: { zones: [] } }), /stĺpec/)
+  const a = run({ cmd: 'export', scope: 'any_network', columns: { zones: ['ID', 'MCC', 'MNC', 'Scope'] } })
+  const csv = (await a.outputs[0].text()).trim().split(/\r?\n/)
+  assert.equal(csv[0], 'ID;MCC;MNC;Scope')
+  assert.equal(csv.length, result.summary.exported_zones + 1)
+  const all = run({ cmd: 'export', scope: 'both' })
+  assert.equal(
+    (await all.outputs[0].text()).trim().split(/\r?\n/).length,
+    result.summary.exported_rows + csv.length,
+  )
+  const original = run({ cmd: 'export', scope: 'operators' })
+  assert.ok(!(await original.outputs[0].text()).includes('Scope'))
+})
+test('Invalid data produces a localized error without preventing a later import', async () => {
+  const run = await makeRuntime(module)
+  const f = 'in/žltá skúška.sqc'
+  assert.throws(() => run({ cmd: 'preview', path: f }, { [f]: Buffer.from([1, 2, 3]) }))
+  assert.equal(run({ cmd: 'preview', path: f }, { [f]: inputs['in/station.sqc'] }).result.length, 2)
+  assert.equal(run({ cmd: 'filter', path: filters[0] }, inputs).result.set.MCC[0], 231)
+  assert.equal(filters.length, 8)
+})
+
+test('Single-use checked input yields fresh thresholds and exactly the same maps and CSV', async () => {
+  const journey = {
+    ...config('pokrytie'),
+    input_file_paths: ['in/station.sqc'],
+    coverage: { technology: '5g_nsa' },
+  }
+  const grid = {
+    mode: 'area',
+    input_file_paths: ['in/gsm.csv'],
+    coverage: { technology: 'gsm', grid_file_path: 'in/grid.csv' },
+  }
+  for (const initial of [config('zony'), config('pokrytie'), config('frekvencie'), journey, grid]) {
+    const run = await makeRuntime(module)
+    initial.filter_paths ??= filters
+    const reviewed = run({ cmd: 'inspect', config: initial, prepare: true }, inputs).result
+    assert.ok(reviewed.prepared)
+    const changed = { ...initial, rsrp_threshold: -88, sinr_threshold: 7 }
+    if (initial.coverage) changed.coverage = { ...initial.coverage, building_db: 16, antenna_db: -1 }
+    const q = { cmd: 'calculate', config: changed }
+    const fresh = await makeRuntime(module)
+    const direct = fresh(q, inputs).result
+    const cached = run({ ...q, prepared: true }, inputs).result
+    assert.deepEqual(cached, direct)
+    for (const layer of cached.layers) {
+      const cmd = { cmd: 'layer', index: layer.id }
+      assert.deepEqual(run(cmd).chunks, fresh(cmd).chunks)
+    }
+    const files = async (f) => Promise.all(f({ cmd: 'export' }).outputs.map(blobBytes))
+    assert.deepEqual(await files(run), await files(fresh))
+    assert.throws(() => run({ ...q, prepared: true }, inputs), /znova vstupy/)
+  }
+})
+test('Prevent stale reuse after a changed rule, changed recording or multi-radio template', async () => {
+  const run = await makeRuntime(module)
+  const c = { ...config('pokrytie'), filter_paths: filters }
+  const stage = () => assert.ok(run({ cmd: 'inspect', config: c, prepare: true }, inputs).result.prepared)
+  stage()
+  assert.throws(
+    () => run({ cmd: 'calculate', config: { ...c, filter_paths: [] }, prepared: true }, inputs),
+    /pravidlá/,
+  )
+  stage()
+  assert.throws(
+    () =>
+      run(
+        { cmd: 'calculate', config: c, prepared: true },
+        { ...inputs, [c.input_file_paths[0]]: Buffer.from('x') },
+      ),
+    /Zmenil sa vstup/,
+  )
+  assert.equal(run({ cmd: 'inspect', config: protocol('area'), prepare: true }, inputs).result.prepared, false)
+})

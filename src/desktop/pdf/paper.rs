@@ -1,4 +1,7 @@
+#[cfg(target_os = "wasi")]
+use crate::desktop::Hsla;
 use anyhow::{Context, Result};
+#[cfg(not(target_os = "wasi"))]
 use gpui_kit::Hsla;
 use krilla::{
     Data,

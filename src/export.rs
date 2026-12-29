@@ -117,6 +117,7 @@ fn parent(p: &str) -> &Path {
         .filter(|d| !d.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
 }
+#[cfg(not(target_os = "wasi"))]
 fn full(path: &str) -> Result<PathBuf> {
     let p = Path::new(path);
     if p.try_exists()? {
@@ -126,7 +127,14 @@ fn full(path: &str) -> Result<PathBuf> {
         .canonicalize()?
         .join(p.file_name().context("Chýba názov súboru")?))
 }
-fn same(a: &str, b: &str) -> Result<bool> {
+// The browser mounts immutable files under unique virtual paths. There
+// are no aliases or symlinks, and WASI has no canonicalize / same-file.
+#[cfg(target_os = "wasi")]
+pub(super) fn same(a: &str, b: &str) -> Result<bool> {
+    Ok(Path::new(a.trim_start_matches('/')) == Path::new(b.trim_start_matches('/')))
+}
+#[cfg(not(target_os = "wasi"))]
+pub(super) fn same(a: &str, b: &str) -> Result<bool> {
     match (Path::new(a).try_exists()?, Path::new(b).try_exists()?) {
         (true, true) => return Ok(same_file::is_same_file(a, b)?),
         (false, false) => {
@@ -378,7 +386,15 @@ impl Draft {
 impl Files {
     pub fn temporary(count: usize) -> Result<Self> {
         (0..count)
-            .map(|_| NamedTempFile::new().context("Nedá sa pripraviť dočasný výstup."))
+            .map(|_| {
+                // WASI has no OS temp directory. The worker preopens a private,
+                // memory-only scratch directory for each instance.
+                #[cfg(target_os = "wasi")]
+                let file = NamedTempFile::new_in("/tmp");
+                #[cfg(not(target_os = "wasi"))]
+                let file = NamedTempFile::new();
+                file.context("Nedá sa pripraviť dočasný výstup.")
+            })
             .collect::<Result<_>>()
             .map(Self)
     }

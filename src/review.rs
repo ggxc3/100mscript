@@ -49,6 +49,7 @@ impl InputVersion {
 /// Values in the source row before the rule is applied. These are kept for
 /// a bounded number of examples only. A channel number is never shown as Hz.
 #[derive(Debug, Clone)]
+#[cfg_attr(target_os = "wasi", derive(serde::Serialize))]
 pub struct Unassigned {
     pub file: String,
     pub row: usize,
@@ -58,6 +59,7 @@ pub struct Unassigned {
 }
 
 #[derive(Debug, Default)]
+#[cfg_attr(target_os = "wasi", derive(serde::Serialize))]
 pub struct RuleSuggestion {
     pub path: String,
     pub network: (u16, u16),
@@ -66,12 +68,14 @@ pub struct RuleSuggestion {
 }
 
 #[derive(Debug)]
+#[cfg_attr(target_os = "wasi", derive(serde::Serialize))]
 pub struct InvalidValue {
     pub row: usize,
     pub value: String,
 }
 
 #[derive(Debug)]
+#[cfg_attr(target_os = "wasi", derive(serde::Serialize))]
 pub struct RowIssue {
     pub file: String,
     pub reason: &'static str,
@@ -200,20 +204,95 @@ pub fn inspect(
     progress: &ActivityListener,
     stop: &Cancellation,
 ) -> Result<(Review, InputVersion)> {
+    let (review, version, _) = check(config, inactive, progress, stop, false)?;
+    Ok((review, version))
+}
+
+enum LocatedInput {
+    Coverage(Box<coverage::Located>),
+    Legacy(Box<Legacy>),
+}
+
+/// A single-use result of checking immutable browser File inputs. The desktop
+/// can still validate with inspect() and release all rows immediately.
+pub struct CheckedMap {
+    settings: Config,
+    version: InputVersion,
+    input: LocatedInput,
+}
+
+pub fn inspect_for_map(
+    config: &Config,
+    inactive: &[String],
+    progress: &ActivityListener,
+    stop: &Cancellation,
+) -> Result<(Review, Option<CheckedMap>)> {
+    let (review, version, input) = check(config, inactive, progress, stop, true)?;
+    let checked = input.map(|input| CheckedMap {
+        settings: config.clone(),
+        version,
+        input,
+    });
+    Ok((review, checked))
+}
+
+impl CheckedMap {
+    /// Only changes that keep the reviewed set of samples intact (e.g.
+    /// thresholds) may reuse the staged rows. Winners and exports are fresh.
+    pub fn calculate(
+        self,
+        config: &Config,
+        progress: &ActivityListener,
+        stop: &Cancellation,
+    ) -> Result<(Summary, Vec<MapLayer>, Draft)> {
+        stop.check()?;
+        ensure!(!stop.is_committing(), "Výpočet už skončil.");
+        ensure!(
+            self.settings.same_review(config),
+            "Zmenili sa vstupy alebo pravidlá. Zopakujte kontrolu dát."
+        );
+        let plan = plan(config, Target::Preview)?;
+        self.version.compare(&InputVersion::from_plan(&plan)?)?;
+        let reporter = Reporter::new(progress, stop);
+        let mut map = overview::Collector::default();
+        reporter.step("Používam skontrolované merania", 68)?;
+        let (summary, files) = match self.input {
+            LocatedInput::Coverage(main) => {
+                coverage::execute(&plan, &reporter, Some(&mut map), Some(*main))?
+            }
+            LocatedInput::Legacy(data) => finish_legacy(&plan, &reporter, Some(&mut map), *data)?,
+        };
+        reporter.step("Dokončené", 100)?;
+        Ok((summary, map.finish(), Draft::new(config, &plan, files)))
+    }
+}
+
+fn check(
+    config: &Config,
+    inactive: &[String],
+    progress: &ActivityListener,
+    stop: &Cancellation,
+    retain: bool,
+) -> Result<(Review, InputVersion, Option<LocatedInput>)> {
     stop.check()?;
     let p = plan(config, Target::Preview)?;
     let before = InputVersion::from_plan(&p)?;
     let progress = Reporter::new(progress, stop);
-    let mut review = if p.config.task().is_coverage() {
-        coverage::inspect(&p, inactive, &progress)?
+    let (mut review, input) = if p.config.task().is_coverage() {
+        let (review, main) = coverage::inspect(&p, inactive, &progress, retain)?;
+        (
+            review,
+            main.map(|data| LocatedInput::Coverage(Box::new(data))),
+        )
     } else {
         let mut report = Review::default();
+        let prepared = prepare_legacy(&p, &progress, Some(&mut report))?;
         let Legacy {
             ds, summary, rules, ..
-        } = prepare_legacy(&p, &progress, Some(&mut report))?;
+        } = &prepared;
         if p.config.frequency_mode_enabled {
             for i in 0..ds.table.schemas.len() {
-                filters::Rules::new(&ds.table, &rules, Some(i))?;
+                filters::Rules::new(&ds.table, rules, Some(i))?;
             }
         }
         if ds.samples.is_empty() {
@@ -222,16 +301,20 @@ pub fn inspect(
                     .into(),
             );
         }
-        Review {
+        let review = Review {
             assignments: ds.samples.len(),
             sites: ds.points.len(),
             corrected_mnc: summary.corrected_mnc,
             excluded: summary.excluded_measurements,
             ..report
-        }
+        };
+        (
+            review,
+            retain.then(|| LocatedInput::Legacy(Box::new(prepared))),
+        )
     };
     review.active_filters = p.filters.len();
     before.compare(&InputVersion::from_plan(&p)?)?;
     progress.step("Kontrola dokončená", 100)?;
-    Ok((review, before))
+    Ok((review, before, input))
 }

@@ -1,5 +1,9 @@
 # Cargo builds and desktop packages
 /target/
+/web/node_modules/
+/web/dist/
+/web/.cache/
+/web/test-results/
 
 # Private datasets and locally generated exports
 /data/
@@ -13,6 +17,7 @@
 *_frequencies_5g.csv
 *_protokol.pdf
 /output/pdf/
+/output/playwright/
 
 # Local development tools
 .DS_Store

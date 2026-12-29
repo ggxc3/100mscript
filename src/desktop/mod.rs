@@ -29,6 +29,7 @@ mod csv_options;
 mod details;
 mod files;
 mod job;
+mod labels;
 mod map;
 mod pages;
 mod pdf;
@@ -43,6 +44,7 @@ mod settings;
 mod tests;
 mod welcome;
 use controls::*;
+use labels::*;
 pub use render::setup;
 
 type Cx<'a> = Context<'a, Desktop>;

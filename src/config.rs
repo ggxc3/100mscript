@@ -305,6 +305,7 @@ impl Config {
 /// First-sheet preview, collected only for rows actually written. The
 /// desktop can display this even after the input drive is disconnected.
 #[derive(Debug, Clone)]
+#[cfg_attr(target_os = "wasi", derive(serde::Serialize))]
 pub enum WorkbookRow {
     Area {
         row: u32,

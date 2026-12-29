@@ -1,0 +1,22 @@
+{
+  "name": "100mscript-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build/app.mjs",
+    "check": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test tests/*.test.mjs",
+    "test:browser": "node --test tests/browser.mjs",
+    "bench": "node bench/compare.mjs"
+  },
+  "dependencies": {
+    "fflate": "^0.8.2",
+    "lucide-preact": "^0.562.0",
+    "preact": "^10.27.2"
+  },
+  "devDependencies": {
+    "esbuild": "^0.27.0",
+    "playwright-core": "^1.66.1",
+    "typescript": "~5.9.3"
+  }
+}

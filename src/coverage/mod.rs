@@ -181,7 +181,7 @@ pub(super) fn prepare(c: &mut Config, paths: &[String]) -> Result<Vec<String>> {
                 file != input
                     && !(Path::new(file).exists()
                         && Path::new(input).exists()
-                        && same_file::is_same_file(file, input)?),
+                        && export::same(file, input)?),
                 "Rovnaký súbor je vybraný dvakrát: {file}"
             );
         }
@@ -197,13 +197,17 @@ pub(super) fn prepare(c: &mut Config, paths: &[String]) -> Result<Vec<String>> {
     Ok(extra)
 }
 
-struct Prepared<'a> {
+pub(super) struct Located {
     out: Summary,
     grid: Option<grid::Grid>,
-    lte: Option<Survey<'a>>,
-    gsm: Option<Survey<'a>>,
     batch: radio::Batch,
     sites: geometry::Sites,
+}
+
+struct Prepared<'a> {
+    main: Located,
+    lte: Option<Survey<'a>>,
+    gsm: Option<Survey<'a>>,
 }
 
 fn read<'a>(
@@ -354,12 +358,14 @@ fn read<'a>(
         }
     }
     Ok(Prepared {
-        out,
-        grid,
+        main: Located {
+            out,
+            grid,
+            batch,
+            sites,
+        },
         lte,
         gsm,
-        batch,
-        sites,
     })
 }
 
@@ -391,7 +397,12 @@ fn check_sites(plan: &Plan, sites: &geometry::Sites, out: &Summary) -> Result<()
     Ok(())
 }
 
-pub(super) fn inspect(plan: &Plan, inactive: &[String], progress: &Reporter) -> Result<Review> {
+pub(super) fn inspect(
+    plan: &Plan,
+    inactive: &[String],
+    progress: &Reporter,
+    retain: bool,
+) -> Result<(Review, Option<Located>)> {
     let mut review = Review::default();
     let template = &plan.config.coverage.template_path;
     if !template.is_empty() {
@@ -402,17 +413,26 @@ pub(super) fn inspect(plan: &Plan, inactive: &[String], progress: &Reporter) -> 
             .context(CoverageInput::Template)?;
         progress.file(None)?;
     }
-    let Prepared {
-        mut out,
-        batch,
-        sites,
-        ..
-    } = read(plan, progress, false, Some((&mut review, inactive)))?;
-    review.blocked = check_sites(plan, &sites, &out).err().map(|e| e.to_string());
+    // Auxiliary surveys already contain threshold-dependent winners. Never
+    // reuse those when a user changes conditions after reviewing the data.
+    let keep = retain
+        && template.is_empty()
+        && (plan.config.task() == Mode::Coverage
+            || plan.config.coverage.lte.input_file_paths.is_empty());
+    let Prepared { mut main, lte, gsm } =
+        read(plan, progress, keep, Some((&mut review, inactive)))?;
+    let Located {
+        out, batch, sites, ..
+    } = &mut main;
+    review.blocked = check_sites(plan, sites, out).err().map(|e| e.to_string());
     review.sites = sites.len();
     review.assignments = batch.ds.samples.len();
     review.excluded = out.excluded_measurements;
-    review.diagnostics = out.diagnostics.take().unwrap();
+    review.diagnostics = if keep {
+        out.diagnostics.clone().unwrap()
+    } else {
+        out.diagnostics.take().unwrap()
+    };
     if plan.config.coverage.technology == Technology::Nsa
         && plan.config.coverage.lte.input_file_paths.is_empty()
     {
@@ -430,13 +450,16 @@ pub(super) fn inspect(plan: &Plan, inactive: &[String], progress: &Reporter) -> 
     review
         .suggestions
         .sort_by_key(|s| std::cmp::Reverse(s.recovered));
-    Ok(review)
+    let cache =
+        (keep && lte.is_none() && gsm.is_none() && review.blocked.is_none()).then_some(main);
+    Ok((review, cache))
 }
 
 pub(super) fn execute(
     plan: &Plan,
     progress: &Reporter,
     map: Option<&mut overview::Collector>,
+    checked: Option<Located>,
 ) -> Result<(Summary, export::Files)> {
     let Plan {
         config: c, paths, ..
@@ -446,14 +469,23 @@ pub(super) fn execute(
     let reporting = !opt.template_path.is_empty() && c.task() == Mode::Area;
     let lte_paths = &opt.lte.input_file_paths;
     let profile = radio::Profile::new(c, opt.technology);
-    let Prepared {
+    let Prepared { main, lte, gsm } = if let Some(mut main) = checked {
+        main.out.zones_file.clone_from(&plan.dest[0]);
+        main.out.stats_file.clone_from(&plan.dest[1]);
+        Prepared {
+            main,
+            lte: None,
+            gsm: None,
+        }
+    } else {
+        read(plan, progress, map.is_some(), None)?
+    };
+    let Located {
         mut out,
         grid,
-        lte,
-        gsm,
         batch,
         sites,
-    } = read(plan, progress, map.is_some(), None)?;
+    } = main;
     check_sites(plan, &sites, &out)?;
     progress.step("Výber buniek", 73)?;
     let main = Survey::from_batch(c, profile, paths, batch, sites, lte.as_ref(), stop)?;

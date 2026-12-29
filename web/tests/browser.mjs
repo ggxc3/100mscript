@@ -1,0 +1,415 @@
+// Browser smoke and end-to-end checks using only synthetic inputs. Point
+// MEASURE_TEST_URL at a deployed build to repeat the checks without a server.
+import { test, before, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { serve } from './serve.mjs'
+import { join } from 'node:path'
+import { readFile, mkdir } from 'node:fs/promises'
+import { chromium, firefox, webkit } from 'playwright-core'
+import { unzipSync } from 'fflate'
+import { example, generate, dispose, sample, root } from './fixtures.mjs'
+
+let address = process.env.MEASURE_TEST_URL,
+  browser,
+  server
+const target = process.env.MEASURE_BROWSER || 'chromium'
+const output = join(root, 'output', 'playwright', target)
+const offline = process.env.MEASURE_TEST_OFFLINE === 'full'
+before(async () => {
+  generate()
+  await mkdir(output, { recursive: true })
+  if (!address) ({ server, address } = await serve())
+  browser = await { chromium, webkit, firefox }[target].launch({
+    headless: true,
+    ...(process.env.MEASURE_CHANNEL ? { channel: process.env.MEASURE_CHANNEL } : {}),
+  })
+})
+after(async () => {
+  await browser?.close()
+  server?.close()
+  dispose()
+})
+
+async function task(t, width = 1360, height = 850) {
+  const ctx = await browser.newContext({
+    viewport: { width, height },
+    acceptDownloads: true,
+    timezoneId: 'America/New_York',
+    locale: 'en-US',
+  })
+  const page = await ctx.newPage()
+  const errors = [],
+    traffic = [],
+    downloads = []
+  page.setDefaultTimeout(process.env.MEASURE_TEST_URL ? 30000 : 9500)
+  page.on('pageerror', (e) => errors.push(e.message))
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text().slice(0, 350))
+  })
+  page.on('dialog', (dialog) => dialog.accept())
+  page.on('download', (d) => downloads.push(d))
+  ctx.on('request', (req) => {
+    const url = new URL(req.url())
+    if (!['http:', 'https:'].includes(url.protocol)) return
+    if (
+      req.method() !== 'GET' ||
+      req.postData() ||
+      url.origin !== new URL(address).origin ||
+      /\.sqc|\.csv|\.xlsx|\.pdf|meranie_|station\.|Skúšobná/i.test(url.pathname + url.search)
+    )
+      traffic.push(req.method() + ' ' + url.pathname)
+  })
+  const screenshot = async (name) => page.screenshot({ path: join(output, name + '.png'), fullPage: false })
+  t.after(async () => {
+    try {
+      if (!t.passed || errors.length || traffic.length) {
+        await screenshot('failed-' + t.name.replace(/\W+/g, '-')).catch(() => {})
+        console.error(
+          'Browser state',
+          JSON.stringify((await page.locator('body').innerText()).slice(-790)),
+          errors.slice(-3),
+          traffic.slice(-3),
+        )
+      }
+      assert.deepEqual(errors, [])
+      assert.deepEqual(traffic, [])
+    } finally {
+      await ctx.close()
+    }
+  })
+  const button = (name, exact = true) => page.getByRole('button', { name, exact })
+  const click = (name, exact = true) => button(name, exact).click()
+  const heading = (name) => page.getByRole('heading', { name, exact: true }).first().waitFor()
+  const end = async () => page.getByRole('dialog').waitFor({ state: 'hidden', timeout: 45000 })
+  const pick = async (label, files) => {
+    const chooser = page.waitForEvent('filechooser')
+    await click(label)
+    await (await chooser).setFiles(files)
+    await end()
+    const alert = page.getByRole('alert')
+    if (await alert.count()) throw Error(await alert.first().innerText())
+  }
+  const main = (files) => pick('Vybrať CSV alebo SQC', files)
+  const check = async (report = false) => {
+    await click(report ? 'Skontrolovať podklady' : 'Skontrolovať dáta')
+    await end()
+    const blocked = page.getByRole('alert')
+    if (await blocked.count()) throw Error(await blocked.first().innerText())
+    await heading(report ? 'Kontrola podkladov' : 'Kontrola dát')
+  }
+  const settings = async () => {
+    await page.locator('footer .primary').click()
+    await page.getByText('Krok 4 z 5', { exact: true }).waitFor()
+  }
+  const compute = async () => {
+    await page.locator('footer .primary').click()
+    await end()
+    if (await page.getByText('Krok 3 z 5', { exact: true }).isVisible()) {
+      await settings()
+      await page.locator('footer .primary').click()
+      await end()
+    }
+    const err = page.getByRole('alert')
+    if (await err.count()) throw Error(await err.first().innerText())
+    await page.getByText('Krok 5 z 5', { exact: true }).waitFor()
+  }
+  const run = async (report = false) => {
+    await check(report)
+    await settings()
+    await compute()
+  }
+  const download = async (label, n, stem) => {
+    const from = downloads.length
+    const event = page.waitForEvent('download', { timeout: 45000 })
+    await click(label)
+    await end()
+    await event
+    await page.getByText('Pripravené súbory', { exact: true }).waitFor()
+    // Browsers may block a second automatic download until another gesture.
+    if (n === 2 && downloads.length === from + 1) {
+      const other = page.waitForEvent('download')
+      await button('Stiahnuť').nth(1).click()
+      await other
+    }
+    const list = downloads.slice(from)
+    const result = []
+    for (const d of list) {
+      const file = join(output, stem + '-' + d.suggestedFilename())
+      await d.saveAs(file)
+      const bytes = await readFile(file)
+      assert.ok(bytes.length > 0)
+      result.push({ name: d.suggestedFilename(), bytes })
+    }
+    assert.equal(new Set(result.map((f) => f.name)).size, n)
+    return result
+  }
+  const map = async () => {
+    await page.locator('canvas.map-canvas').waitFor()
+    await page.getByText('Načítavam mapu…').waitFor({ state: 'hidden', timeout: 22000 })
+    if (await page.locator('.map-canvas.cut').count())
+      await page.getByRole('combobox', { name: 'Meranie', exact: true }).waitFor()
+    else await page.locator('.legend canvas').first().waitFor({ timeout: 18000 })
+    assert.equal(await page.getByRole('alert').count(), 0)
+    assert.equal(await page.getByText(/Časť mapy nie je/).count(), 0)
+  }
+  await page.goto(address, { waitUntil: 'domcontentloaded', timeout: 35000 })
+  await heading('Čo chcete vytvoriť?')
+  return {
+    page,
+    ctx,
+    button,
+    click,
+    heading,
+    end,
+    pick,
+    main,
+    check,
+    settings,
+    compute,
+    run,
+    map,
+    download,
+    screenshot,
+  }
+}
+const reportFiles = async (a, area) => {
+  await a.click(area ? 'Protokol obce' : 'Protokol stanovíšť', false)
+  await a.click('5G NSA')
+  await a.main(sample('station.sqc'))
+  await a.page.getByText('LTE zo SQC', { exact: true }).waitFor()
+  if (area) {
+    await a.pick('Vybrať merania GSM', sample('gsm.csv'))
+    await a.pick('Vybrať mriežku CSV', sample('grid.csv'))
+  }
+  await a.pick('Vybrať šablónu XLSX', sample(area ? 'area.xlsx' : 'points.xlsx'))
+}
+for (const mode of ['area', 'points']) {
+  test('XLSX from SQC - ' + mode, async (t) => {
+    const a = await task(t)
+    await reportFiles(a, mode === 'area')
+    await a.screenshot('inputs-' + mode)
+    await a.click('5G SA')
+    assert.ok(await a.button('Vybrať šablónu XLSX').isVisible())
+    await a.click('5G NSA')
+    await a.pick('Vybrať šablónu XLSX', sample(mode + '.xlsx'))
+    await a.run(true)
+    await a.heading('Náhľad protokolu')
+    await a.screenshot('report-' + mode)
+    await a.click('Uložiť protokol')
+    const [{ bytes, name }] = await a.download('Uložiť XLSX', 1, mode)
+    assert.match(name, /\.xlsx$/)
+    assert.ok(unzipSync(bytes)['xl/worksheets/sheet1.xml'])
+  })
+}
+test('Route - map, symbols, all PDF maps and projected CSV', async (t) => {
+  const a = await task(t)
+  const { click, page } = a
+  await a.screenshot('home')
+  await click('Trasa alebo štvorce', false)
+  await click('5G NSA')
+  await a.main(example('meranie_5g.csv'))
+  await a.pick('Vybrať merania LTE', example('meranie_lte.csv'))
+  await a.check()
+  await a.screenshot('check')
+  await a.settings()
+  await page.getByRole('textbox', { name: 'Útlm budovy', exact: false }).fill('20')
+  await a.screenshot('settings')
+  await a.compute()
+  await page.getByText('40,00 %', { exact: true }).first().waitFor()
+  await a.screenshot('results')
+  await click('Aspoň jedna sieť')
+  await click('Pozrieť na mape')
+  await a.map()
+  await click('Vzhľad')
+  await page.getByRole('combobox', { name: 'Značky výsledkov' }).selectOption('ellipse')
+  await click('Kolmo 90°')
+  await page.getByRole('slider', { name: /Šírka/ }).press('End')
+  await click('Vrstvy')
+  await click('Oboje')
+  await a.map()
+  await click('Vynechať časový úsek')
+  await click('Zrušiť výber úseku')
+  assert.equal(await a.button('Oboje').getAttribute('aria-pressed'), 'true')
+  await a.map()
+  await a.screenshot('map')
+  await click('Protokol PDF')
+  await page.getByText('5 máp', { exact: true }).waitFor()
+  await page.getByPlaceholder('Obec, trasa alebo lokalita').fill('Skúšobná trasa')
+  const [{ bytes }] = await a.download('Uložiť PDF', 1, 'route')
+  assert.equal(bytes.subarray(0, 5).toString(), '%PDF-')
+  assert.ok(bytes.length > 120000)
+  await click('Späť')
+  await click('Uložiť výsledky')
+  assert.equal(await a.button('Najlepší operátor').getAttribute('aria-pressed'), 'true')
+  await page.locator('summary').first().click()
+  await a.button('Žiadne').first().click()
+  await page.getByLabel('ID', { exact: true }).first().check()
+  await page.getByLabel('MNC', { exact: true }).first().check()
+  await a.screenshot('export')
+  const csv = await a.download('Uložiť súbory', 2, 'route')
+  const text = csv
+    .find((f) => f.name.endsWith('zones.csv'))
+    .bytes.toString()
+    .replace(/^\uFEFF/, '')
+    .trim()
+  assert.equal(text.split(/\r?\n/)[0], 'ID;MNC')
+  assert.equal(text.split(/\r?\n/).length, 6)
+})
+test('Time exclusion from actual map pixels, edit it and recalculate', async (t) => {
+  const a = await task(t, 1280, 720)
+  await a.click('Trasa alebo štvorce', false)
+  await a.main(example('meranie_5g.csv'))
+  await a.click('Ukázať na mape')
+  await a.map()
+  await a.click('Vynechať časový úsek')
+  const canvas = a.page.locator('canvas.map-canvas')
+  const bounds = await canvas.boundingBox()
+  // Endpoints are known from the four synthetic fixes, current centre and padding.
+  const touch = async (x, y) => canvas.click({ position: { x: x * bounds.width, y: y * bounds.height } })
+  await touch(0.36, 0.48)
+  await touch(0.076, 0.44)
+  await a.screenshot('selection')
+  await a.click('Pridať úsek')
+  await a.heading('Úsek 1')
+  await a.click('Zmeniť na mape')
+  await a.map()
+  await a.click('Zrušiť výber úseku')
+  await a.heading('Úsek 1')
+  await a.click('Zmeniť na mape')
+  await a.map()
+  await touch(0.076, 0.44)
+  await touch(0.36, 0.48)
+  await a.click('Zmeniť úsek')
+  await a.heading('Úsek 1')
+  assert.equal(await a.page.getByRole('heading', { name: 'Úsek 2' }).count(), 0)
+  await a.page.getByText(/14:00:00\.000.*14:00:12\.000/).waitFor()
+  await a.click('Hotovo')
+  await a.run()
+  await a.heading('Výsledky merania')
+})
+test('Municipality - grid details, raw and aggregate, PDF maps per technology', async (t) => {
+  const a = await task(t)
+  await reportFiles(a, true)
+  await a.run(true)
+  await a.click('Pozrieť na mape')
+  await a.map()
+  await a.click('Oboje')
+  await a.map()
+  await a.click('Celá mriežka')
+  await a.map()
+  await a.screenshot('municipality')
+  await a.click('Protokol PDF')
+  await a.page.getByText('15 máp', { exact: true }).waitFor()
+  const [{ bytes }] = await a.download('Uložiť PDF', 1, 'area')
+  assert.ok(bytes.length > 180000)
+})
+test('Area CSV - GSM totals, code and resident count', async (t) => {
+  const a = await task(t)
+  await a.click('Obec alebo územie', false)
+  await a.click('GSM')
+  await a.main(sample('gsm.csv'))
+  await a.pick('Vybrať mriežku CSV', sample('grid.csv'))
+  await a.page.getByPlaceholder('Všetky navštívené zóny').fill('0010')
+  await a.run()
+  await a.page.getByText('90 / 90', { exact: true }).first().waitFor()
+})
+test('Stations - CSV mapping, dark mode and detailed results', async (t) => {
+  const a = await task(t)
+  await a.click('Tmavý vzhľad')
+  await a.click('Stanovištia', false)
+  await a.click('5G SA')
+  await a.main(sample('nr.csv'))
+  await a.page.getByRole('textbox', { name: /Polomer stanovišťa/ }).fill('100')
+  await a.click('Stĺpce a kódovanie')
+  await a.page.getByRole('combobox', { name: 'RSRP', exact: true }).selectOption('SS_PBCH-RSRP')
+  assert.equal(await a.page.getByRole('combobox', { name: 'SINR', exact: true }).inputValue(), 'SS_PBCH-SINR')
+  await a.click('Použiť stĺpce')
+  await a.run()
+  await a.click('Pozrieť na mape')
+  await a.map()
+  await a.page.keyboard.press('ArrowRight')
+  await a.page.getByText(/GPS/).first().waitFor()
+  await a.screenshot('stations-dark')
+})
+test('Legacy and frequency calculations with separate workspaces', async (t) => {
+  const a = await task(t)
+  await a.click('Pôvodné zóny', false)
+  await a.main(example('meranie_5g.csv'))
+  await a.run()
+  await a.click('Uložiť výsledky')
+  await a.download('Uložiť súbory', 2, 'legacy')
+  await a.page.getByRole('button', { name: /Výber úlohy/ }).click()
+  await a.click('Frekvencie LTE + 5G', false)
+  await a.main(sample('station.sqc'))
+  await a.run()
+  await a.click('Uložiť výsledky')
+  const csv = await a.download('Uložiť súbory', 2, 'frequency')
+  assert.equal(csv.filter((f) => f.name.includes('_frequencies_')).length, 2)
+  await a.page.getByRole('button', { name: /Výber úlohy/ }).click()
+  await a.click('Späť na výsledky · Pôvodné zóny')
+  await a.heading('Podľa operátora')
+})
+test('Narrow viewport, input error recovery and invalid template', async (t) => {
+  const a = await task(t, 390, 844)
+  await a.screenshot('phone')
+  await a.click('Protokol obce', false)
+  await a.click('Skontrolovať podklady')
+  await a.page.getByRole('alert').waitFor()
+  await a.click('5G NSA')
+  await a.main(sample('station.sqc'))
+  await a.pick('Vybrať merania GSM', sample('gsm.csv'))
+  await a.pick('Vybrať mriežku CSV', sample('grid.csv'))
+  await a.pick('Vybrať šablónu XLSX', sample('points.xlsx'))
+  await a.click('Skontrolovať podklady')
+  await a.end()
+  await a.page.getByRole('alert').first().waitFor()
+  await a.screenshot('error')
+  await a.pick('Vymeniť · points.xlsx', sample('area.xlsx'))
+  await a.run(true)
+  await a.heading('Náhľad protokolu')
+})
+test('Cancel the file check, then process a CSV across multiple read windows', async (t) => {
+  const a = await task(t)
+  await a.click('Trasa alebo štvorce', false)
+  const [head, ...lines] = (await readFile(example('meranie_5g.csv'), 'utf8')).trim().split(/\r?\n/)
+  const payload = [head, ...lines.map((row) => (row + '\r\n').repeat(4000).trim())].join('\r\n')
+  assert.ok(Buffer.byteLength(payload) > 4 * 256 * 1024)
+  await a.main({ name: 'veľká jazda.csv', mimeType: 'text/csv', buffer: Buffer.from(payload) })
+  // Cancel as soon as the modal mounts, independent of the host CPU speed.
+  await a.page.evaluate(() => {
+    const observer = new MutationObserver(() => {
+      const cancel = document.querySelector('[role="dialog"] button')
+      if (cancel) {
+        observer.disconnect()
+        cancel.click()
+      }
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
+  })
+  await a.click('Skontrolovať dáta')
+  await a.page
+    .getByText(/Spracovanie bolo zrušené/)
+    .first()
+    .waitFor()
+  await a.run()
+  await a.heading('Výsledky merania')
+})
+test('Offline restart and new calculation' + (offline ? ' with full Freemap' : ''), async (t) => {
+  const a = await task(t)
+  await a.click('Mapa offline a informácie o aplikácii')
+  await a.page.getByText('Aplikácia je pripravená na prácu offline.').waitFor({ timeout: 35000 })
+  if (offline) {
+    await a.page.getByRole('button', { name: /Stiahnuť celú mapu|Doplniť celú mapu/ }).click()
+    await a.page.getByText(/Podklady Freemap Slovenska sú uložené/).waitFor({ timeout: 240000 })
+  }
+  await a.ctx.setOffline(true)
+  await a.page.reload({ waitUntil: 'domcontentloaded' })
+  await a.heading('Čo chcete vytvoriť?')
+  await a.click('Trasa alebo štvorce', false)
+  await a.main(example('meranie_5g.csv'))
+  await a.run()
+  if (offline) {
+    await a.click('Pozrieť na mape')
+    await a.map()
+  }
+})

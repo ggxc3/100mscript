@@ -11,7 +11,7 @@ default-run = "100mscript"
 # even in an unpacked project that has no Git metadata.
 include = [
     "/Cargo.toml", "/Cargo.lock", "/build.rs", "/README.md",
-    "/src/**/*.rs", "/tests/**/*.rs",
+    "/src/**/*.rs", "/tests/**/*.rs", "/web/bench/native.rs",
     "/assets/icon.icns", "/assets/icon.ico", "/assets/icon.png",
     "/assets/fonts/InterVariable.ttf", "/assets/fonts/Inter-LICENSE",
     "/assets/freemap/freemap-[0-8].zip", "/assets/tunely.json",
@@ -36,9 +36,18 @@ required-features = ["desktop"]
 name = "measure"
 path = "src/cli.rs"
 
+[[bin]]
+name = "measure-web"
+path = "src/browser/main.rs"
+required-features = ["web"]
+
 [[example]]
 name = "build_freemap"
 path = "scripts/freemap/main.rs"
+
+[[example]]
+name = "compare_web"
+path = "web/bench/native.rs"
 
 [features]
 default = ["desktop"]
@@ -47,6 +56,7 @@ desktop = [
     "dep:image", "dep:krilla", "dep:ttf-parser",
 ]
 ui-tests = ["desktop", "gpui-kit/test-support"]
+web = ["dep:krilla", "dep:ttf-parser"]
 
 [dependencies]
 anyhow = "1"
@@ -83,3 +93,11 @@ debug = 0
 [profile.release]
 debug = 0
 strip = "debuginfo"
+
+[profile.browser]
+inherits = "release"
+opt-level = 3
+lto = "thin"
+panic = "abort"
+strip = "symbols"
+codegen-units = 1

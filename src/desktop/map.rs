@@ -257,14 +257,8 @@ impl Plot {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Outcome {
-    Good,
-    Partial,
-    Poor,
-    Gap,
-    Measured,
-}
+mod outcome;
+use outcome::Outcome;
 impl Outcome {
     fn color(self, p: Palette) -> Hsla {
         match self {
@@ -273,41 +267,6 @@ impl Outcome {
             Self::Poor => rgb(if p.dark { 0xffac7b } else { 0xbf520f }).into(),
             Self::Gap => p.subtle,
             Self::Measured => rgb(if p.dark { 0x86b9ff } else { 0x336cad }).into(),
-        }
-    }
-    fn of(reading: Reading, filters: bool, indoor: bool) -> Self {
-        match reading {
-            Reading::Generated => Self::Gap,
-            Reading::Combined { measured: 0, .. } => Self::Gap,
-            Reading::Combined {
-                outside, inside, ..
-            } => {
-                if (if indoor { inside } else { outside }) > 0 {
-                    Self::Good
-                } else {
-                    Self::Poor
-                }
-            }
-            Reading::Indication { outside, inside }
-            | Reading::Coverage {
-                outside, inside, ..
-            } => {
-                if if indoor { inside } else { outside } {
-                    Self::Good
-                } else {
-                    Self::Poor
-                }
-            }
-            Reading::Signal { good: true, .. } => Self::Good,
-            Reading::Signal { good: false, .. } => Self::Poor,
-            Reading::Frequencies { .. } if !filters => Self::Measured,
-            Reading::Frequencies { matching_bw: 0, .. } => Self::Poor,
-            Reading::Frequencies {
-                channels,
-                matching_bw,
-                ..
-            } if channels == matching_bw => Self::Good,
-            Reading::Frequencies { .. } => Self::Partial,
         }
     }
 }

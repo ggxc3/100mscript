@@ -16,7 +16,8 @@ mod export;
 mod review;
 use review::Rejection;
 pub use review::{
-    InputVersion, InvalidValue, Review, RowIssue, RuleSuggestion, Unassigned, inspect,
+    CheckedMap, InputVersion, InvalidValue, Review, RowIssue, RuleSuggestion, Unassigned, inspect,
+    inspect_for_map,
 };
 mod filters;
 mod frequency;
@@ -387,8 +388,18 @@ fn calculate(
     map: Option<&mut overview::Collector>,
 ) -> Result<(Summary, export::Files)> {
     if plan.config.task().is_coverage() {
-        return coverage::execute(plan, progress, map);
+        return coverage::execute(plan, progress, map, None);
     }
+    let prepared = prepare_legacy(plan, progress, None)?;
+    finish_legacy(plan, progress, map, prepared)
+}
+
+fn finish_legacy(
+    plan: &Plan,
+    progress: &Reporter,
+    map: Option<&mut overview::Collector>,
+    prepared: Legacy,
+) -> Result<(Summary, export::Files)> {
     let Plan {
         config: c, dest, ..
     } = plan;
@@ -397,7 +408,7 @@ fn calculate(
         rules,
         synchronized_nr,
         mut summary,
-    } = prepare_legacy(plan, progress, None)?;
+    } = prepared;
     if map.is_some() {
         ds.orient_map(c, progress.stop)?;
     }

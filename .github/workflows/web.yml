@@ -1,0 +1,54 @@
+name: Web
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  browser:
+    name: WebAssembly and browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: web-wasi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web ci --ignore-scripts --no-audit --no-fund
+      - run: npm --prefix web run check
+      - run: cargo clippy --locked --target wasm32-wasip1 --bin measure-web --no-default-features --features web -- -D warnings
+      - run: npm --prefix web run build
+      - run: cargo build --locked --no-default-features --bin measure
+      - run: npm --prefix web test
+      - run: node web/node_modules/playwright-core/cli.js install --with-deps chromium firefox
+      - run: npm --prefix web run test:browser
+        env:
+          MEASURE_TEST_OFFLINE: full
+      - run: npm --prefix web run test:browser
+        env:
+          MEASURE_BROWSER: firefox
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 100mscript-web
+          path: web/dist/
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 1

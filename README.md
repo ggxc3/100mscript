@@ -2,7 +2,9 @@
 
 # 100mscript
 
-100mscript načíta **LTE a 5G NR priamo zo [záznamu ROMES SQC](docs/sqc.md)**. Prijíma aj pôvodné exporty GSM, LTE a 5G NR v CSV. Pracuje lokálne. Výpočty aj exporty sú v Ruste a desktopové rozhranie používa GPUI. Rovnaké jadro používa aj nástroj `measure` na dávkové spracovanie.
+**[Otvoriť 100mscript v prehliadači](https://app-100mscript.jakubvysocan.chatgpt.site/)** · [Práca bez internetu, súkromie, vývoj a meranie výkonu](docs/web.md)
+
+100mscript načíta **LTE a 5G NR priamo zo [záznamu ROMES SQC](docs/sqc.md)**. Prijíma aj pôvodné exporty GSM, LTE a 5G NR v CSV. Pracuje lokálne. Rovnaké výpočty a exporty v Ruste používajú desktop s GPUI, web s WebAssembly a nástroj `measure` na dávkové spracovanie.
 
 ## Čo chcete vytvoriť?
 
@@ -29,7 +31,9 @@ Ak máte obe technológie v jednom **SQC**, vyberte súbor iba raz. Pri **5G NSA
 
 ## Prvé spustenie
 
-Rozbaľte celý ZIP pre Windows x64 a otvorte `100mscript.exe`. Prenosný balík obsahuje aj `measure.exe`, filtre a [krátke skúšky na ukážkových dátach](examples/AKO_ZACAT.txt). Samostatný súbor EXE potrebuje priečinky `filters` a `filtre_5G` vedľa aplikácie, ak chcete používať dodané pravidlá.
+**Na webe** otvorte [100mscript](https://app-100mscript.jakubvysocan.chatgpt.site/) a vyberte úlohu. Merania a šablóny zostávajú v zariadení. Pred zatvorením karty si výsledky stiahnite. Na cestu si vopred cez ikonu **Mapa offline a informácie o aplikácii** uložte celý podklad Freemap Slovenska.
+
+**Vo Windows** rozbaľte celý ZIP pre Windows x64 a otvorte `100mscript.exe`. Prenosný balík obsahuje aj `measure.exe`, filtre a [krátke skúšky na ukážkových dátach](examples/AKO_ZACAT.txt). Samostatný súbor EXE potrebuje priečinky `filters` a `filtre_5G` vedľa aplikácie, ak chcete používať dodané pravidlá.
 
 ### Ako vytvoriť protokol
 
@@ -122,6 +126,6 @@ Autor · Jakub Vysocan
 
 ## Vydania
 
-GitHub Actions zostavuje aplikáciu iba pre Windows x64. Vydanie obsahuje prenosný ZIP a samostatný EXE. Používa sa stabilný Rust od 1.100.1, GPUI 0.3 a GPUI Kit 1.0.
+GitHub Actions automaticky testuje desktop a samostatne pripravuje aj [statickú zostavu webu](docs/web.md#nasadenie). Desktopové vydanie pre Windows x64 obsahuje prenosný ZIP a samostatný EXE. Používa sa stabilný Rust od 1.100.1, GPUI 0.3 a GPUI Kit 1.0.
 
 Ku každému balíku patrí súbor `.sig` s podpisom Ed25519 nad výstupom `shasum -a 256` pre samotný názov súboru (bez cesty). Vydanie vyžaduje súkromný kľúč vo formáte PEM v GitHub Actions secret `COLLECTOR_SIGNING_KEY`. Podpis balíka je nezávislý od systémového podpisu aplikácie.

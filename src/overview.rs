@@ -3,6 +3,7 @@
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(target_os = "wasi", derive(serde::Serialize))]
 pub enum Reading {
     Signal {
         rsrp: f64,
@@ -51,6 +52,7 @@ pub struct Marker {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(target_os = "wasi", derive(serde::Serialize))]
 pub struct MarkerDetail {
     /// Measured network selected for the single-row coverage export.
     pub best_network: Option<(u16, u16)>,
@@ -68,6 +70,7 @@ pub struct MarkerDetail {
 }
 
 #[derive(Debug)]
+#[cfg_attr(target_os = "wasi", derive(serde::Serialize))]
 pub struct Channel {
     pub hz: f64,
     pub power: f64,

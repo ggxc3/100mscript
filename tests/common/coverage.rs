@@ -1669,6 +1669,67 @@ fn sqc_fills_nsa_workbooks_for_station_and_area_with_a_separate_gsm_input() {
     assert!(!workbook(&c).is_empty());
 }
 
+/// Reuse the native tests' synthetic recordings and Excel layouts in the
+/// browser regression suite. No fixture is served with the public app.
+#[test]
+fn web_workbook_parity_fixtures() {
+    let dir = tempdir().unwrap();
+    let mut c = protocol(&dir);
+    c.file_path = put(&dir, "station.sqc", romes::recording());
+    c.coverage.lte.input_file_paths.clear();
+    let output = std::env::var_os("MEASURE_WEB_FIXTURES").map(std::path::PathBuf::from);
+    if let Some(target) = &output {
+        fs::create_dir(target).unwrap();
+        for (name, data) in [
+            ("gsm.csv", GSM.to_string()),
+            ("grid.csv", GRID.to_string()),
+            ("lte.csv", format!("{HEAD}\n{NEXT}\n{SECOND}")),
+            ("nr.csv", FIVE.to_string()),
+        ] {
+            fs::write(target.join(name), data).unwrap();
+        }
+        fs::copy(&c.file_path, target.join("station.sqc")).unwrap();
+        fs::write(target.join("nr.sqc"), romes::single_scanner(true)).unwrap();
+        fs::write(target.join("lte.sqc"), romes::single_scanner(false)).unwrap();
+    }
+    for (mode, name) in [(Mode::Area, "area"), (Mode::Points, "points")] {
+        c.mode = Some(mode);
+        if mode == Mode::Points {
+            c.coverage.grid_file_path.clear();
+            c.coverage.gsm.input_file_paths.clear();
+            c.coverage.template_path = template(&dir, true);
+            c.coverage.radius_m = 100.;
+        }
+        c.coverage.workbook_path = dir
+            .path()
+            .join(format!("result-{name}.xlsx"))
+            .display()
+            .to_string();
+        let (summary, layers, draft) =
+            measurements::calculate_protocol_with_map(&c, &|_| {}, &Cancellation::default())
+                .unwrap();
+        assert!(summary.exported_zones > 0 && !layers.is_empty());
+        draft.save(&c, &[], &[], &Cancellation::default()).unwrap();
+        if let Some(target) = &output {
+            fs::copy(
+                &c.coverage.template_path,
+                target.join(format!("{name}.xlsx")),
+            )
+            .unwrap();
+            fs::copy(
+                &c.coverage.workbook_path,
+                target.join(format!("result-{name}.xlsx")),
+            )
+            .unwrap();
+            fs::write(
+                target.join(format!("{name}.json")),
+                serde_json::to_vec(&summary).unwrap(),
+            )
+            .unwrap();
+        }
+    }
+}
+
 #[test]
 fn any_network_counts_a_zone_once_keeps_indoor_separate_and_groups_by_village() {
     use measurements::CoverageExport;

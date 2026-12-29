@@ -198,3 +198,25 @@ pub fn single_scanner(only_nr: bool) -> Vec<u8> {
     }
     archive(&[("standalone.rscmd", &stream)])
 }
+
+/// A longer deterministic drive for the browser vs native benchmark.
+/// The separate GPUI suite uses the same helpers with shorter recordings.
+#[allow(dead_code)]
+pub fn drive(samples: u32) -> Vec<u8> {
+    let mut frames = [
+        header(),
+        config(false),
+        config(true),
+        info(false, 10, 12),
+        info(true, 11, 21),
+    ]
+    .concat();
+    for i in 0..samples {
+        let t = 100 + 500 * i;
+        let x = 17.1 + (i % 4000).abs_diff(2000) as f64 * 0.0001;
+        frames.extend(fix(t, x, false));
+        frames.extend(lte(t + 5));
+        frames.extend(nr(t + 8));
+    }
+    archive(&[("synthetic.rscmd", &frames)])
+}
