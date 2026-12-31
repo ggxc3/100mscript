@@ -189,9 +189,15 @@ if not wasm:
         if target == "x86_64-pc-windows-gnu":
             # Use the same nonlocal jump as MinGW's x64 UCRT setjmp.h.
             # A normal wrapper would invalidate the saved stack frame.
-            subprocess.run([tool("llvm-objcopy"),
-                            "--redefine-sym=_setjmp=__intrinsic_setjmp", lib], check=True)
+            rename = "_setjmp=__intrinsic_setjmp"
+        else:
+            # MSVC's math.h inlines hypotf. The single-precision UCRT entry
+            # point has a leading underscore. MinGW supplies its own alias.
+            rename = "hypotf=_hypotf"
+        subprocess.run([tool("llvm-objcopy"), f"--redefine-sym={rename}", lib], check=True)
         names = subprocess.check_output([tool("llvm-nm"), lib], text=True)
+        old, new = rename.split("=")
+        assert f" U {old}\n" not in names and f" U {new}\n" in names, rename
         for sym in ["measure_" + x for x in symbols] + ["blood_last_trap_code"]:
             assert " T " + sym + "\n" in names, sym
     # Do not silently link a stale or misinterpreted signature. Use the

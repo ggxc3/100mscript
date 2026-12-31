@@ -23,6 +23,11 @@ fn main() {
     if target.contains("windows") {
         println!("cargo:rustc-link-lib=synchronization");
     }
+    if target.ends_with("windows-msvc") {
+        // Blood emits direct calls to printf and snprintf. In the UCRT their
+        // normal definitions are inline in stdio.h, outside the COFF inputs.
+        println!("cargo:rustc-link-lib=legacy_stdio_definitions");
+    }
     println!("cargo:rerun-if-changed=build.rs");
     #[cfg(feature = "desktop")]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {

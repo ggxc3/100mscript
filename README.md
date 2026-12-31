@@ -78,7 +78,7 @@ Podrobnosti o [mapovaní a výpočtoch](docs/spracovanie.md) vrátane synchroniz
 
 ## Spustenie zo zdrojového kódu
 
-Potrebuješ stabilný Rust podľa `rust-toolchain`, Python 3.9 alebo novší a [Blood 0.0.28](docs/blood.md#zostavenie). Na Macu s Apple Silicon treba nástroje Xcode. Vo Windows x64 treba MSVC, Windows SDK s `fxc.exe` a LLVM s nástrojmi Clang, LLD, llvm-ar a llvm-nm. Inštalačný skript overí kontrolný súčet kompilátora a uloží ho do `target/toolchain/local`. Po `cargo clean` ho spusti znovu.
+Potrebuješ stabilný Rust podľa `rust-toolchain`, Python 3.9 alebo novší a [Blood 0.0.28](docs/blood.md#zostavenie). Na Macu s Apple Silicon treba nástroje Xcode. Vo Windows x64 treba MSVC, Windows SDK s `fxc.exe` a LLVM s nástrojmi Clang, LLD, llvm-ar, llvm-nm a llvm-objcopy. Inštalačný skript overí kontrolný súčet kompilátora a uloží ho do `target/toolchain/local`. Po `cargo clean` ho spusti znovu.
 
 ```sh
 python3 scripts/setup_blood.py

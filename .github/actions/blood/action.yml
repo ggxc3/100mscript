@@ -11,7 +11,7 @@ runs:
       shell: pwsh
       run: |
         $llvm = Join-Path $env:ProgramFiles "LLVM\bin"
-        foreach ($tool in "clang", "llvm-ar", "llvm-nm", "lld-link") {
+        foreach ($tool in "clang", "llvm-ar", "llvm-nm", "llvm-objcopy", "lld-link") {
           if (!(Test-Path "$llvm\$tool.exe")) { throw "Missing $tool in $llvm" }
         }
         "LLVM_BIN=$llvm" >> $env:GITHUB_ENV

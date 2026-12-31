@@ -27,7 +27,7 @@ Z koreňa repozitára použite Rust podľa `rust-toolchain`, Python 3.9 alebo no
 | Cieľ | Príprava vývojového prostredia |
 |---|---|
 | macOS na Apple Silicon | Xcode Command Line Tools. Pre web nastavte `LLVM_BIN` na `/opt/homebrew/opt/llvm@21/bin`, ak LLVM 21 nemáte na PATH. |
-| Windows x64 | MSVC, Windows SDK s `fxc.exe` a LLVM s nástrojmi `clang`, `lld-link`, `llvm-ar` a `llvm-nm`. V PowerShelli použite `python scripts/setup_blood.py` a `$env:LLVM_BIN = "$env:ProgramFiles\LLVM\bin"`. |
+| Windows x64 | MSVC, Windows SDK s `fxc.exe` a LLVM s nástrojmi `clang`, `lld-link`, `llvm-ar`, `llvm-nm` a `llvm-objcopy`. V PowerShelli použite `python scripts/setup_blood.py` a `$env:LLVM_BIN = "$env:ProgramFiles\LLVM\bin"`. |
 | Linux x64 alebo arm64 | Clang, pre web LLVM 21 vrátane nástrojov `llvm-link`, `opt` a `llc`. [Príprava zostavy v CI](../.github/actions/blood/action.yml) používa Ubuntu 24.04. |
 
 [Skript](../scripts/setup_blood.py) kontroluje SHA-256, inštaluje lokálne do `target/toolchain/local` a pri opakovanom spustení skontroluje verziu. S prepínačom `--archive cesta` prijme aj vopred stiahnutý oficiálny archív. Zostavenie zo zdrojových kódov bez internetu vyžaduje aj lokálne závislosti Rustu a npm. Cargo a web hľadajú kompilátor v premennej `BLOOD`, potom v lokálnej inštalácii a nakoniec na PATH.
