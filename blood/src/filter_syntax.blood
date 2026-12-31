@@ -1,0 +1,415 @@
+namespace measure
+
+// Scanner TXT exports contain one assignment, a semicolon and conditions.
+// Conditions in one innermost pair of parentheses are conjunctive. Distinct
+// non-empty pairs are alternative groups. Reject all unmatched text: losing
+// a bad condition would silently broaden a rule.
+@repr(C) @derive(Copy)
+pub struct FilterTerm { first: u64, end: u64, group: u64, low: f64, high: f64 }
+@derive(Copy)
+struct TxtField {
+    first: u64, end: u64, start_value: u64, end_value: u64,
+    group: u64 = 0
+}
+
+fn txt_query(data: [u8]) -> (u64,u64) {
+    let a = 0u64
+    let b = data.len()
+    let pos = 0u64
+    let open = 0u64
+    while pos < data.len() {
+        let p = data.find_byte(pos,data.len(),60)
+        if p == data.len() { break }
+        if open == 0 && p+7 <= data.len() && std.bytes.eq_ignore_ascii_case(data,p,p+7,"<query>") {
+            open = p+7
+        } else if open != 0 && p+8 <= data.len() && std.bytes.eq_ignore_ascii_case(data,p,p+8,"</query>") {
+            a = open
+            b = p
+            break
+        }
+        pos = p+1
+    }
+    while a+3 <= b && data[a] == 239 && data[a+1] == 187 && data[a+2] == 191 { a = a+3 }
+    (a,b)
+}
+fn txt_space(s: [u8], i: u64) -> u64 {
+    if s[i] < 128 { return if std.bytes.is_space(s[i]) { 1 } else { 0 } }
+    let ch = std.bytes.decode_utf8_at(s,i) ?? return 0
+    if std.text.is_whitespace(ch.c) { ch.len } else { 0 }
+}
+fn txt_skip(s: [u8], i: u64) -> u64 {
+    let p = i
+    while p < s.len() {
+        let n = txt_space(s,p)
+        if n == 0 { break }
+        p = p+n
+    }
+    p
+}
+
+// The original TXT grammar uses Unicode 16 Decimal_Number (Nd), a
+// narrower set than all numeric characters. Each zero below starts a
+// ten-digit block. The grammar recognizes those digits but decimal()
+// accepts ASCII only, so a bad number still gets the right field error.
+fn txt_digit(s: [u8], i: u64) -> u64 {
+    if s[i] < 128 { return if std.text.is_ascii_digit(s[i]) { 1 } else { 0 } }
+    let ch = std.bytes.decode_utf8_at(s,i) ?? return 0
+    for zero in [
+        0x660u32,0x6f0,0x7c0,0x966,0x9e6,0xa66,0xae6,0xb66,0xbe6,0xc66,
+        0xce6,0xd66,0xde6,0xe50,0xed0,0xf20,0x1040,0x1090,0x17e0,0x1810,
+        0x1946,0x19d0,0x1a80,0x1a90,0x1b50,0x1bb0,0x1c40,0x1c50,0xa620,0xa8d0,
+        0xa900,0xa9d0,0xa9f0,0xaa50,0xabf0,0xff10,0x104a0,0x10d30,0x10d40,0x11066,
+        0x110f0,0x11136,0x111d0,0x112f0,0x11450,0x114d0,0x11650,0x116c0,0x116d0,0x116da,
+        0x11730,0x118e0,0x11950,0x11bf0,0x11c50,0x11d50,0x11da0,0x11f50,0x16130,0x16a60,
+        0x16ac0,0x16b50,0x16d70,0x1ccf0,0x1d7ce,0x1d7d8,0x1d7e2,0x1d7ec,0x1d7f6,0x1e140,
+        0x1e2f0,0x1e4f0,0x1e5f1,0x1e950,0x1fbf0
+    ] {
+        if ch.c < zero { break }
+        if ch.c < zero+10 { return ch.len }
+    }
+    0
+}
+
+fn txt_validate(rest: [u8]) -> i64 {
+    let i = 0u64
+    let depth = 0i64
+    let extra = false
+    while i < rest.len() {
+        let n = txt_space(rest,i)
+        if n != 0 {
+            i = i+n
+            continue
+        }
+        if rest[i] == 40 { depth = depth+1 }
+        else if rest[i] == 41 {
+            depth = depth-1
+            if depth < 0 { extra = true }
+        } else if rest[i] != 59 {
+            if i+3 <= rest.len() && std.bytes.eq_ignore_ascii_case(rest,i,i+3,"and") {
+                i = i+3
+            } else if i+2 <= rest.len() && std.bytes.eq_ignore_ascii_case(rest,i,i+2,"or") {
+                i = i+2
+            } else { return -2 }
+            if i < rest.len() && (std.text.is_ascii_alnum(rest[i]) || rest[i] == 95) { return -2 }
+            continue
+        }
+        i = i+1
+    }
+    if extra { return -3 }
+    if depth != 0 { return -4 }
+    0
+}
+
+// All byte offsets remain relative to the original decoded file, even inside
+// the optional Query wrapper. Whitespace includes non-breaking spaces.
+fn txt_fields(data: [u8], start: u64, end: u64, mut fields: Vec<TxtField>) -> i64 {
+    let rest = Vec.new<u8>()
+    let s = data[..end]
+    let i = start
+    while i < end {
+        if s[i] != 34 {
+            rest.push(s[i])
+            i = i+1
+            continue
+        }
+        let name = i+1
+        let close = s.find_byte(name,end,34)
+        if close == name || close == end { return -2 }
+        i = txt_skip(s,close+1)
+        if i >= end || s[i] != 61 { return -2 }
+        let value_start = i+1
+        i = value_start
+        while i < end {
+            let b = s[i]
+            let digit = txt_digit(s,i)
+            if digit != 0 { i = i+digit }
+            else if b == 44 || b == 45 || b == 46 { i = i+1 }
+            else {
+                let n = txt_space(s,i)
+                if n == 0 { break }
+                i = i+n
+            }
+        }
+        if i == value_start { return -2 }
+        fields.push(TxtField { first: name, end: close, start_value: value_start, end_value: i })
+    }
+    txt_validate(rest)
+}
+
+// Match innermost parenthesis spans in the original text to preserve the
+// grouping of older scanner exports, including their outer "( ; OR ; )".
+fn txt_groups(data: [u8], start: u64, end: u64, mut fields: [TxtField]) -> u64 {
+    let open = NO_COLUMN
+    let g = 0u64
+    let i = 0u64
+    for p in start..end {
+        if data[p] == 40 { open = p }
+        else if data[p] == 41 && open != NO_COLUMN {
+            while i < fields.len() && fields[i].first <= open { i = i+1 }
+            let found = false
+            while i < fields.len() && fields[i].end_value <= p {
+                if !found {
+                    found = true
+                    g = g+1
+                }
+                fields[i].group = g
+                i = i+1
+            }
+            open = NO_COLUMN
+        }
+    }
+    if g == 0 { for f in mut fields { f.group = 1 } }
+    g
+}
+
+fn txt_digits(s: [u8], at: u64) -> u64 {
+    let i = at
+    while i < s.len() {
+        let n = txt_digit(s,i)
+        if n == 0 { break }
+        i = i+n
+    }
+    i
+}
+
+fn txt_range_part(s: [u8], at: u64) -> u64 {
+    let p = at
+    if p < s.len() && s[p] == 45 { p = p+1 }
+    let first = p
+    p = txt_digits(s,p)
+    if first == p { return at }
+    if p < s.len() && (s[p] == 44 || s[p] == 46) {
+        p = p+1
+        let after = p
+        p = txt_digits(s,p)
+        if p == after { return at }
+    }
+    p
+}
+
+fn txt_number(data: [u8], token: TxtField, mut out: FilterTerm) -> i64 {
+    let s = input_trim(data[token.start_value..token.end_value])
+    out.first = token.first
+    out.end = token.end
+    out.group = token.group
+    if token.group != 0 {
+        let first = txt_range_part(s,0)
+        let dash = txt_skip(s,first)
+        if first != 0 && dash < s.len() && s[dash] == 45 {
+            let last = txt_skip(s,dash+1)
+            if last < s.len() && txt_range_part(s,last) == s.len() {
+                let a = decimal(s[..first])
+                let b = decimal(s[last..])
+                if !std.f64.is_finite(a) { return -6 }
+                if !std.f64.is_finite(b) { return -7 }
+                out.low = if b < a { b } else { a }
+                out.high = if b > a { b } else { a }
+                return 0
+            }
+        }
+    }
+    let x = decimal(s)
+    if !std.f64.is_finite(x) { return if token.group == 0 { -5 } else { -8 } }
+    out.low = x
+    out.high = x
+    0
+}
+
+@export("measure_filter_terms")
+pub fn filter_terms(data: [u8], mut terms: [FilterTerm]) -> i64 {
+    let (a,b) = txt_query(data)
+    let split = data.find_byte(a,b,59)
+    if split == b { return -1 }
+    let fields = Vec.new<TxtField>()
+    let left = txt_fields(data,a,split,mut fields)
+    if left != 0 { return left }
+    let assignments = fields.len()
+    let right = txt_fields(data,split+1,b,mut fields)
+    if right != 0 { return right }
+    if fields.len() > terms.len() { return fields.len().to_i64() }
+    let _groups = txt_groups(data,split+1,b,mut fields[assignments..])
+    let outside = false
+    for i in 0..fields.len() {
+        let t = fields[i]
+        if i >= assignments && t.group == 0 {
+            outside = true
+            continue
+        }
+        let status = txt_number(data,t,mut terms[i])
+        if status != 0 {
+            terms[0] = terms[i]
+            return status
+        }
+    }
+    if assignments == 0 || assignments == fields.len() { return -9 }
+    if outside { return -10 }
+    fields.len().to_i64()
+}
+
+test "TXT decoding, nested OR condition groups and reversed ranges" {
+    let t = FilterTerm { first: 0, end: 0, group: 0, low: 0.0, high: 0.0 }
+    let terms = Vec.filled(8,t)
+    let data = "pre<QuEry>\"MNC\"=3; OR ; (; (\"mcc\"=231 AND \"RSRP\" = -80,5 - -98); OR ; (\"MCC\"=232); );</query>end"
+    assert filter_terms(data,mut terms) == 4
+    assert terms[0].group == 0 && terms[1].group == 1 && terms[3].group == 2
+    assert terms[2].low == -98.0 && terms[2].high == -80.5
+    assert filter_terms("\"x\"=1; (\"y\"=2) AND \"z\"=3",mut terms) == -10
+    assert filter_terms("\"x\"=1; (\"y\"=2-3-4)",mut terms) == -8
+    assert filter_terms("\"x\"=1; ((\"y\"=2)",mut terms) == -4
+    assert filter_terms("\"x\"=1; (\"y\"=2MHz)",mut terms) == -2
+}
+
+test "TXT distinguishes syntax, field errors and malformed range endpoints" {
+    let terms = Vec.filled(4,FilterTerm { first:0,end:0,group:0,low:0.0,high:0.0 })
+    assert filter_terms("\"MNC\"=²; (\"MCC\"=231)",mut terms) == -2
+    assert filter_terms("\"MNC\"=2; (\"MCC\"=２３１)",mut terms) == -8
+    assert filter_terms("\"MNC\"=2; (\"Freq\"=١-24)",mut terms) == -6
+    assert filter_terms("\"MNC\"=2; (\"Freq\"=10-٢)",mut terms) == -7
+}
+
+// Resolve each condition once, before applying it to any measurement. The
+// same TXT file can be bound to a physical-Hz job or an ordinary zone job.
+fn txt_physical(k: str) -> bool {
+    k == "frequency" || k == "freq" || k == "ssref" || k == "frekvenciahz"
+}
+@export("measure_physical_name")
+pub fn physical_name(s: [u8]) -> u8 { if txt_physical(col_key(s)) { 1 } else { 0 } }
+
+fn txt_resolve(k: str, keys: [str], mapping: [u64], physical: bool) -> u64 {
+    let logical = match k {
+        "lat" => 0u64, "lon" => 1u64, "freq" | "earfcn" | "nrarfcn" => 2u64,
+        _ => col_key_id(k),
+    }
+    let direct = col_index(keys,k)
+    if physical && mapping.len() != 0 {
+        if txt_physical(k) { return mapping[2] }
+        if logical == 2 { return direct }
+        if logical < mapping.len() && mapping[logical] != NO_COLUMN { return mapping[logical] }
+    }
+    if direct != NO_COLUMN { return direct }
+    if k == "frequency" {
+        let i = col_index(keys,"ssref")
+        if i != NO_COLUMN { return i }
+    }
+    if logical == NO_COLUMN { return NO_COLUMN }
+    if mapping.len() != 0 { return mapping[logical] }
+    col_default(keys,logical,false)
+}
+
+@export("measure_filter_columns")
+pub fn filter_columns(data: [u8], ends: [u64], width: u64, mapping: [u64], mut append: [u8]) {
+    let keys = col_keys(data,ends[..width])
+    for i in 0..append.len() {
+        let k = col_key(col_bytes(data,ends,width+i))
+        if txt_resolve(k,keys,mapping,false) == NO_COLUMN {
+            append[i] = 1
+            keys.push(k)
+        } else { append[i] = 0 }
+    }
+}
+
+// Bind each source's physical Hz against its own header. A Frequency column
+// contributed by another file cannot hide this file's 5G SSRef values.
+@export("measure_source_hz")
+pub fn source_hz(data: [u8], ends: [u64], width: u64, mapping: [u64]) -> u64 {
+    let keys = col_keys(data,ends)
+    let local = keys[width..]
+    let id = col_index(local,"frequency")
+    if id == NO_COLUMN { id = col_index(local,"ssref") }
+    if id != NO_COLUMN {
+        let j = col_index(keys[..width],local[id])
+        if j != NO_COLUMN { return j }
+    }
+    if mapping.len() != 0 { return mapping[2] }
+    id = col_default(local,2,false)
+    if id == NO_COLUMN { NO_COLUMN } else { col_index(keys[..width],local[id]) }
+}
+
+@repr(C) @derive(Copy)
+pub struct FilterColumns { width: u64, global_width: u64, physical: u8, multiple: u8 }
+@derive(Copy, Eq, Hash)
+struct ActionKey { rule: u64, column: u64, value: u64 }
+
+// On entry "column" points at a TXT label, on success at a measurement
+// column. A zero result means success. On failure report the first missing
+// condition without losing its label or the name of the responsible file.
+@export("measure_bind_filters")
+pub fn bind_filters(data: [u8], ends: [u64], config: FilterColumns, mapping: [u64],
+                    mut tests: [Predicate], mut actions: [Assignment]) -> u64 {
+    let names = col_keys(data,ends)
+    let keys = names[..config.width]
+    let global = names[config.width..config.width+config.global_width]
+    let physical = config.physical != 0
+    for i in 0..tests.len() {
+        let name = names[tests[i].column]
+        let index = txt_resolve(name,keys,mapping,physical)
+        if physical && index == NO_COLUMN && col_key_id(name) == NO_COLUMN && col_index(global,name) == NO_COLUMN {
+            return i+1
+        }
+        tests[i].column = index
+        tests[i].kind = if physical && txt_physical(name) { 1 }
+                        else if !physical && config.multiple != 0 && name == "frequency" { 2 }
+                        else { 0 }
+    }
+    let seen = Set.new<ActionKey>()
+    for a in mut actions {
+        let index = txt_resolve(names[a.column],keys,mapping,physical)
+        let valid = !physical || mapping.len() == 0 || index == mapping[4] || index == mapping[5]
+        let bits = if a.expected == 0.0 { 0u64 } else { a.expected.to_bits() }
+        let unique = seen.insert(ActionKey { rule: a.rule, column: index, value: bits })
+        a.column = if valid && unique { index } else { NO_COLUMN }
+    }
+    0
+}
+
+// Cartesian products are ordered by the original column names, then by
+// the order of the assigned values in the TXT file. Return flat element
+// indices instead of copying strings into every possible combination.
+@export("measure_filter_combinations")
+pub fn filter_combinations(data: [u8], ends: [u64], sizes: [u64], mut plan: [u64]) -> u64 {
+    let product = 1u64
+    let offsets = Vec.new<u64>()
+    let next = 0u64
+    for n in sizes {
+        if n == 0 || product > NO_COLUMN/n { return NO_COLUMN }
+        product = product*n
+        offsets.push(next)
+        next = next+n
+    }
+    let width = sizes.len()
+    if width == 0 { return 0 }
+    if product > NO_COLUMN/width { return NO_COLUMN }
+    let count = width*product
+    if count > plan.len() { return count }
+    let names = Vec.new<str>()
+    let order = Vec.new<u64>()
+    for i in 0..width {
+        names.push(col_name(data,ends,i))
+        order.push(i)
+    }
+    order.sort_by { a,b => names[a].cmp(names[b]) }
+    for i in 0..product {
+        let code = i
+        for j in 0..width {
+            let at = width-1-j
+            let k = order[at]
+            plan[i*width+at] = offsets[k]+code%sizes[k]
+            code = code/sizes[k]
+        }
+    }
+    count
+}
+
+test "filter source Hz, fallback to channel and ordered assignments" {
+    let header = "FrequencySSRefEARFCNSSRefNRARFCN"
+    let ends: Vec<u64> = [9,14,20,25,32]
+    let none = Vec.new<u64>()
+    assert source_hz(header,ends,3,none) == 1
+    let indices: Vec<u64> = [1,2,3,4,5,6,7,8]
+    let keys: Vec<str> = ["frequency","earfcn"]
+    assert txt_resolve("earfcn",keys,indices,true) == 1
+    assert txt_resolve("frequency",keys,indices,true) == 3
+    let slots = Vec.filled(8,0u64)
+    assert filter_combinations("MNCMCC",[3,6],[2,2],mut slots) == 8
+    assert slots[0] == 2 && slots[1] == 0 && slots[2] == 2 && slots[3] == 1
+}

@@ -98,6 +98,16 @@ pub enum Technology {
     Nsa,
 }
 impl Technology {
+    #[doc(hidden)]
+    pub fn wire(self) -> u8 {
+        match self {
+            Self::Gsm => 0,
+            Self::Lte => 1,
+            Self::Sa => 2,
+            Self::Nsa => 3,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Gsm => "GSM",

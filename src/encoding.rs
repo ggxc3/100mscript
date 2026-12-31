@@ -38,47 +38,12 @@ impl Encoding {
         }
     }
 
-    fn legacy(bytes: &[u8]) -> Self {
-        // ISO-8859-1 accepts *every* byte, so trying its decoder first would
-        // silently corrupt both Windows-1250 and ISO-8859-2 measurement labels.
-        let mut iso = 0;
-        let mut windows = 0;
-        let mut western = 0;
-        for (i, &b) in bytes.iter().enumerate() {
-            if b.is_ascii() {
-                continue;
-            }
-            if (0x80..0xa0).contains(&b) {
-                return Self::Windows1250;
-            }
-            // Avoid treating ©, µ, ° etc. in metadata as letters in a word.
-            let in_word = i > 0 && bytes[i - 1].is_ascii_alphabetic()
-                || bytes.get(i + 1).is_some_and(u8::is_ascii_alphabetic);
-            if in_word {
-                match b {
-                    0xa5 | 0xb9 | 0xbc | 0xbe => windows += 1,
-                    0xa1 | 0xa6 | 0xa9 | 0xab | 0xae | 0xb1 | 0xb5 | 0xb6 | 0xbb => iso += 1,
-                    0xc3 | 0xc5 | 0xd8 | 0xe3 | 0xe5 | 0xf8 | 0xf1 => western += 1,
-                    _ => {}
-                }
-            }
-        }
-        if iso > windows {
-            Self::Latin2
-        } else if western > windows {
-            Self::Latin1
-        } else {
-            Self::Windows1250
-        }
-    }
-
     pub(crate) fn detect(raw: &[u8]) -> Self {
-        match std::str::from_utf8(raw) {
-            Ok(_) => Self::Utf8,
-            Err(e) => {
-                let start = e.valid_up_to().saturating_sub(1);
-                Self::legacy(&raw[start..raw.len().min(start + (1 << 20))])
-            }
+        match crate::blood::charset(raw) {
+            1 => Self::Latin1,
+            2 => Self::Latin2,
+            3 => Self::Utf8,
+            _ => Self::Windows1250,
         }
     }
 
@@ -86,16 +51,19 @@ impl Encoding {
         if self == Self::Utf8 || raw.is_ascii() {
             return Ok(Cow::Borrowed(std::str::from_utf8(raw)?));
         }
-        let charset = match self {
+        let encoding = match self {
             Self::Auto => return Self::detect(raw).decode(raw),
-            Self::Latin1 => return Ok(Cow::Owned(raw.iter().copied().map(char::from).collect())),
-            Self::Latin2 => encoding_rs::ISO_8859_2,
-            Self::Windows1250 => encoding_rs::WINDOWS_1250,
+            Self::Latin1 => 1,
+            Self::Latin2 => 2,
+            Self::Windows1250 => 0,
             Self::Utf8 => unreachable!(),
         };
-        let (text, invalid) = charset.decode_without_bom_handling(raw);
-        ensure!(!invalid, "Neplatné znaky pre {}", self.label());
-        Ok(text)
+        // At most three UTF-8 bytes for each supported legacy scalar.
+        let mut bytes = vec![0; raw.len() * 3];
+        let n = crate::blood::decode_legacy(raw, encoding, &mut bytes);
+        ensure!(n != u64::MAX, "Neplatné znaky pre {}", self.label());
+        bytes.truncate(n as usize);
+        Ok(Cow::Owned(String::from_utf8(bytes)?))
     }
 }
 
@@ -124,5 +92,31 @@ mod tests {
     fn ambiguous_byte_can_be_read_either_way() {
         assert_eq!(Encoding::Latin1.decode(&[0xe8]).unwrap(), "è");
         assert_eq!(Encoding::Windows1250.decode(&[0xe8]).unwrap(), "č");
+    }
+
+    #[test]
+    fn legacy_tables_cover_every_byte_and_auto_prioritizes_valid_utf8() {
+        let bytes: Vec<_> = (0..=255).collect();
+        for (enc, reference) in [
+            (Encoding::Windows1250, encoding_rs::WINDOWS_1250),
+            (Encoding::Latin2, encoding_rs::ISO_8859_2),
+        ] {
+            let (expected, invalid) = reference.decode_without_bom_handling(&bytes);
+            assert!(!invalid);
+            assert_eq!(enc.decode(&bytes).unwrap(), expected);
+        }
+        assert_eq!(
+            Encoding::detect(&[b'a', 0xc3, 0xc3, b'x', 0xa5]),
+            Encoding::Latin1
+        );
+        let latin1: String = bytes.iter().copied().map(char::from).collect();
+        assert_eq!(Encoding::Latin1.decode(&bytes).unwrap(), latin1);
+        for prefix in [0, 1, 16, 63, 64, 65, 257, 4096] {
+            let mut s = vec![b'x'; prefix];
+            s.extend_from_slice("Čítanie".as_bytes());
+            assert_eq!(Encoding::detect(&s), Encoding::Utf8);
+            s.extend_from_slice(&[0xa1, b'a']);
+            assert_eq!(Encoding::detect(&s), Encoding::Latin2);
+        }
     }
 }

@@ -1,0 +1,92 @@
+namespace measure
+
+// The map before evaluation accepts GPS-only rows. It deliberately does not
+// reject a position for unknown PLMNs, failed thresholds or missing timestamps.
+// Integer display values follow u16::from_str (optional '+', no decimal point).
+fn display_id(raw: [u8]) -> u32 {
+    let v = input_trim(raw)
+    let index = if v.len() != 0 && v[0] == 43 { 1u64 } else { 0u64 }
+    if v.len() == index { return 65536 }
+    let id = 0u32
+    for i in index..v.len() {
+        let c = v[i]
+        if c < 48 || c > 57 { return 65536 }
+        id = 10*id+(c-48).to_u32()
+        if id > 65535 { return 65536 }
+    }
+    id
+}
+
+@repr(C) @derive(Copy)
+pub struct PlotPoint {
+    x: f64, y: f64, lon: f64, lat: f64, frequency: f64,
+    power: f32, quality: f32, mcc: u32, mnc: u32, pci: u32
+}
+
+@export("measure_observation")
+pub fn observation(text: [u8], ends: [u16], wide: [u32], columns: [u64], params: Krovak, mut p: PlotPoint) -> u8 {
+    p.lon = value(field(text,ends,wide,columns[1]))
+    p.lat = value(field(text,ends,wide,columns[0]))
+    if !(std.f64.abs(p.lon) <= 180.0 && std.f64.abs(p.lat) <= 90.0) || (p.lon == 0.0 && p.lat == 0.0) { return 0 }
+    let xy = provide { GeoMath } { sjtsk(params,p.lon,p.lat) }
+    if !std.f64.is_finite(xy.0) || !std.f64.is_finite(xy.1) { return 0 }
+    p.x = xy.0
+    p.y = xy.1
+    p.mcc = display_id(field(text,ends,wide,columns[2]))
+    p.mnc = display_id(field(text,ends,wide,columns[3]))
+    p.power = value(field(text,ends,wide,columns[4])).to_f32()
+    p.quality = value(field(text,ends,wide,columns[5])).to_f32()
+    p.pci = display_id(field(text,ends,wide,columns[6]))
+    p.frequency = value(field(text,ends,wide,columns[7]))
+    1
+}
+
+@export("measure_square")
+pub fn square(x: i64, y: i64, size: f64, mut out: [f64]) {
+    let east = x.to_f64()*size
+    let north = y.to_f64()*size
+    out[0] = east
+    out[1] = north
+    out[2] = east+size
+    out[3] = north
+    out[4] = east+size
+    out[5] = north+size
+    out[6] = east
+    out[7] = north+size
+}
+
+@repr(C) @derive(Copy)
+pub struct ChannelReading {
+    power: f64, samples: u64, count: u64, center: u64, bandwidth: u64
+}
+
+// The angle comes from the first channel at maximum power. The CSV still
+// contains all channels and the map also keeps their full list for detail.
+@export("measure_add_channel")
+pub fn add_channel(mut summary: ChannelReading, power: f64, samples: u64, center: u8, bandwidth: u8) -> u8 {
+    let replace = summary.count == 0 || power > summary.power
+    if replace { summary.power = power }
+    summary.count = summary.count + 1
+    summary.samples = summary.samples + samples
+    summary.center = summary.center + center.to_u64()
+    summary.bandwidth = summary.bandwidth + bandwidth.to_u64()
+    yes(replace)
+}
+
+test "optional station and cell identifiers preserve the whole u16 range" {
+    assert display_id(" +000231 ") == 231
+    assert display_id("65535") == 65535
+    assert display_id("") == 65536
+    assert display_id("+") == 65536
+    assert display_id("1.0") == 65536
+    assert display_id("-0") == 65536
+    assert display_id("99999999999999") == 65536
+}
+
+test "frequency map angle uses first strongest channel and total sample count" {
+    let t = ChannelReading { power: 0.0, samples: 0, count: 0, center: 0, bandwidth: 0 }
+    assert add_channel(mut t,-100.0,3,1,1) == 1
+    assert add_channel(mut t,-98.0,4,0,0) == 1
+    assert add_channel(mut t,-98.0,2,1,0) == 0
+    assert t.power == -98.0 && t.samples == 9 && t.count == 3 && t.center == 2 && t.bandwidth == 1
+}

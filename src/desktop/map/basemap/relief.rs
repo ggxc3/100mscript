@@ -22,22 +22,15 @@ fn texture(level: usize, samples: &[u8], dark: bool) -> Option<Arc<RenderImage>>
         return None;
     }
     // GPUI expects BGRA. Use the same colours as the detailed vector map.
-    let mut pixels = Vec::with_capacity(n * n * 4);
-    if level == OVERVIEW {
-        let colors = LAND.map(|kind| style::land_color(kind, dark).to_le_bytes());
-        for &value in samples {
-            let &[b, g, r, _] = colors.get(usize::from(value >> 6))?;
-            let alpha = value & 63;
-            pixels.extend_from_slice(&[b, g, r, (alpha << 2) | (alpha >> 4)]);
-        }
-    } else {
-        for &value in samples {
-            pixels.extend_from_slice(&match value {
-                0..16 => [55, 45, 28, (16 - value) * 6],
-                16..=32 => [255, 255, 248, (value - 16) * 6],
-                _ => return None,
-            });
-        }
+    let colors = LAND.map(|kind| style::land_color(kind, dark));
+    let mut pixels = vec![0; samples.len() * 4];
+    if blood::map_texture(
+        samples,
+        if level == OVERVIEW { &colors } else { &[] },
+        &mut pixels,
+    ) == 0
+    {
+        return None;
     }
     let image = image::RgbaImage::from_raw(n as u32, n as u32, pixels)?;
     Some(Arc::new(RenderImage::new([image::Frame::new(image)])))
@@ -45,16 +38,11 @@ fn texture(level: usize, samples: &[u8], dark: bool) -> Option<Arc<RenderImage>>
 
 impl Atlas {
     pub(super) fn prepare_relief(&mut self, view: View, dark: bool) {
-        let resolution = if view.scale < 0.006 {
-            0
-        } else if view.scale < 0.026 {
-            1
-        } else {
-            2
-        };
+        let mut national = 0;
+        let resolution = usize::from(blood::map_relief_level(view.scale, &mut national));
         let mut keys = Self::keys(view.extent(), SIZE.len() + resolution, RELIEF.into())
             .collect::<HashSet<_>>();
-        if view.scale < NATIONAL_SCALE {
+        if national != 0 {
             keys.extend(Self::keys(view.extent(), OVERVIEW, SIZE[0]));
         }
         let same_theme = self.relief.dark == dark;

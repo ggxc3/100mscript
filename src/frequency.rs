@@ -1,12 +1,5 @@
 use super::*;
 use std::io::Write;
-const RESERVED: [&str; 5] = [
-    "Frekvencia_Hz",
-    "technologia",
-    "Zdrojovy_subor",
-    "__100mscript_source_csv_index",
-    "original_excel_row",
-];
 pub(super) fn prepare(
     t: &mut Table,
     c: &Config,
@@ -17,15 +10,15 @@ pub(super) fn prepare(
     for (schema, f) in t.schemas.iter().zip(&c.frequency_inputs) {
         let mut cols = vec![];
         for name in &schema.columns {
-            let k = token(name);
-            ensure!(
-                !name.starts_with("__frequency_") && !RESERVED.iter().any(|a| token(a) == k),
-                "Rezervovaný názov stĺpca {name}"
-            );
-            if (f.plmn_column.is_empty() && (k.contains("plmn") || name.starts_with("extra_col_")))
-                || name == &f.plmn_column
-            {
-                cols.push(find(&schema.columns, &[name]))
+            match blood::channel_role(
+                name.as_bytes(),
+                token(name).as_bytes(),
+                f.plmn_column.as_bytes(),
+            ) {
+                0 => {}
+                1 => cols.push(find(&schema.columns, &[name]) as u64),
+                2 => bail!("Rezervovaný názov stĺpca {name}"),
+                _ => unreachable!(),
             }
         }
         ensure!(
@@ -36,91 +29,78 @@ pub(super) fn prepare(
         plmn.push(cols);
     }
     let mut valid = vec![false; t.schemas.len()];
+    let mut changes = Vec::with_capacity(3);
     for (i, r) in t.rows.iter_mut().enumerate() {
         if i.is_multiple_of(4096) {
             stop.check()?;
         }
         let m = &t.maps[r.source];
         let f = &c.frequency_inputs[r.source];
-        let mut mnc = None;
-        for &i in &plmn[r.source] {
-            let raw = r.get(i).trim();
-            if raw.is_empty() || f.plmn_column.is_empty() && !raw.contains('/') {
-                continue;
-            }
-            let (a, b) = raw.split_once('/').unwrap_or_default();
-            let (a, b) = (a.trim(), b.trim());
-            ensure!(
-                a.len() == 3
-                    && (1..=3).contains(&b.len())
-                    && a.bytes().chain(b.bytes()).all(|v| v.is_ascii_digit()),
-                "Neplatná hodnota PLMN {raw} v {} na riadku {}",
+        let mut fields = blood::FrequencyFields::default();
+        let indices = [m.mcc, m.mnc, m.pci, m.freq, m.lat, m.lon].map(|i| i as u64);
+        let code = r.data.fields(|text, ends, wide| {
+            blood::frequency_fields(
+                text,
+                ends,
+                wide,
+                &indices,
+                &plmn[r.source],
+                (!f.plmn_column.is_empty()).into(),
+                &mut fields,
+            )
+        });
+        match code {
+            0 => {}
+            1 => bail!(
+                "Neplatná hodnota PLMN {} v {} na riadku {}",
+                r.get(fields.invalid as usize).trim(),
                 f.file_path,
                 r.original
-            );
-            let val = b.parse::<u16>()? as f64;
-            ensure!(
-                mnc.is_none_or(|x| x == val),
+            ),
+            2 => bail!(
                 "Rôzne PLMN na riadku {}. Vyber konkrétny stĺpec.",
                 r.original
-            );
-            mnc = Some(val);
-        }
-        if mnc.is_some() && mnc != number(r.get(m.mnc)) {
-            out.corrected_mnc += 1;
-        }
-        let mut changes = vec![];
-        for idx in [m.mcc, m.mnc, m.pci] {
-            let raw = r.get(idx);
-            let v = if idx == m.mnc && mnc.is_some() {
-                mnc
-            } else {
-                number(raw)
-            };
-            if raw.is_empty() && v.is_none() {
-                continue;
-            }
-            if raw.as_bytes().first() != Some(&b'0')
-                && raw.bytes().all(|b| b.is_ascii_digit())
-                && (idx != m.mnc || mnc.is_none())
-            {
-                continue;
-            }
-            let value = v.map(|x| x.to_string()).unwrap_or_default();
-            if value != raw {
-                changes.push((idx, value));
-            }
-        }
-        if !changes.is_empty() {
-            r.set(&changes)
-        }
-        valid[r.source] |= number(r.get(m.freq)).is_some_and(|x| x > 0.);
-        for (i, max) in [(m.lat, 90.), (m.lon, 180.)] {
-            ensure!(
-                r.get(i).is_empty() || number(r.get(i)).is_some_and(|v| v.abs() <= max),
+            ),
+            3 => bail!(
                 "Neplatná súradnica v {} na riadku {}",
                 f.file_path,
                 r.original
-            );
+            ),
+            _ => unreachable!("Unknown frequency status"),
+        }
+        out.corrected_mnc += usize::from(fields.corrected);
+        valid[r.source] |= fields.valid != 0;
+        if fields.change != 0 {
+            changes.clear();
+            for (j, (idx, x)) in [
+                (m.mcc, fields.mcc),
+                (m.mnc, fields.mnc),
+                (m.pci, fields.pci),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if fields.change & (1 << j) == 0 {
+                    continue;
+                }
+                let value = if x.is_finite() {
+                    x.to_string()
+                } else {
+                    String::new()
+                };
+                if value != r.get(idx) {
+                    changes.push((idx, value));
+                }
+            }
+            if !changes.is_empty() {
+                r.set(&changes);
+            }
         }
     }
     for (ok, f) in valid.iter().zip(&c.frequency_inputs) {
         ensure!(*ok, "{} neobsahuje platnú frekvenciu v Hz", f.file_path)
     }
     Ok(())
-}
-#[derive(Hash, PartialEq, Eq)]
-struct Key<'a> {
-    zone: Zone,
-    mcc: &'a str,
-    mnc: &'a str,
-    tech: usize,
-    hz: u64,
-}
-struct Group<'a> {
-    best: &'a Sample,
-    count: usize,
-    pcis: HashSet<&'a str>,
 }
 pub(super) fn save(
     ds: &Dataset,
@@ -152,184 +132,197 @@ pub(super) fn save(
         .enumerate()
         .map(|(i, _)| filters::Rules::new(t, rules, Some(i)))
         .collect::<Result<Vec<_>>>()?;
-    let mut groups = HashMap::new();
-    for (i, s) in ds.samples.iter().enumerate() {
-        if i.is_multiple_of(4096) {
-            progress.step("Vyhodnotenie zón", 80 + 8 * i / ds.samples.len())?;
+    let mut strings = blood::Strings::default();
+    let mut summary = blood::ChannelSummary::default();
+    let mut rows = Vec::new();
+    let mut others = Vec::new();
+    {
+        const STEP: usize = 4096;
+        let index = blood::Local::new(blood::channel_open(), blood::channel_close);
+        let mut batch = Vec::with_capacity(STEP.min(ds.samples.len()));
+        for (page, chunk) in ds.samples.chunks(STEP).enumerate() {
+            let base = page * STEP;
+            progress.step("Vyhodnotenie zón", 80 + 8 * base / ds.samples.len())?;
+            batch.clear();
+            batch.extend(chunk.iter().enumerate().map(|(i, s)| {
+                let r = &t.rows[s.index];
+                let m = t.map(r);
+                blood::ChannelRow {
+                    x: s.zone.0,
+                    y: s.zone.1,
+                    mcc: strings.id(r.get(m.mcc)),
+                    mnc: strings.id(r.get(m.mnc)),
+                    pci: strings.id(r.get(m.pci)),
+                    tech: u32::from(c.frequency_inputs[r.source].technology == "lte"),
+                    hz: number(r.get(m.freq)).unwrap_or(f64::NAN),
+                    power: s.rsrp,
+                    index: (base + i) as u64,
+                    ..Default::default()
+                }
+            }));
+            blood::channel_push(index.handle(), &batch, &mut summary);
         }
-        let r = &t.rows[s.index];
-        let m = t.map(r);
-        let Some(freq) = number(r.get(m.freq)).filter(|&v| v > 0.) else {
-            continue;
-        };
-        let (mcc, mnc, pci) = (r.get(m.mcc), r.get(m.mnc), r.get(m.pci));
-        if mcc.is_empty() || mnc.is_empty() || pci.is_empty() {
-            continue;
-        }
-        let tech = usize::from(c.frequency_inputs[r.source].technology == "lte");
-        let g = groups
-            .entry(Key {
-                zone: s.zone,
-                mcc,
-                mnc,
-                tech,
-                hz: freq.to_bits(),
-            })
-            .or_insert_with(|| Group {
-                best: s,
-                count: 0,
-                pcis: HashSet::new(),
-            });
-        g.count += 1;
-        g.pcis.insert(pci);
-        if s.rsrp > g.best.rsrp {
-            g.best = s
-        }
+        progress.stop.check()?;
+        rows.resize(summary.channels as usize, blood::ChannelRow::default());
+        others.resize(summary.pcis as usize, 0);
+        blood::channel_finish(index.handle(), &strings.labels(), &mut rows, &mut others);
     }
-    let mut ordered: Vec<_> = groups.into_iter().collect();
-    ordered.sort_by(|(a, _), (b, _)| {
-        a.zone
-            .cmp(&b.zone)
-            .then_with(|| numeric(a.mcc, b.mcc))
-            .then_with(|| numeric(a.mnc, b.mnc))
-            .then(a.tech.cmp(&b.tech))
-            .then(a.hz.cmp(&b.hz))
-    });
-    out.total_zone_rows = ordered.len();
-    let mut zones = HashMap::new();
-    let mut ops = HashSet::new();
+    out.total_zone_rows = rows.len();
+    out.unique_zones = summary.zones as usize;
+    out.exported_zones = out.unique_zones;
+    out.exported_rows = rows.len();
+    out.unique_operators = summary.operators as usize;
+
+    // Pass normalized ordinals to Blood but keep the exact display labels
+    // and borrowed original source columns for serialization.
     let zone = if c.zone_mode == "segments" {
         "Usek"
     } else {
         "Zona"
     };
-    for (tech, name) in ["5g", "lte"].iter().enumerate() {
+    let lat_label = format!("{zone}_latitude");
+    let lon_label = format!("{zone}_longitude");
+    let extra = [
+        "Frekvencia_Hz",
+        zone,
+        &lat_label,
+        &lon_label,
+        "Zdrojovy_subor",
+        "original_excel_row",
+        "Pocet_merani",
+        "Operator_sedi",
+        "Operator_sedi_BW",
+        "Ostatne_PCI",
+    ];
+    let names: Vec<_> = t
+        .schemas
+        .iter()
+        .flat_map(|s| s.columns.iter().map(String::as_str))
+        .collect();
+    let keys: Vec<_> = names.iter().map(|s| token(s)).collect();
+    let reserved = extra.map(token);
+    let mut labels = blood::Strings::default();
+    let extra_ids = reserved.each_ref().map(|s| labels.id(s));
+    let mut columns = Vec::with_capacity(keys.len());
+    let mut offsets = Vec::with_capacity(t.schemas.len());
+    for (input, schema) in c.frequency_inputs.iter().zip(&t.schemas) {
+        let start = columns.len();
+        offsets.push(start as u64);
+        let tech = u32::from(input.technology == "lte");
+        columns.extend(keys[start..start + schema.columns.len()].iter().map(|s| {
+            blood::ChannelColumn {
+                token: labels.id(s),
+                tech,
+            }
+        }));
+    }
+
+    let mut zones = HashMap::new();
+    let split = rows.partition_point(|r| r.tech == 0);
+    for (tech, (name, section)) in [("5g", &rows[..split]), ("lte", &rows[split..])]
+        .into_iter()
+        .enumerate()
+    {
         progress.step("Export CSV", 90 + tech * 5)?;
-        let mut stats = FrequencyStats {
-            technology: (*name).to_owned(),
-            ..Default::default()
-        };
-        let mut header = vec![];
-        let mut seen = HashSet::new();
-        for (f, s) in c.frequency_inputs.iter().zip(&t.schemas) {
-            if f.technology != *name {
-                continue;
-            }
-            for col in &s.columns {
-                if seen.insert(token(col)) {
-                    header.push(col.clone());
-                }
-            }
-        }
-        let indices: Vec<Vec<_>> = t
+        let mut order = vec![0; columns.len()];
+        let width = blood::channel_header(&columns, &extra_ids, tech as u32, &mut order);
+        ensure!(
+            width >= 0,
+            "Rezervovaný výstupný stĺpec {}",
+            extra[(-1 - width) as usize]
+        );
+        order.truncate(width as usize);
+        let indices: Vec<_> = t
             .schemas
             .iter()
-            .map(|schema| {
-                header
-                    .iter()
-                    .map(|col| find(&schema.columns, &[col]))
-                    .collect()
+            .zip(&offsets)
+            .map(|(s, &start)| {
+                let mut indices = vec![0; order.len()];
+                blood::channel_columns(
+                    &columns,
+                    &order,
+                    start,
+                    s.columns.len() as u64,
+                    &mut indices,
+                );
+                indices
             })
             .collect();
-        for extra in [
-            "Frekvencia_Hz",
-            zone,
-            &format!("{zone}_latitude"),
-            &format!("{zone}_longitude"),
-            "Zdrojovy_subor",
-            "original_excel_row",
-            "Pocet_merani",
-            "Operator_sedi",
-            "Operator_sedi_BW",
-            "Ostatne_PCI",
-        ] {
-            ensure!(
-                seen.insert(token(extra)),
-                "Rezervovaný výstupný stĺpec {extra}"
-            );
-            header.push(extra.to_owned());
-        }
+
         let file = &mut files.0[tech];
         file.write_all(b"\n")?;
-        let mut writer = csv::WriterBuilder::new().delimiter(b';').from_writer(file);
-        writer.write_record(header)?;
-        for (k, g) in ordered.iter().filter(|(k, _)| k.tech == tech) {
-            if stats.rows.is_multiple_of(1024) {
-                progress.stop.check()?;
-            }
-            let r = &t.rows[g.best.index];
-            let m = t.map(r);
-            let &mut Point(x, y) = zones
-                .entry(k.zone)
-                .or_insert_with(|| projection::inverse(ds.points[&k.zone]));
-            ops.insert((k.mcc, k.mnc));
-            let f = f64::from_bits(k.hz);
-            let bw = if tech == 0 {
-                c.frequency_5g_bv_mhz
-            } else {
-                c.frequency_lte_bv_mhz
-            } * 1e6;
-            let check = |v| compiled[r.source].accepts(r, v);
-            let center = check(f);
-            let wide = center && (bw == 0. || check(f - bw) && check(f + bw));
-            stats.rows += 1;
-            stats.matching += usize::from(center);
-            stats.matching_bw += usize::from(wide);
-            if let Some(map) = &mut map {
-                map.channel(
-                    (k.mcc, k.mnc),
-                    name,
-                    k.zone,
-                    ds.points[&k.zone],
-                    ds.heading(g.best.index),
-                    Channel {
-                        hz: f,
-                        power: g.best.rsrp,
-                        samples: g.count,
-                        matching: center,
-                        matching_bw: wide,
-                    },
-                );
-            }
-            let mut other: Vec<_> = g
-                .pcis
-                .iter()
-                .copied()
-                .filter(|&p| p != r.get(m.pci))
-                .collect();
-            other.sort_by(|a, b| numeric(a, b));
-            let yes = |ok| {
-                if ok {
-                    "yes".to_owned()
-                } else {
-                    "no".to_owned()
+        let mut writer = CsvStream::new(file);
+        writer.line(order.iter().map(|&i| names[i as usize]).chain(extra), false)?;
+        let bw = blood::channel_width(tech as u32, c.frequency_5g_bv_mhz, c.frequency_lte_bv_mhz);
+        let mut totals = blood::ChannelTotals::default();
+        let mut status = Vec::with_capacity(section.len().min(1024));
+        let mut other = String::new();
+        for chunk in section.chunks(1024) {
+            progress.stop.check()?;
+            status.clear();
+            for v in chunk {
+                let s = &ds.samples[v.index as usize];
+                let r = &t.rows[s.index];
+                let (zone_label, lat, lon) = zones.entry(s.zone).or_insert_with(|| {
+                    let Point(x, y) = projection::inverse(ds.points[&s.zone]);
+                    (
+                        s.zone.label(c),
+                        projection::coordinate(y),
+                        projection::coordinate(x),
+                    )
+                });
+                let (center, wide) = compiled[r.source].bandwidth(r, v.hz, bw);
+                status.push(u8::from(center) + u8::from(wide));
+                if let Some(map) = &mut map {
+                    map.channel(
+                        (strings.name(v.mcc), strings.name(v.mnc)),
+                        name,
+                        s.zone,
+                        ds.points[&s.zone],
+                        ds.heading(s.index),
+                        Channel {
+                            hz: v.hz,
+                            power: v.power,
+                            samples: v.count as usize,
+                            matching: center,
+                            matching_bw: wide,
+                        },
+                    );
                 }
-            };
-            let extra = [
-                f.to_string(),
-                k.zone.label(c),
-                projection::coordinate(y),
-                projection::coordinate(x),
-                sources[r.source].to_owned(),
-                r.original.to_string(),
-                g.count.to_string(),
-                yes(center),
-                yes(wide),
-                other.join(", "),
-            ];
-            writer.write_record(
-                indices[r.source]
-                    .iter()
-                    .map(|&i| r.get(i))
-                    .chain(extra.iter().map(String::as_str)),
-            )?;
+                let at = v.other_at as usize;
+                other.clear();
+                for &id in &others[at + 1..at + 1 + others[at] as usize] {
+                    if !other.is_empty() {
+                        other.push_str(", ");
+                    }
+                    other.push_str(strings.name(id));
+                }
+                let freq = v.hz.to_string();
+                let original = r.original.to_string();
+                let count = v.count.to_string();
+                let extra: [&str; 10] = [
+                    &freq,
+                    zone_label,
+                    lat,
+                    lon,
+                    sources[r.source],
+                    &original,
+                    &count,
+                    if center { "yes" } else { "no" },
+                    if wide { "yes" } else { "no" },
+                    &other,
+                ];
+                writer.channel(&indices[r.source], r, extra)?;
+            }
+            blood::channel_totals(&status, &mut totals);
         }
         writer.flush()?;
-        out.frequency_stats.push(stats);
+        out.frequency_stats.push(FrequencyStats {
+            technology: name.to_owned(),
+            rows: totals.rows as usize,
+            matching: totals.matching as usize,
+            matching_bw: totals.wide as usize,
+        });
     }
-    out.unique_zones = zones.len();
-    out.exported_zones = zones.len();
-    out.exported_rows = ordered.len();
-    out.unique_operators = ops.len();
     Ok(())
 }

@@ -1,0 +1,101 @@
+namespace measure
+
+// Count assignments only after spatial and time exclusions. An LTE match
+// outside the retained set must never suppress an NSA diagnostic.
+@repr(C) @derive(Copy)
+pub struct ReviewedSignal { network: u32, nr: u8 }
+@repr(C) @derive(Copy)
+pub struct ReviewedNetwork { assignments: u64, network: u32, confirmed: u8 }
+struct ReviewCounts { ids: Map<u32,u64> = Map.new(), rows: Vec<ReviewedNetwork> = Vec.new() }
+
+fn count_observations(mut state: ReviewCounts, rows: [ReviewedSignal]) {
+    for s in rows {
+        let i = state.ids.get(s.network) ?? state.rows.len()
+        if i == state.rows.len() {
+            state.ids.insert(s.network,i)
+            state.rows.push(ReviewedNetwork { assignments:0,network:s.network,confirmed:0 })
+        }
+        state.rows[i].assignments = state.rows[i].assignments+1
+        state.rows[i].confirmed = state.rows[i].confirmed | s.nr
+    }
+}
+
+@export("measure_review_open")
+pub fn review_open() -> u64 { std.hot.box_new(ReviewCounts {}) }
+
+@export("measure_review_close")
+pub fn review_close(handle: u64) { let _released = std.hot.try_box_drop<ReviewCounts>(handle) }
+
+@export("measure_review_push")
+pub fn review_push(handle: u64, rows: [ReviewedSignal]) -> u64 {
+    let state = std.hot.box_take<ReviewCounts>(handle)
+    count_observations(mut state,rows)
+    let n = state.rows.len()
+    std.hot.box_put(handle,move state)
+    n
+}
+
+@export("measure_review_finish")
+pub fn review_finish(handle: u64, mut output: [ReviewedNetwork]) {
+    let state = std.hot.box_take<ReviewCounts>(handle)
+    assert output.len() == state.rows.len()
+    for i in 0..output.len() { output[i] = state.rows[i] }
+    std.hot.box_put(handle,move state)
+    std.sort.sort_by_key(mut output) { row => row.network }
+}
+
+// A disabled rule is a repair only when exactly one alternative selects
+// exactly one network. In any other case the manual choice takes priority.
+@export("measure_review_candidate")
+pub fn review_candidate(matches: u64, seen: u8) -> u8 {
+    if matches == 0 { return 0 }
+    if seen != 0 || matches > 1 { return 2 }
+    1
+}
+
+// Sorted site keys are checked against the one-based file positions. A
+// station with no in-radius measurement is never represented by a fake site.
+@export("measure_review_sites")
+pub fn review_sites(sites: u64, count: u64, stations: [i64]) -> i64 {
+    if sites == 0 { return -1 }
+    let next = 1i64
+    for station in stations {
+        if station > next { break }
+        if station == next { next = next+1 }
+    }
+    if next.to_u64() <= count { next } else { 0 }
+}
+
+@export("measure_review_sources")
+pub fn review_sources(ids: [u64], mut counts: [u64]) {
+    for i in ids { counts[i] = counts[i]+1 }
+}
+
+@export("measure_review_thresholds")
+pub fn review_thresholds(p: Thresholds, quality: u8) -> u8 {
+    yes(std.f64.is_finite(p.outside) && std.f64.is_finite(p.inside) && (quality == 0 || std.f64.is_finite(p.quality)))
+}
+
+test "NSA confirmations are retained per operator across the review batches" {
+    let counts = ReviewCounts {}
+    let a = ReviewedSignal {network:231003,nr:0}
+    let b = ReviewedSignal {network:231001,nr:0}
+    let c = ReviewedSignal {network:231003,nr:1}
+    count_observations(mut counts,[a,b])
+    count_observations(mut counts,[c,a])
+    assert counts.rows.len() == 2 && counts.rows[0].assignments == 3
+    assert counts.rows[0].confirmed == 1 && counts.rows[1].confirmed == 0
+    assert review_candidate(1,0) == 1 && review_candidate(2,0) == 2 && review_candidate(1,1) == 2
+}
+
+test "block empty jobs before identifying the first missing station" {
+    assert review_sites(0,2,[]) == -1
+    assert review_sites(3,3,[1i64,2i64,3i64]) == 0
+    assert review_sites(2,3,[1i64,3i64]) == 2
+    assert review_sites(1,3,[1i64]) == 2
+    assert review_sites(8,0,[]) == 0
+    let counts = Vec.filled(3,0u64)
+    review_sources([1u64,0u64],mut counts)
+    review_sources([1u64,1u64],mut counts)
+    assert counts[0] == 1 && counts[1] == 3 && counts[2] == 0
+}

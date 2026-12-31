@@ -1,0 +1,562 @@
+namespace measure
+
+// The reference grid uses integer UTM 34N centers, including the western
+// part of Slovakia. The host owns the storage so that a prepared grid can
+// move between desktop worker threads. A slot contains a one-based row
+// number. ID 0, u32.MAX, zero residents and leading zeroes in KOD_OBEC are
+// all meaningful data and are never used as sentinels.
+@repr(C) @derive(Copy)
+pub struct GridCell {
+    id: u32, residents: u32, east: i32, north: i32, metadata: u32
+}
+
+fn grid_integer(bytes: [u8]) -> u64 {
+    let first = if bytes.len() > 0 && bytes[0] == 43 { 1u64 } else { 0u64 }
+    if bytes.len() == first { return std.u64.MAX }
+    let n = 0u64
+    for i in first..bytes.len() {
+        let c = bytes[i]
+        if c < 48 || c > 57 { return std.u64.MAX }
+        n = n * 10 + (c - 48).to_u64()
+        if n > 4294967295 { return std.u64.MAX }
+    }
+    n
+}
+
+// A full country grid needs only a dense row array and one u32 per index
+// slot after loading. Both tables grow together below 75% occupancy. The
+// second index (ID) is released immediately after duplicate validation.
+fn grid_hash(key: u32) -> u64 {
+    let v = std.u32.wrapping_mul(key ^ (key >> 16), 0x7feb352d)
+    v = std.u32.wrapping_mul(v ^ (v >> 15), 0x846ca68b)
+    (v ^ (v >> 16)).to_u64()
+}
+fn grid_key(east: i32, north: i32) -> u32 {
+    ((east/100) * 100001 + north/100).to_u32()
+}
+fn grid_slot(cells: [GridCell], slots: [u32], key: u32, id: bool) -> u64 {
+    let mask = slots.len()-1
+    let pos = grid_hash(key) & mask
+    while slots[pos] != 0 {
+        let cell = cells[slots[pos].to_u64() - 1]
+        let current = if id { cell.id } else { grid_key(cell.east,cell.north) }
+        if current == key { break }
+        pos = (pos + 1) & mask
+    }
+    pos
+}
+@export("measure_grid_rebuild")
+pub fn grid_rebuild(cells: [GridCell], mut ids: [u32], mut slots: [u32]) {
+    assert ids.len() == slots.len() && cells.len() < slots.len()
+    assert (slots.len() & (slots.len()-1)) == 0
+    for i in 0..slots.len() {
+        slots[i] = 0
+        ids[i] = 0
+    }
+    for i in 0..cells.len() {
+        let c = cells[i]
+        let a = grid_slot(cells,ids,c.id,true)
+        let b = grid_slot(cells,slots,grid_key(c.east,c.north),false)
+        ids[a] = (i+1).to_u32()
+        slots[b] = (i+1).to_u32()
+    }
+}
+
+// 1..4 designate the invalid CSV field, 5 a misaligned center, 6/7 a
+// duplicate ID/center. The final row is scratch space until both indexes
+// accept it. Rejection must leave both indexes unchanged.
+@export("measure_grid_insert")
+pub fn grid_insert(id_text: [u8], people: [u8], x: [u8], y: [u8],
+                   mut cells: [GridCell], mut ids: [u32], mut slots: [u32]) -> u8 {
+    let id = grid_integer(id_text)
+    if id == std.u64.MAX { return 1 }
+    let pop = grid_integer(people)
+    if pop == std.u64.MAX { return 2 }
+    let e = grid_integer(x)
+    if e == std.u64.MAX { return 3 }
+    let n = grid_integer(y)
+    if n == std.u64.MAX { return 4 }
+    if e == 0 || n == 0 || e > 1000000 || n > 10000000 || e%100 != 0 || n%100 != 0 { return 5 }
+    let row = GridCell {
+        id: id.to_u32(), residents: pop.to_u32(),
+        east: e.to_i32(), north: n.to_i32(), metadata: 0
+    }
+    cells[cells.len()-1] = row
+    let a = grid_slot(cells,ids,row.id,true)
+    if ids[a] != 0 { return 6 }
+    let b = grid_slot(cells,slots,grid_key(row.east,row.north),false)
+    if slots[b] != 0 { return 7 }
+    let offset = cells.len().to_u32()
+    ids[a] = offset
+    slots[b] = offset
+    0
+}
+
+@export("measure_grid_member")
+pub fn grid_member(municipality: [u8], code: [u8]) -> u8 {
+    if municipality.len() == 0 || std.bytes.eq(municipality,code) { 1 } else { 0 }
+}
+
+fn grid_match(cells: [GridCell], slots: [u32], e: i32, n: i32) -> u32 {
+    if e <= 0 || n <= 0 || e > 1000000 || n > 10000000 || e%100 != 0 || n%100 != 0 { return 0 }
+    let p = grid_slot(cells,slots,grid_key(e,n),false)
+    slots[p]
+}
+
+fn grid_quantize(lon: f64, lat: f64) -> (i32,i32) needs { GeoMath } {
+    let (a,b) = utm_forward(lon,lat)
+    (snap(a), snap(b))
+}
+
+@repr(C) @derive(Copy)
+pub struct GridSample {
+    lon: f64, lat: f64, row: u64, index: u32, reject: u8
+}
+
+// The same scanner row can feed several operators. Include every accepted
+// measurement, but count a rejected input row only once across batch edges.
+@export("measure_grid_match")
+pub fn grid_match_samples(cells: [GridCell], slots: [u32], members: [u8],
+                          mut points: [GridSample], mut last_rejected: u64) {
+    provide { GeoMath } {
+        for p in mut points {
+            let (e,n) = grid_quantize(p.lon,p.lat)
+            let slot = grid_match(cells,slots,e,n)
+            p.index = 0
+            p.reject = 0
+            if slot != 0 && members[cells[slot.to_u64()-1].metadata.to_u64()] != 0 {
+                p.index = slot
+            } else if p.row != last_rejected {
+                p.reject = if slot == 0 { 1 } else { 2 }
+                last_rejected = p.row
+            }
+        }
+    }
+}
+
+// Transform each UTM corner individually. A 100 m square need not be
+// axis-aligned after projection onto the map's S-JTSK coordinate system.
+fn grid_project(map: Krovak, east: f64, north: f64) -> (f64,f64) needs { GeoMath } {
+    let (lon,lat) = utm_inverse(east,north)
+    sjtsk(map,lon,lat)
+}
+fn grid_corners(map: Krovak, east: i32, north: i32, mut xy: [f64]) needs { GeoMath } {
+    for i in 0..4 {
+        let x = east.to_f64() + (if i == 1 || i == 2 { 50.0 } else { -50.0 })
+        let y = north.to_f64() + (if i >= 2 { 50.0 } else { -50.0 })
+        let (e,n) = grid_project(map,x,y)
+        xy[2*i] = e
+        xy[2*i+1] = n
+    }
+}
+@export("measure_grid_outline")
+pub fn grid_outline(east: i32, north: i32, mut xy: [f64]) {
+    provide { GeoMath } { grid_corners(krovak(),east,north,mut xy) }
+}
+
+@repr(C) @derive(Copy)
+pub struct GridExtent { x0: i32, y0: i32, x1: i32, y1: i32, count: u64 }
+
+@export("measure_grid_bounds")
+pub fn grid_bounds(cells: [GridCell], members: [u8], mut bounds: GridExtent) {
+    for c in cells {
+        if members[c.metadata.to_u64()] == 0 { continue }
+        if bounds.count == 0 {
+            bounds.x0 = c.east
+            bounds.x1 = c.east
+            bounds.y0 = c.north
+            bounds.y1 = c.north
+        } else {
+            bounds.x0 = std.num.min(bounds.x0,c.east)
+            bounds.y0 = std.num.min(bounds.y0,c.north)
+            bounds.x1 = std.num.max(bounds.x1,c.east)
+            bounds.y1 = std.num.max(bounds.y1,c.north)
+        }
+        bounds.count = bounds.count + 1
+    }
+}
+
+@export("measure_grid_frame")
+pub fn grid_frame(bounds: GridExtent, mut xy: [f64]) {
+    provide { GeoMath } {
+        let p = krovak()
+        for i in 0..4 {
+            let east = if i < 2 { bounds.x0 } else { bounds.x1 }
+            let north = if i == 0 || i == 3 { bounds.y0 } else { bounds.y1 }
+            let (x,y) = grid_project(p,east.to_f64(),north.to_f64())
+            xy[2*i] = x
+            xy[2*i+1] = y
+        }
+    }
+}
+
+fn grid_viewport(view: [f64]) -> GridExtent needs { GeoMath } {
+    let p = krovak()
+    let x0 = std.i32.MAX
+    let x1 = std.i32.MIN
+    let y0 = std.i32.MAX
+    let y1 = std.i32.MIN
+    for i in 0..4 {
+        let x = if i < 2 { view[0] } else { view[2] }
+        let y = if i == 0 || i == 3 { view[1] } else { view[3] }
+        let (lon,lat) = wgs84(p,x,y)
+        let (e,n) = grid_quantize(lon,lat)
+        x0 = std.num.min(e,x0)
+        x1 = std.num.max(e,x1)
+        y0 = std.num.min(n,y0)
+        y1 = std.num.max(n,y1)
+    }
+    x0 = std.i32.saturating_sub(x0,100)
+    x1 = std.i32.saturating_add(x1,100)
+    y0 = std.i32.saturating_sub(y0,100)
+    y1 = std.i32.saturating_add(y1,100)
+    let w = (x1.to_i64() - x0.to_i64()).to_u64()/100 + 1
+    let h = (y1.to_i64() - y0.to_i64()).to_u64()/100 + 1
+    GridExtent { x0,y0,x1,y1,count: w*h }
+}
+
+// Cull on the UTM index before projecting outlines. Projecting an entire
+// country for each small viewport change would make the map unusable.
+@export("measure_grid_visible")
+pub fn grid_visible(cells: [GridCell], slots: [u32], members: [u8],
+                    view: [f64], mut hits: [u32]) -> u64 {
+    let bounds = provide { GeoMath } { grid_viewport(view) }
+    if bounds.count > 25000 { return 0 }
+    let count = 0u64
+    let x = bounds.x0.to_i64()
+    while x <= bounds.x1.to_i64() {
+        let y = bounds.y0.to_i64()
+        while y <= bounds.y1.to_i64() {
+            let slot = grid_match(cells,slots,x.to_i32(),y.to_i32())
+            if slot != 0 && members[cells[slot.to_u64()-1].metadata.to_u64()] != 0 {
+                hits[count] = slot-1
+                count = count+1
+            }
+            y = y+100
+        }
+        x = x+100
+    }
+    count
+}
+
+// Browser layer layout: id, population, four (east,north) corners.
+@export("measure_grid_pack")
+pub fn grid_pack(cells: [GridCell], hits: [u32], mut values: [f64]) {
+    provide { GeoMath } {
+        let p = krovak()
+        for i in 0..hits.len() {
+            let c = cells[hits[i].to_u64()]
+            let start = 10*i
+            values[start] = c.id.to_f64()
+            values[start+1] = c.residents.to_f64()
+            grid_corners(p,c.east,c.north,mut values[start+2..start+10])
+        }
+    }
+}
+
+test "UTM quantization keeps exact half-cell boundaries" {
+    assert snap(209950.0) == 210000 && snap(5339250.0) == 5339300
+    assert snap(209949.999) == 209900 && snap(5339249.999) == 5339200
+    assert snap(-50.0) == -100 && snap(-49.9999) == 0
+}
+
+// Filtered locations are weighted exactly as exported. In particular a
+// row shared between operators contributes for both, and LTE and NR are
+// processed separately even if they came from the same instrument.
+@repr(C) @derive(Copy)
+pub struct StationSample {
+    lon: f64, lat: f64, source: u64, row: u64, distance: f64, zone: i64, report: u8
+}
+@repr(C) @derive(Copy)
+pub struct Station {
+    lon: f64, lat: f64, count: u64, accepted: u64, rejected: u64
+}
+@export("measure_station_centers")
+pub fn station_centers(fixes: [StationSample], mut stations: [Station], finish: u8) {
+    for fix in fixes {
+        let i = fix.source
+        stations[i].lon = stations[i].lon + fix.lon
+        stations[i].lat = stations[i].lat + fix.lat
+        stations[i].count = stations[i].count + 1
+    }
+    if finish != 0 {
+        for s in mut stations {
+            if s.count == 0 { continue }
+            s.lon = s.lon / s.count.to_f64()
+            s.lat = s.lat / s.count.to_f64()
+        }
+    }
+}
+
+// Distances are ellipsoidal WGS84 inverses from GeographicLib. A shared
+// row counts once in the radius diagnostics, including across chunk edges.
+// The original station ordinal stays stable when an earlier site is empty.
+@export("measure_station_zones")
+pub fn station_zones(mut fixes: [StationSample], mut stations: [Station], radius_m: f64,
+                     mut last_in: u64, mut last_out: u64) {
+    for p in mut fixes {
+        let i = p.source
+        p.report = 0
+        if !std.f64.is_finite(p.distance) || p.distance > radius_m {
+            p.zone = 0
+            if last_out != p.row {
+                last_out = p.row
+                stations[i].rejected = stations[i].rejected + 1
+                p.report = 1
+            }
+        } else {
+            p.zone = i.to_i64() + 1
+            if last_in != p.row {
+                last_in = p.row
+                stations[i].accepted = stations[i].accepted + 1
+            }
+        }
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct SurveyPosition {
+    x: f64, y: f64, a: i64, b: i64
+}
+fn survey_cell(x: f64, size: f64) -> i64 {
+    let v = std.f64.floor(x/size)
+    if v >= 9223372036854775808.0 { return std.i64.MAX }
+    if v <= -9223372036854775808.0 { return std.i64.MIN }
+    v.to_i64()
+}
+
+// The zone index always uses floor, also for negative S-JTSK coordinates.
+@export("measure_survey_project")
+pub fn survey_project(mut points: [SurveyPosition], size: f64, line: u8) -> u8 {
+    provide { GeoMath } {
+        let map = krovak()
+        for p in mut points {
+            let (x,y) = sjtsk(map,p.x,p.y)
+            if !std.f64.is_finite(x) || !std.f64.is_finite(y) { return 0 }
+            p.x = x
+            p.y = y
+            if line == 0 {
+                p.a = survey_cell(x,size)
+                p.b = survey_cell(y,size)
+            }
+        }
+    }
+    1
+}
+
+// Called once per distinct cell, in acquisition order. Original mode
+// preserves the first accepted measurement instead of centering the marker.
+@export("measure_survey_marker")
+pub fn survey_marker(a: i64, b: i64, size: f64, original: u8, mut x: f64, mut y: f64) {
+    if original == 0 {
+        x = a.to_f64()*size + size/2.0
+        y = b.to_f64()*size + size/2.0
+    }
+}
+
+// Prepare before any time/segment cuts. Every time window removes a full
+// segment, so an excluded measured segment can still supply column names
+// to the next gap without leaking timestamps or a measurement into it.
+@repr(C) @derive(Copy)
+pub struct SurveySpan { id: i64, source: u64, first: i64, last: i64 }
+@derive(Copy, Eq, Hash)
+struct SurveyKey { id: i64, source: u64 }
+
+// Collapse (segment, file) into the prefix in acquisition order. This
+// operation is associative, so the host can compact bounded input chunks
+// before merging and sorting the much smaller set of surviving spans.
+@export("measure_survey_spans")
+pub fn survey_spans(mut spans: [SurveySpan], finish: u8) -> u64 {
+    let by_key = Map.new<SurveyKey,u64>()
+    let n = 0u64
+    for i in 0..spans.len() {
+        let v = spans[i]
+        let same = n != 0 && spans[n-1].id == v.id && spans[n-1].source == v.source
+        let key = SurveyKey { id: v.id, source: v.source }
+        let index = if same { n-1 } else { by_key.get(key) ?? n }
+        if index == n {
+            by_key.insert(key,n)
+            spans[n] = v
+            n = n + 1
+        } else {
+            spans[index].first = std.num.min(spans[index].first,v.first)
+            spans[index].last = std.num.max(spans[index].last,v.last)
+        }
+    }
+    if finish != 0 {
+        // Stable key order: the first source for a segment owns its schema.
+        std.sort.sort_by_key(mut spans[..n]) { s => s.id }
+    }
+    n
+}
+
+@export("measure_survey_selected")
+pub fn survey_selected(id: i64, start: u64, end: u64) -> u8 {
+    if id >= 0 && id.to_u64() >= start && id.to_u64() <= end { 1 } else { 0 }
+}
+
+@repr(C) @derive(Copy)
+pub struct SurveyCursor {
+    next_span: u64, source: u64, empty: u64, in_gap: u8,
+    gap_begin: u64, gap_end: u64, best_begin: u64, best_end: u64
+}
+@repr(C) @derive(Copy)
+pub struct SurveySegment {
+    id: i64, source: u64, span_at: u64, count: u64,
+    x: f64, y: f64, lon: f64, lat: f64
+}
+
+// Merge the retained segment IDs with all measured spans in order.
+// A gap must have no measurement at all. A missing network, a missing
+// timestamp or a segment removed by a cut cannot extend an empty run.
+@export("measure_survey_segments")
+pub fn survey_segments(spans: [SurveySpan], mut sites: [SurveySegment], mut cursor: SurveyCursor) {
+    provide { GeoMath } {
+        let map = krovak()
+        for s in mut sites {
+            let (lon,lat) = wgs84(map,s.x,s.y)
+            s.lon = lon
+            s.lat = lat
+        }
+    }
+    for s in mut sites {
+        s.span_at = 0
+        s.count = 0
+        while cursor.next_span < spans.len() && spans[cursor.next_span].id <= s.id {
+            let at = cursor.next_span
+            let id = spans[at].id
+            cursor.source = spans[at].source
+            while cursor.next_span < spans.len() && spans[cursor.next_span].id == id {
+                cursor.next_span = cursor.next_span + 1
+            }
+            if id == s.id {
+                s.span_at = at
+                s.count = cursor.next_span - at
+            }
+        }
+        s.source = cursor.source
+        if s.count > 0 {
+            cursor.in_gap = 0
+            continue
+        }
+        let id = s.id.to_u64()
+        if cursor.in_gap == 0 || cursor.gap_end+1 != id { cursor.gap_begin = id }
+        cursor.in_gap = 1
+        cursor.gap_end = id
+        cursor.empty = cursor.empty + 1
+        if cursor.empty == 1 || id-cursor.gap_begin > cursor.best_end-cursor.best_begin {
+            cursor.best_begin = cursor.gap_begin
+            cursor.best_end = id
+        }
+    }
+}
+
+// Sparse LTE journals have no GPS requirement. Confirmation needs at
+// least one affirmative indication of the same network in the inclusive
+// time window. A closer negative event must not hide that indication.
+@repr(C) @derive(Copy)
+pub struct SurveyAnchor { ms: i64, network: u32, yes: u8, timed: u8 }
+
+@export("measure_survey_anchors")
+pub fn survey_anchors(mut rows: [SurveyAnchor]) -> u64 {
+    let n = 0u64
+    for i in 0..rows.len() {
+        let v = rows[i]
+        if v.timed == 0 || v.yes == 0 { continue }
+        rows[n] = v
+        n = n+1
+    }
+    std.sort.sort_by_key(mut rows[..n]) { v => (v.network,v.ms) }
+    n
+}
+
+@export("measure_survey_sync")
+pub fn survey_sync(lte: [SurveyAnchor], mut nr: [SurveyAnchor], tolerance: i64) -> u64 {
+    let missing = 0u64
+    for p in mut nr {
+        p.yes = 0
+        if p.timed == 0 {
+            missing = missing+1
+            continue
+        }
+        let start = p.ms.saturating_sub(tolerance)
+        let end = p.ms.saturating_add(tolerance)
+        let lo = 0u64
+        let hi = lte.len()
+        while lo < hi {
+            let i = lo + (hi-lo)/2
+            let a = lte[i]
+            if a.network < p.network || (a.network == p.network && a.ms < start) {
+                lo = i+1
+            } else { hi = i }
+        }
+        if lo < lte.len() && lte[lo].network == p.network && lte[lo].ms <= end { p.yes = 1 }
+    }
+    missing
+}
+
+test "grid integer spelling, invalid coordinates and duplicate precedence" {
+    assert grid_integer("+00012") == 12 && grid_integer("0") == 0
+    assert grid_integer("4294967295") == 4294967295
+    for bad in ["", "+", "-0", "1.0", "1e2", "4294967296", "0009999999999999999999"] {
+        assert grid_integer(bad) == std.u64.MAX
+    }
+    let ids = Vec.filled(8,0u32)
+    let slots = Vec.filled(8,0u32)
+    let cells = Vec.new<GridCell>()
+    let next = GridCell { id: 0, residents: 0, east: 0, north: 0, metadata: 0 }
+    cells.push(next)
+    assert grid_insert("0","0","100","100",mut cells,mut ids,mut slots) == 0
+    cells.push(next)
+    assert grid_insert("0","8","200","125",mut cells,mut ids,mut slots) == 5
+    assert grid_insert("0","8","100","100",mut cells,mut ids,mut slots) == 6
+    assert grid_insert("1","8","100","100",mut cells,mut ids,mut slots) == 7
+    assert grid_insert("1","8","200","100",mut cells,mut ids,mut slots) == 0
+    let large_ids = Vec.filled(32,0u32)
+    let large_slots = Vec.filled(32,0u32)
+    grid_rebuild(cells,mut large_ids,mut large_slots)
+    assert grid_match(cells,large_slots,100,100) == 1
+    assert grid_match(cells,large_slots,200,100) == 2
+    assert grid_match(cells,large_slots,100,0) == 0
+    assert grid_match(cells,large_slots,200,101) == 0
+    assert grid_match(cells,large_slots,300,100) == 0
+    assert grid_member("0012","12") == 0
+}
+
+test "station means follow sharing, radius counts follow source rows" {
+    let a = StationSample { lon: 17.0, lat: 48.0, row: 1, source: 0, distance: 100.0, zone: 0, report: 0 }
+    let b = StationSample { lon: 20.0, lat: 45.0, row: 2, distance: 100.0001, ..a }
+    let c = StationSample { row: 3, source: 2, distance: std.f64.NAN, ..a }
+    let d = StationSample { row: 4, source: 2, distance: 0.0, ..a }
+    let samples = [a,a,b,b,c,d]
+    let stations = Vec.filled(3, Station { lon: 0.0, lat: 0.0, count: 0, accepted: 0, rejected: 0 })
+    station_centers(samples[..3], mut stations, 0)
+    station_centers(samples[3..], mut stations, 1)
+    assert stations[0].lon == 18.5 && stations[0].lat == 46.5
+    assert stations[0].count == 4 && stations[1].count == 0 && stations[2].count == 2
+    let ok = std.u64.MAX
+    let bad = std.u64.MAX
+    station_zones(mut samples[..1],mut stations,100.0,mut ok,mut bad)
+    station_zones(mut samples[1..3],mut stations,100.0,mut ok,mut bad)
+    station_zones(mut samples[3..],mut stations,100.0,mut ok,mut bad)
+    assert stations[0].accepted == 1 && stations[0].rejected == 1
+    assert stations[2].accepted == 1 && stations[2].rejected == 1
+    assert samples[0].zone == 1 && samples[1].zone == 1 && samples[5].zone == 3
+    assert samples[2].report == 1 && samples[3].report == 0 && samples[4].report == 1
+}
+
+test "NSA sidecars prefer the affirmative flag in the same network" {
+    let p = SurveyAnchor { ms: 1000, network: 231003, yes: 1, timed: 1 }
+    let lte = [SurveyAnchor { ms: 1100, ..p }, SurveyAnchor { yes: 0, ..p },
+               SurveyAnchor { network: 231002, ..p }, SurveyAnchor { ms: 900, ..p },
+               SurveyAnchor { ms: std.i64.MAX, ..p }]
+    let nr = [p, SurveyAnchor { ms: 899, ..p }, SurveyAnchor { ms: 1201, ..p },
+              SurveyAnchor { timed: 0, ..p }, SurveyAnchor { network: 231004, ..p },
+              SurveyAnchor { ms: std.i64.MAX-100, ..p }]
+    let n = survey_anchors(mut lte)
+    assert n == 4
+    assert survey_sync(lte[..n],mut nr,100) == 1
+    assert nr[0].yes == 1 && nr[1].yes == 1 && nr[2].yes == 0
+    assert nr[3].yes == 0 && nr[4].yes == 0 && nr[5].yes == 1
+    assert survey_sync(lte[..n],mut nr,99) == 1 && nr[0].yes == 0
+}

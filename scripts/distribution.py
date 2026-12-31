@@ -81,6 +81,7 @@ def package_windows(binaries, root=ROOT):
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
         z.write(desktop, desktop.name)
         z.write(cli, cli.name)
+        z.write(root / "assets/Blood-LICENSE.txt", "Blood-LICENSE.txt")
         # Ship just the synthetic inputs and configs, never local exports.
         for name in ("AKO_ZACAT.txt", "meranie_lte.csv", "meranie_5g.csv",
                      "pokrytie.json", "zony.json", "frekvencie.json"):

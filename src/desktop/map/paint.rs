@@ -3,30 +3,14 @@ use super::*;
 /// Clip before converting world coordinates to the f32 GPUI viewport.
 /// In a close-up, a distant road vertex can be millions of pixels away.
 pub(super) fn segment(clip: Extent, a: XY, b: XY) -> Option<(XY, XY)> {
-    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    let mut lo: f64 = 0.;
-    let mut hi: f64 = 1.;
-    for (p, q) in [
-        (-dx, a.0 - clip.min.0),
-        (dx, clip.max.0 - a.0),
-        (-dy, a.1 - clip.min.1),
-        (dy, clip.max.1 - a.1),
-    ] {
-        if p == 0. {
-            if q < 0. {
-                return None;
-            }
-        } else if p < 0. {
-            lo = lo.max(q / p);
-        } else {
-            hi = hi.min(q / p);
-        }
-        if lo > hi {
-            return None;
-        }
-    }
-    let at = |t| (a.0 + dx * t, a.1 + dy * t);
-    Some((at(lo), at(hi)))
+    let mut line = blood::MapBox {
+        x0: a.0,
+        y0: a.1,
+        x1: b.0,
+        y1: b.1,
+    };
+    (blood::map_clip_segment(&clip.metric(), &mut line) != 0)
+        .then_some(((line.x0, line.y0), (line.x1, line.y1)))
 }
 
 pub(super) fn polygon(path: &mut Builder, corners: &[XY], view: View) -> bool {
@@ -44,41 +28,22 @@ pub(super) fn polygon(path: &mut Builder, corners: &[XY], view: View) -> bool {
         path.close();
         return true;
     }
-    let mut shape = corners.to_vec();
-    for (vertical, side, limit) in [
-        (true, 1., clip.min.0),
-        (true, -1., clip.max.0),
-        (false, 1., clip.min.1),
-        (false, -1., clip.max.1),
-    ] {
-        if shape.len() < 3 {
-            return false;
-        }
-        let diff = |p: XY| side * ((if vertical { p.0 } else { p.1 }) - limit);
-        if shape.iter().all(|&p| diff(p) >= 0.) {
-            continue;
-        }
-        let mut a = *shape.last().unwrap();
-        let mut next = Vec::with_capacity(shape.len() + 2);
-        for b in shape {
-            let (da, db) = (diff(a), diff(b));
-            if (da >= 0.) != (db >= 0.) {
-                let t = da / (da - db);
-                next.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
-            }
-            if db >= 0. {
-                next.push(b)
-            }
-            a = b;
-        }
-        shape = next;
+    let mut shape: Vec<_> = corners
+        .iter()
+        .map(|&(x, y)| blood::MapXY { x, y })
+        .collect();
+    shape.resize(corners.len() + 4, Default::default());
+    let mut n = blood::map_clip_polygon(&clip.metric(), &mut shape, corners.len() as u64) as usize;
+    if n > shape.len() {
+        shape.resize(n, Default::default());
+        n = blood::map_clip_polygon(&clip.metric(), &mut shape, corners.len() as u64) as usize;
     }
-    if shape.len() < 3 {
+    if n < 3 {
         return false;
     }
-    path.move_to(view.screen(shape[0]));
-    for &xy in &shape[1..] {
-        path.line_to(view.screen(xy))
+    path.move_to(view.screen((shape[0].x, shape[0].y)));
+    for pt in &shape[1..n] {
+        path.line_to(view.screen((pt.x, pt.y)));
     }
     path.close();
     true
@@ -87,13 +52,7 @@ pub(super) fn polygon(path: &mut Builder, corners: &[XY], view: View) -> bool {
 fn scale_bar(view: View, grid: bool, p: Palette, w: &mut Painter, style: Style) {
     let frame = view.frame;
     let s = view.scale;
-    let target = 52. / s;
-    let base = 10f64.powf(target.log10().floor());
-    let step = [1., 2., 5., 10.]
-        .into_iter()
-        .map(|n| n * base)
-        .find(|n| *n >= target)
-        .unwrap_or(base);
+    let step = blood::map_scale_bar(s);
     let interval = step * s;
     let (x, y) = view.center;
     if grid {
@@ -104,7 +63,7 @@ fn scale_bar(view: View, grid: bool, p: Palette, w: &mut Painter, style: Style) 
                 frame.size.height
             }));
             let mut offset =
-                (length / 2. + if vertical { -x * s } else { y * s }).rem_euclid(interval);
+                blood::map_axis_start(length, if vertical { -x * s } else { y * s }, interval);
             while offset < length {
                 let t = px(offset.round() as f32);
                 let mut bounds = frame;

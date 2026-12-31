@@ -10,7 +10,6 @@ mod style;
 pub(super) use self::controls::credit;
 use format::{ARCHIVES, KINDS, Kind, Kind::*, SIZE, TileId, UNITS};
 
-const NATIONAL_SCALE: f64 = 0.0105;
 const DATA: [&[u8]; ARCHIVES] = [
     include_bytes!("../../../assets/freemap/freemap-0.zip"),
     include_bytes!("../../../assets/freemap/freemap-1.zip"),
@@ -30,67 +29,46 @@ struct Feature {
     extent: Extent,
 }
 
-fn read<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N]> {
-    let mut chunk = [0; N];
-    bytes.read_exact(&mut chunk)?;
-    Ok(chunk)
-}
-
-// At most 16 bits of magnitude and a sign. Reject broken continuations
-// rather than accidentally consuming the next record in the tile.
-fn delta(bytes: &mut &[u8]) -> Result<i32> {
-    let mut z = 0;
-    for shift in [0, 7, 14] {
-        let b = read::<1>(bytes)?[0];
-        z |= i32::from(b & 127) << shift;
-        if b & 128 == 0 {
-            return Ok((z >> 1) ^ -(z & 1));
-        }
-    }
-    bail!("Neplatná súradnica podkladu.")
-}
-
-fn decode((level, x, y): TileId, mut bytes: &[u8]) -> Result<Vec<Feature>> {
-    let size = SIZE[level];
-    let units = UNITS[level];
-    let unit = size / units as f64;
+fn decode((level, x, y): TileId, bytes: &[u8]) -> Result<Vec<Feature>> {
     let mut features = Vec::new();
-    while !bytes.is_empty() {
-        let [kind, len, lo, hi] = read::<4>(&mut bytes)?;
-        let count = u16::from_le_bytes([lo, hi]) as usize;
-        let kind = *KINDS.get(kind as usize).context("Neznámy typ podkladu.")?;
-        ensure!(
-            count > 0 && bytes.len() >= len as usize + 2 + 2 * count,
-            "Neplatná geometria podkladu."
-        );
-        let (label, rest) = bytes.split_at(len as usize);
-        bytes = rest;
-        let name = std::str::from_utf8(label)?.into();
-        let mut extent = Extent::default();
-        let mut path = Vec::with_capacity(count);
-        let mut e = i32::from(u16::from_le_bytes(read(&mut bytes)?));
-        let mut n = i32::from(u16::from_le_bytes(read(&mut bytes)?));
-        for i in 0..count {
-            if i > 0 {
-                e += delta(&mut bytes)?;
-                n += delta(&mut bytes)?;
+    let mut f = blood::MapFeature::default();
+    let mut path = vec![blood::MapXY::default(); 64];
+    while f.offset < bytes.len() as u64 {
+        match blood::map_decode(
+            bytes,
+            x,
+            y,
+            SIZE[level],
+            UNITS[level],
+            KINDS.len() as u64,
+            &mut f,
+            &mut path,
+        ) {
+            0 => {}
+            1 => return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into()),
+            2 => bail!("Neznámy typ podkladu."),
+            3 => bail!("Neplatná geometria podkladu."),
+            4 => bail!("Bod mimo dlaždice."),
+            5 => bail!("Neplatná súradnica podkladu."),
+            6 => {
+                path.resize(f.count as usize, Default::default());
+                continue;
             }
-            ensure!(
-                (0..=units).contains(&e) && (0..=units).contains(&n),
-                "Bod mimo dlaždice."
-            );
-            let xy = (
-                x as f64 * size + e as f64 * unit,
-                y as f64 * size + n as f64 * unit,
-            );
-            path.push(xy);
-            extent.add(xy);
+            _ => unreachable!(),
         }
+        let begin = f.label as usize;
+        let name = std::str::from_utf8(&bytes[begin..begin + usize::from(f.size)])?.into();
         features.push(Feature {
-            kind,
+            kind: KINDS[usize::from(f.kind)],
             name,
-            path: path.into(),
-            extent,
+            path: path[..f.count as usize]
+                .iter()
+                .map(|p| (p.x, p.y))
+                .collect(),
+            extent: Extent {
+                min: (f.x0, f.y0),
+                max: (f.x1, f.y1),
+            },
         });
     }
     Ok(features)
@@ -167,30 +145,23 @@ impl Atlas {
     }
 
     fn keys(area: Extent, level: usize, side: f64) -> impl Iterator<Item = TileId> {
-        let country = Extent::SK.pad(50_000.);
-        // Clip to Slovakia before iterating even at extreme zoom or far abroad.
-        let idx = |v: f64| (v / side).floor() as i32;
-        let xs = idx(area.min.0.max(country.min.0))..=idx(area.max.0.min(country.max.0));
-        let ys = idx(area.min.1.max(country.min.1))..=idx(area.max.1.min(country.max.1));
+        let mut bounds = [0; 4];
+        if blood::map_tiles(&area.metric(), &Extent::SK.metric(), side, &mut bounds) == 0 {
+            bounds = [1, 0, 1, 0];
+        }
+        let xs = bounds[0]..=bounds[1];
+        let ys = bounds[2]..=bounds[3];
         xs.flat_map(move |x| ys.clone().map(move |y| (level, x, y)))
     }
 
     fn visible(&mut self, view: View) -> Vec<TileId> {
         let area = view.extent();
-        let levels: &[usize] = if view.scale < NATIONAL_SCALE {
-            &[0]
-        } else if view.scale < 0.065 {
-            &[1]
-        } else if view.scale < 0.22 {
-            &[2]
-        } else if view.scale < 0.32 {
-            &[2, 3]
-        } else {
-            &[2, 3, 4]
-        };
-        let ids = levels
+        let mut levels = [0; 3];
+        let n = blood::map_levels(view.scale, &mut levels) as usize;
+        let ids = levels[..n]
             .iter()
-            .flat_map(|&z| Self::keys(area, z, SIZE[z]))
+            .map(|&z| usize::from(z))
+            .flat_map(|z| Self::keys(area, z, SIZE[z]))
             .collect::<Vec<_>>();
         if self.tiles.len() > 48 {
             self.tiles.retain(|key, _| ids.contains(key));

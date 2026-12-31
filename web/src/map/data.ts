@@ -1,3 +1,5 @@
+import { edit } from '../panel'
+import { fit as cameraFor } from './geo'
 import type { Job, Scan } from '../model'
 import type { Result } from '../state'
 import type { ResponseData } from '../compute'
@@ -140,16 +142,7 @@ export function rawMatch(raw: Raw, l: Layer) {
   const t = l.technology === 'NR z LTE' ? 'LTE' : l.technology.toUpperCase()
   return t === raw.tech || (t === '5G' && raw.tech.startsWith('5G'))
 }
-export function cameraFor([x, y, X, Y]: Box, width: number, height: number, pad: number): Camera {
-  if (!Number.isFinite(x)) return { x: -360000, y: -1220000, scale: 0.0014 }
-  const dx = Math.max(16, X - x + 2 * pad),
-    dy = Math.max(16, Y - y + 2 * pad)
-  return {
-    x: (x + X) / 2,
-    y: (y + Y) / 2,
-    scale: Math.min(18, Math.max(0.00015, Math.min((width - 54) / dx, (height - 60) / dy) * 0.96)),
-  }
-}
+export { cameraFor }
 const noNet = Number.MIN_SAFE_INTEGER
 export function rawFilter(result: MapData, layer?: Layer) {
   let net = result.rawNetwork
@@ -395,29 +388,19 @@ export class MapData {
     }
   }
   pages(scope: Scope, choice: 'all' | 'current' | 'off'): { layer?: Layer; stage: Stage; series: boolean }[] {
-    if (choice === 'off' || !this.layers.length) return []
-    if (choice === 'current')
-      return [{ layer: this.stage === 'raw' ? undefined : this.active, stage: this.stage, series: false }]
-    const output: { layer?: Layer; stage: Stage; series: boolean }[] = []
-    const add = (l: Layer | undefined) => {
-      if (l) output.push({ layer: l, stage: this.stage === 'both' ? 'both' : 'results', series: true })
-    }
-    if (this.origin.coverage) {
-      const s = this.result!.value.summary
-      for (const t of s.overall_coverage || []) {
-        if (scope !== 'any_network')
-          for (const r of s.coverage_stats || [])
-            if (t.technology === r.technology)
-              add(
-                this.layers.find(
-                  (l) => l.technology === t.technology && l.mcc === String(r.mcc) && l.mnc === String(r.mnc),
-                ),
-              )
-        if (scope !== 'operators') add(this.layers.find((l) => l.technology === t.technology && l.combined))
-      }
-    } else this.layers.forEach(add)
-    if (this.stage === 'raw') output.push({ stage: 'raw', series: false })
-    return output
+    const summary = this.result?.value.summary
+    const layers = this.layers
+    const plan = edit<{ index: number; stage: Stage; series: boolean }[]>('pages', {
+      scope, choice, stage: this.stage, current: layers.findIndex((l) => l.id === this.index), coverage: this.origin.coverage,
+      layers: layers.map((l) => ({ name: l.technology ?? '', mcc: l.mcc, mnc: l.mnc, combined: l.combined })),
+      totals: (summary?.overall_coverage || []).map((r) => r.technology),
+      stats: (summary?.coverage_stats || []).map((r) => ({
+        name: r.technology, mcc: String(r.mcc), mnc: String(r.mnc), combined: false,
+      })),
+    })
+    return plan.map(({ index, stage, series }) =>
+      index < 0 && choice === 'all' ? { stage, series } : { layer: layers[index], stage, series },
+    )
   }
   description(layer?: Layer) {
     return layer

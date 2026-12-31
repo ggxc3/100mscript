@@ -1,0 +1,163 @@
+namespace measure
+
+// A PDF is planned in typographic points. The host supplies Inter glyph
+// advances and lends numeric and string arrays. Blood never reads a file.
+// Reference strings precede indexed data, in the order: organisation,
+// author, reference, location, measured, issued, version, municipality code.
+@repr(C) @derive(Copy)
+pub struct PdfRequest {
+    zones: u64, operators: u64, rows: u64, maps: u64, em: u16,
+    mode: u8, segments: u8, tech: u8, scope: u8, sources: u8, filters: u8, mobile: u8, stream: u8
+}
+@repr(C) @derive(Copy)
+pub struct PdfFile { path: u64, kind: u8, sqc: u8 }
+@repr(C) @derive(Copy)
+pub struct PdfKey { technology: u64, code: u64, mcc: u16, mnc: u16, kind: u8 }
+@repr(C) @derive(Copy)
+pub struct PdfStation {
+    station: u64, power: f64, quality: f64, mhz: f64, mcc: u16, mnc: u16, measured: u8, nr: u8
+}
+@repr(C) @derive(Copy)
+pub struct PdfLegacy { first: u64, second: u64, rows: u64, good: u64, other: u64, frequency: u8 }
+@repr(C) @derive(Copy)
+pub struct PdfGlyph { code: u32, normal: u16, bold: u16 }
+@repr(C) @derive(Copy)
+pub struct PdfPaint {
+    page: u64, end: u64, x: f32, y: f32, w: f32, h: f32, a: f32, b: f32, color: u32, bold: u8, kind: u8
+}
+@repr(C) @derive(Copy)
+pub struct PdfSize { count: u64, bytes: u64 }
+
+const PDF_ZONES: u8 = 0
+const PDF_FREQUENCIES: u8 = 1
+const PDF_COVERAGE: u8 = 2
+const PDF_AREA: u8 = 3
+const PDF_POINTS: u8 = 4
+const PDF_OPERATOR: u8 = 0
+const PDF_TOTAL: u8 = 1
+const PDF_TOWN: u8 = 2
+
+fn pdf_unit(r: PdfRequest) -> str {
+    if r.mode == PDF_POINTS { return "Stanovištia" }
+    if r.mode != PDF_AREA && r.segments != 0 { return "Úseky" }
+    "Zóny"
+}
+fn pdf_title(r: PdfRequest) -> str {
+    if r.mode == PDF_AREA { return "Pokrytie obce alebo územia" }
+    if r.mode == PDF_POINTS { return "Pokrytie stanovíšť" }
+    if r.mode == PDF_COVERAGE {
+        return if r.segments != 0 { "Pokrytie trasy" } else { "Pokrytie v štvorcovej sieti" }
+    }
+    if r.mode == PDF_ZONES { "Vyhodnotenie signálu podľa operátora" } else { "Kontrola frekvencií LTE a 5G" }
+}
+fn pdf_count(n: u64) -> str {
+    let v = "$n"
+    if v.len() <= 3 { return v }
+    let text = std.text.Builder.new()
+    for i in 0..v.len() {
+        if i > 0 && (v.len()-i)%3 == 0 { text.push_char(std.text.Char(160)) }
+        text.push_byte(v.byte(i))
+    }
+    text.finish()
+}
+fn pdf_decimal(n: f64) -> str {
+    if std.f64.is_nan(n) { return "NaN" }
+    if !std.f64.is_finite(n) { return if n < 0.0 { "−inf" } else { "inf" } }
+    let text = std.text.fmt_f64_fixed_ties_even(n,2)
+    let end = text.len()
+    while end != 0 && text.byte(end-1) == 48 { end = end-1 }
+    if end > 0 && text.byte(end-1) == 46 { end = end-1 }
+    text[0..end].clone().replace(".",",").replace("-","−")
+}
+fn pdf_pct(n: f64) -> str {
+    let text = std.text.fmt_f64_fixed_ties_even(n,2).replace(".",",")
+    "$text %"
+}
+fn pdf_covered(n: u64, total: u64) -> str {
+    if total == 0 { return "–" }
+    let percentage = pdf_pct(100.0*n.to_f64()/total.to_f64())
+    "$percentage\n${pdf_count(n)} z ${pdf_count(total)}"
+}
+fn pdf_carrier(mcc: u64, mnc: u64) -> str {
+    if mcc != 231 { return "" }
+    match mnc {
+        1 => "Orange",
+        2 => "Telekom",
+        3 => "4ka",
+        6 => "O2",
+        _ => "",
+    }
+}
+fn pdf_operator(mcc: str, mnc: str) -> str {
+    let name = pdf_carrier(std.num.parse_u64(mcc) ?? 0, std.num.parse_u64(mnc) ?? 0)
+    if name.is_empty() { "$mcc/$mnc" } else { "$name\n$mcc/$mnc" }
+}
+fn pdf_text_pool(data: [u8], ends: [u64]) -> Vec<str> {
+    let text = Vec.with_capacity<str>(ends.len())
+    let start = 0u64
+    for end in ends {
+        text.push(std.text.from_utf8_slice(data[start..end]) ?? "")
+        start = end
+    }
+    text
+}
+fn pdf_copy(text: str, mut bytes: [u8]) -> u64 {
+    if text.len() <= bytes.len() {
+        for i in 0..text.len() { bytes[i] = text.byte(i) }
+    }
+    text.len()
+}
+
+// The desktop and the map legend share the same Slovak number formatting.
+@export("measure_pdf_label")
+pub fn pdf_label(kind: u8, a: u64, b: u64, value: f64, mut bytes: [u8]) -> u64 {
+    let text = if kind == 0 { pdf_count(a) } else if kind == 1 { pdf_decimal(value) } else {
+        let name = pdf_carrier(a,b)
+        if name.is_empty() { "$a/$b" } else { name }
+    }
+    pdf_copy(text,mut bytes)
+}
+
+test "Slovak number, percentage and operator labels" {
+    assert pdf_decimal(-108.750) == "−108,75" && pdf_decimal(33.0) == "33"
+    assert pdf_decimal(12.125) == "12,12" && pdf_decimal(12.375) == "12,38"
+    assert pdf_count(1234567) == "1 234 567"
+    assert pdf_covered(1,3) == "33,33 %\n1 z 3" && pdf_covered(0,0) == "–"
+    assert pdf_operator("231","03") == "4ka\n231/03"
+    assert pdf_operator("999","001") == "999/001"
+}
+
+// Time and filesystem operations stay with the native form. Field limits
+// apply to normalized Unicode characters rather than bytes of Slovak text.
+fn pdf_target(stem: str) -> str {
+    let end = stem.len()
+    for suffix in ["_zones","_frequencies_5g"] {
+        if stem.ends_with(suffix) {
+            end = end - suffix.len()
+            break
+        }
+    }
+    let base = stem[0..end]
+    "${base}_protokol.pdf"
+}
+@export("measure_pdf_form")
+pub fn pdf_form(kind: u8, data: [u8], mut bytes: [u8]) -> i64 {
+    let raw = std.text.from_utf8_slice(data) ?? ""
+    if kind == 5 { return pdf_copy(pdf_target(raw),mut bytes).to_i64() }
+    let titles = ["Organizácia","Vyhotovil / vyhotovila","Číslo protokolu","Miesto merania","Termín merania"]
+    let limits = [74u64,48u64,36u64,52u64,46u64]
+    let i = kind.to_u64()
+    let text = std.text.join(words(raw)," ")
+    let chars = 0u64
+    for _ch in text.chars() { chars = chars+1 }
+    if chars > limits[i] {
+        let message = "Pole „${titles[i]}“ môže mať najviac ${limits[i]} znakov, aby sa zmestilo do protokolu."
+        return -pdf_copy(message,mut bytes).to_i64()
+    }
+    pdf_copy(text,mut bytes).to_i64()
+}
+test "only recognized result suffixes are removed from the PDF name" {
+    assert pdf_target("Úsek_zones") == "Úsek_protokol.pdf"
+    assert pdf_target("test_frequencies_5g") == "test_protokol.pdf"
+    assert pdf_target("doc_zones_2026") == "doc_zones_2026_protokol.pdf"
+}

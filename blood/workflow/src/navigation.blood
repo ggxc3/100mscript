@@ -1,0 +1,67 @@
+namespace workflow
+
+// Both screens use the same five main steps. Dialogs keep the active step
+// of their parent and leave unfinished files in their original workspace.
+const HOME: u8 = 0
+const FILES: u8 = 1
+const CHECK: u8 = 2
+const SETTINGS: u8 = 3
+const RESULTS: u8 = 4
+const MAPPING: u8 = 5
+const TIME: u8 = 6
+const RULES: u8 = 7
+const MAP: u8 = 8
+const PDF: u8 = 10
+
+pub fn step(page: u8) -> u8 { if page <= RESULTS { page+1 } else { 0 } }
+
+// Return the target length of the caller's stack. A negative length means
+// the request is ignored. The native map can return directly to any ancestor,
+// whereas web dialogs unwind one level at a time.
+pub fn history(from: u8, to: u8, parents: [u8], native: bool, remember: bool, busy: bool) -> i32 {
+    if busy || from == to { return -1 }
+    if step(to) != 0 { return 0 }
+    let i = parents.len()
+    if native {
+        while i != 0 {
+            i = i-1
+            if parents[i] == to { return i.to_i32() }
+        }
+        if from == MAP { return parents.len().to_i32() }
+    }
+    parents.len().to_i32() + (if remember { 1 } else { 0 })
+}
+pub fn back(page: u8, active_step: u8, native: bool, old_result: bool) -> u8 {
+    if !native { return if active_step > 1 { active_step-2 } else { HOME } }
+    if page == FILES || page == HOME { return HOME }
+    if page == SETTINGS { return CHECK }
+    if page == RESULTS && !old_result { return SETTINGS }
+    if page == PDF { return RESULTS }
+    FILES
+}
+
+// Desktop shortcut never commits an export or acknowledges unresolved
+// warnings. The actual work, focus and dialogs remain with the window host.
+pub fn shortcut(page: u8, current: bool, accepted: bool, blocked: bool, confirm: bool) -> u8 {
+    if page == HOME { return 1 }
+    if page == SETTINGS {
+        return if can_calculate(current,accepted,blocked) { 2 } else { 3 }
+    }
+    if page == CHECK && current {
+        return if confirm && !accepted { 4 } else { 5 }
+    }
+    if page == CHECK || page == FILES || page == MAPPING || page == TIME || page == RULES { return 6 }
+    0
+}
+
+test "native and web history retain their original dialog semantics" {
+    let path = [CHECK, RULES, MAPPING]
+    assert history(MAP,CHECK,path,true,true,false) == 0
+    assert history(MAP,RULES,path,true,true,false) == 1
+    assert history(MAP,PDF,path,true,true,false) == 3
+    assert history(MAP,RULES,path,false,true,false) == 4
+    assert history(MAP,RULES,path,false,false,false) == 3
+    assert history(MAP,FILES,path,false,false,true) == -1
+    assert back(RESULTS,5,true,true) == FILES && back(RESULTS,5,false,true) == SETTINGS
+    assert shortcut(CHECK,true,false,false,true) == 4 && shortcut(RESULTS,true,true,false,false) == 0
+}

@@ -1,6 +1,4 @@
 use super::*;
-use regex::Regex;
-use std::{cell::LazyCell, sync::Arc};
 
 /// Apply only files supplied with this job. An explicit empty list also
 /// clears the old per-technology options in saved frequency configurations.
@@ -46,10 +44,7 @@ pub struct FilterCondition {
 }
 impl FilterCondition {
     pub fn physical_frequency(&self) -> bool {
-        matches!(
-            token(&self.field).as_str(),
-            "frequency" | "freq" | "ssref" | "frekvenciahz"
-        )
+        blood::physical_name(self.field.as_bytes()) != 0
     }
 }
 #[derive(Debug)]
@@ -59,90 +54,51 @@ pub struct Rule {
     pub groups: Vec<Vec<FilterCondition>>,
     pub set: BTreeMap<String, Vec<f64>>,
 }
-static QUERY: LazyLock<Regex> = LazyLock::new(|| Regex::new("(?is)<Query>(.*?)</Query>").unwrap());
-static GROUP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\(([^()]*)\)").unwrap());
-static FIELD: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#""([^"]+)"\s*=\s*([-\d.,\s]+)"#).unwrap());
-static RANGE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(-?\d+(?:[.,]\d+)?)\s*-\s*(-?\d+(?:[.,]\d+)?)$").unwrap());
-// A malformed condition must never silently broaden the rule. Device TXT
-// exports can have redundant semicolons and nested OR groups around terms.
-static SEPARATORS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^(?:[\s();]|AND\b|OR\b)*$").unwrap());
-
-fn validate_syntax(s: &str) -> Result<()> {
-    let rest = FIELD.replace_all(s, "");
-    ensure!(
-        SEPARATORS.is_match(&rest),
-        "Neplatný filter. Skontroluj názvy polí a číselné hodnoty."
-    );
-    let mut depth = 0usize;
-    for token in rest.chars() {
-        match token {
-            '(' => depth += 1,
-            ')' => depth = depth.checked_sub(1).context("Nadbytočná zátvorka filtra")?,
-            _ => {}
-        }
-    }
-    ensure!(depth == 0, "Neuzavretá zátvorka filtra");
-    Ok(())
-}
-fn group(s: &str) -> Result<Vec<FilterCondition>> {
-    FIELD
-        .captures_iter(s)
-        .map(|m| {
-            let v = m[2].trim();
-            let (a, b) = if let Some(r) = RANGE.captures(v) {
-                (
-                    number(&r[1]).context("Neplatný začiatok rozsahu")?,
-                    number(&r[2]).context("Neplatný koniec rozsahu")?,
-                )
-            } else {
-                let x = number(v).with_context(|| format!("Neplatná podmienka poľa {}", &m[1]))?;
-                (x, x)
-            };
-            Ok(FilterCondition {
-                field: m[1].into(),
-                lo: a.min(b),
-                hi: a.max(b),
-            })
-        })
-        .collect()
-}
 pub fn inspect_filter(path: &str) -> Result<Rule> {
-    let text = fs::read(path)?;
-    let text = Encoding::Auto.decode(&text)?;
-    let s = QUERY
-        .captures(&text)
-        .and_then(|c| c.get(1))
-        .map_or(&*text, |m| m.as_str())
-        .trim_start_matches('\u{feff}');
-    let (a, b) = s.split_once(';').context("Chýbajú podmienky filtra")?;
-    validate_syntax(a)?;
-    validate_syntax(b)?;
+    let bytes = fs::read(path)?;
+    parse_filter(path, &Encoding::Auto.decode(&bytes)?)
+}
+fn parse_filter(path: &str, text: &str) -> Result<Rule> {
+    let mut terms = vec![blood::FilterTerm::default(); 64];
+    let mut n = blood::filter_terms(text.as_bytes(), &mut terms);
+    if n > terms.len() as i64 {
+        terms.resize(n as usize, blood::FilterTerm::default());
+        n = blood::filter_terms(text.as_bytes(), &mut terms);
+    }
+    let label = |term: &blood::FilterTerm| &text[term.first as usize..term.end as usize];
+    match n {
+        -1 => bail!("Chýbajú podmienky filtra"),
+        -2 => bail!("Neplatný filter. Skontroluj názvy polí a číselné hodnoty."),
+        -3 => bail!("Nadbytočná zátvorka filtra"),
+        -4 => bail!("Neuzavretá zátvorka filtra"),
+        -5 => bail!("Neplatná hodnota priradenia"),
+        -6 => bail!("Neplatný začiatok rozsahu"),
+        -7 => bail!("Neplatný koniec rozsahu"),
+        -8 => bail!("Neplatná podmienka poľa {}", label(&terms[0])),
+        -10 => bail!("Vo filtri sú podmienky mimo skupín v zátvorkách."),
+        i if i <= 0 => bail!("Neplatný filter"),
+        _ => {}
+    }
+    let mut groups: Vec<Vec<FilterCondition>> = Vec::new();
     let mut set = BTreeMap::<String, Vec<f64>>::new();
-    for m in FIELD.captures_iter(a) {
-        let v = number(&m[2]).context("Neplatná hodnota priradenia")?;
-        let list = set.entry(m[1].into()).or_default();
-        if !list.contains(&v) {
-            list.push(v)
+    for term in &terms[..n as usize] {
+        let field = label(term).to_owned();
+        if term.group == 0 {
+            let list = set.entry(field).or_default();
+            if !list.contains(&term.low) {
+                list.push(term.low);
+            }
+        } else {
+            if term.group as usize > groups.len() {
+                groups.push(Vec::new());
+            }
+            groups[term.group as usize - 1].push(FilterCondition {
+                field,
+                lo: term.low,
+                hi: term.high,
+            });
         }
     }
-    let mut groups = vec![];
-    for capture in GROUP.captures_iter(b) {
-        let g = group(&capture[1])?;
-        if !g.is_empty() {
-            groups.push(g)
-        }
-    }
-    if groups.is_empty() {
-        groups.push(group(b)?);
-    }
-    ensure!(!set.is_empty() && !groups[0].is_empty(), "Neplatný filter");
-    ensure!(
-        groups.iter().map(Vec::len).sum::<usize>() == FIELD.find_iter(b).count(),
-        "Vo filtri sú podmienky mimo skupín v zátvorkách."
-    );
     Ok(Rule {
         name: Path::new(path)
             .file_name()
@@ -153,6 +109,7 @@ pub fn inspect_filter(path: &str) -> Result<Rule> {
         set,
     })
 }
+
 pub(super) fn load(paths: &[String]) -> Result<Vec<Rule>> {
     let mut rules = paths
         .iter()
@@ -161,214 +118,208 @@ pub(super) fn load(paths: &[String]) -> Result<Vec<Rule>> {
     rules.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(rules)
 }
-fn resolve(field: &str, columns: &[String], map: Option<&Mapping>, physical: bool) -> usize {
-    let k = token(field);
-    let logical = match k.as_str() {
-        "lat" => "latitude",
-        "lon" => "longitude",
-        "freq" | "earfcn" | "nrarfcn" => "frequency",
-        x => x,
-    };
-    let direct = find(columns, &[field]);
-    if physical && let Some(m) = map {
-        if matches!(k.as_str(), "frequency" | "freq" | "ssref" | "frekvenciahz") {
-            return m.freq;
-        }
-        if logical == "frequency" {
-            return direct;
-        }
-        if m.index(logical) != usize::MAX {
-            return m.index(logical);
-        }
-    }
-    if direct != usize::MAX {
-        return direct;
-    }
-    if k == "frequency" {
-        let ss = find(columns, &["SSRef"]);
-        if ss != usize::MAX {
-            return ss;
-        }
-    }
-    if let Some(m) = map {
-        return m.index(logical);
-    }
-    suggest(columns)
-        .get(logical)
-        .map_or(usize::MAX, |s| find(columns, &[s]))
+fn mapping(map: Option<&Mapping>) -> Vec<u64> {
+    map.map(|m| {
+        KEYS.iter()
+            .map(|k| {
+                let i = m.index(k);
+                if i == usize::MAX { u64::MAX } else { i as u64 }
+            })
+            .collect()
+    })
+    .unwrap_or_default()
 }
-enum Operand {
-    Column(usize),
-    BySource(Arc<[usize]>),
-    Probe,
-}
-
-// Resolve Hz against the original header before using the merged indices.
-// The other technology may contribute a Frequency column containing blanks
-// for all 5G records, even though those rows have a perfectly valid SSRef.
 fn source_frequencies(t: &Table) -> Vec<usize> {
     t.schemas
         .iter()
         .enumerate()
         .map(|(i, schema)| {
-            let source = find(&schema.columns, &["Frequency", "SSRef"]);
-            if let Some(name) = schema.columns.get(source) {
-                let column = find(&t.columns, &[name]);
-                if column != usize::MAX {
-                    return column;
-                }
-            }
-            if let Some(m) = t.maps.get(i) {
-                return m.freq;
-            }
-            // The auxiliary NSA input has no user mapping.
-            suggest(&schema.columns)
-                .get("frequency")
-                .map_or(usize::MAX, |s| find(&t.columns, &[s]))
+            let labels =
+                ColumnNames::from_iter(t.columns.iter().chain(&schema.columns).map(String::as_str));
+            blood::source_hz(
+                &labels.data,
+                &labels.ends,
+                t.columns.len() as u64,
+                &mapping(t.maps.get(i)),
+            ) as usize
         })
         .collect()
 }
-
-struct Condition {
-    operand: Operand,
-    lo: f64,
-    hi: f64,
+type SetValues = BTreeMap<usize, Vec<f64>>;
+pub(super) struct Rules {
+    sets: Vec<SetValues>,
+    tests: Vec<blood::Predicate>,
+    assignments: Vec<blood::Assignment>,
+    source_hz: Vec<usize>,
 }
-impl Condition {
-    fn matches(&self, r: &Row, f: f64) -> bool {
-        let value = match &self.operand {
-            Operand::Probe => Some(f),
-            Operand::Column(i) => number(r.get(*i)),
-            Operand::BySource(indices) => number(r.get(indices[r.source])),
-        };
-        let Some(v) = value else {
-            return false;
-        };
-        if self.lo == self.hi {
-            v == self.lo
-        } else {
-            v >= self.lo && v < self.hi
-        }
-    }
-}
-struct Compiled {
-    groups: Vec<Vec<Condition>>,
-    set: BTreeMap<usize, Vec<f64>>,
-}
-pub(super) struct Rules(Vec<Compiled>);
 impl Rules {
     pub fn new(t: &Table, rules: &[Rule], source: Option<usize>) -> Result<Self> {
-        let freq = source.is_some();
+        if rules.is_empty() {
+            return Ok(Self {
+                sets: vec![],
+                tests: vec![],
+                assignments: vec![],
+                source_hz: vec![],
+            });
+        }
         let columns = source.map_or(&t.columns, |i| &t.schemas[i].columns);
-        let map = t.maps.get(source.unwrap_or(0));
-        let frequencies = LazyCell::new(|| Arc::from(source_frequencies(t)));
-        let mut list = vec![];
-        for rule in rules {
-            let mut groups = vec![];
+        let mut labels = ColumnNames::new(columns);
+        if source.is_some() {
+            for name in &t.columns {
+                labels.push(name);
+            }
+        }
+        let config = blood::FilterColumns {
+            width: columns.len() as u64,
+            global_width: (labels.ends.len() - columns.len()) as u64,
+            physical: source.is_some() as u8,
+            multiple: (t.schemas.len() > 1) as u8,
+        };
+        let mapped = mapping(t.maps.get(source.unwrap_or(0)));
+        let mut tests = Vec::new();
+        let mut assignments = Vec::new();
+        for (i, rule) in rules.iter().enumerate() {
             for g in &rule.groups {
-                let mut conditions = vec![];
                 for test in g {
-                    let index = resolve(&test.field, columns, map, freq);
-                    let physical = freq && test.physical_frequency();
-                    ensure!(
-                        !freq
-                            || index != usize::MAX
-                            || KEYS.contains(&token(&test.field).as_str())
-                            || find(&t.columns, &[&test.field]) != usize::MAX,
-                        "Filter {} potrebuje stĺpec {}",
-                        rule.name,
-                        test.field
-                    );
-                    let operand = if physical {
-                        Operand::Probe
-                    } else if !freq && t.schemas.len() > 1 && token(&test.field) == "frequency" {
-                        Operand::BySource(Arc::clone(&frequencies))
-                    } else {
-                        Operand::Column(index)
-                    };
-                    conditions.push(Condition {
-                        operand,
-                        lo: test.lo,
-                        hi: test.hi,
+                    tests.push(blood::Predicate {
+                        rule: i as u64,
+                        count: g.len() as u64,
+                        column: labels.push(&test.field),
+                        low: test.lo,
+                        high: test.hi,
+                        kind: 0,
                     });
                 }
-                groups.push(conditions)
             }
-            let mut set = BTreeMap::<usize, Vec<f64>>::new();
-            for (k, values) in &rule.set {
-                let idx = resolve(k, columns, map, freq);
-                if idx == usize::MAX || freq && map.is_some_and(|m| idx != m.mcc && idx != m.mnc) {
-                    continue;
-                }
-                let v = set.entry(idx).or_default();
-                for x in values {
-                    if !v.contains(x) {
-                        v.push(*x)
-                    }
-                }
-            }
-            list.push(Compiled { groups, set });
-        }
-        Ok(Self(list))
-    }
-    fn select(&self, r: &Row, f: f64) -> Option<usize> {
-        let mut size = 0;
-        let mut best = None;
-        for (i, rule) in self.0.iter().enumerate() {
-            for g in &rule.groups {
-                if g.len() > size && g.iter().all(|c| c.matches(r, f)) {
-                    best = Some(i);
-                    size = g.len();
-                }
+            for (name, values) in &rule.set {
+                let column = labels.push(name);
+                assignments.extend(values.iter().map(|&expected| blood::Assignment {
+                    rule: i as u64,
+                    column,
+                    expected,
+                }));
             }
         }
-        best
-    }
-    pub fn accepts(&self, r: &Row, f: f64) -> bool {
-        let Some(i) = self.select(r, f) else {
-            return self.0.is_empty();
+        let error = blood::bind_filters(
+            &labels.data,
+            &labels.ends,
+            &config,
+            &mapped,
+            &mut tests,
+            &mut assignments,
+        );
+        if error != 0 {
+            let item = &tests[(error - 1) as usize];
+            bail!(
+                "Filter {} potrebuje stĺpec {}",
+                rules[item.rule as usize].name,
+                labels.get(item.column as usize)
+            );
+        }
+        let source_hz = if tests.iter().any(|test| test.kind == 2) {
+            source_frequencies(t)
+        } else {
+            vec![]
         };
-        self.0[i]
-            .set
-            .iter()
-            .all(|(&idx, values)| values.iter().all(|&x| Some(x) == number(r.get(idx))))
+        assignments.retain(|a| a.column != u64::MAX);
+        let mut sets = vec![SetValues::new(); rules.len()];
+        for a in &assignments {
+            sets[a.rule as usize]
+                .entry(a.column as usize)
+                .or_default()
+                .push(a.expected);
+        }
+        Ok(Self {
+            sets,
+            tests,
+            source_hz,
+            assignments,
+        })
     }
-    /// Coverage uses the same winning rule as the frequency probes. Only
-    /// operator fields are assignments in a per-source, physical-Hz plan.
-    pub fn assignment(&self, r: &Row, hz: f64) -> Option<&BTreeMap<usize, Vec<f64>>> {
-        self.select(r, hz).map(|i| &self.0[i].set)
+
+    fn select(&self, r: &Row, f: f64) -> Option<usize> {
+        if self.tests.is_empty() {
+            return None;
+        }
+        let hz = self.source_hz.get(r.source).copied().unwrap_or(usize::MAX);
+        let id = r
+            .data
+            .fields(|text, ends, wide| blood::select(text, ends, wide, &self.tests, f, hz as u64));
+        (id as usize).checked_sub(1)
     }
+    pub fn bandwidth(&self, r: &Row, f: f64, width: f64) -> (bool, bool) {
+        let status = r.data.fields(|text, ends, wide| {
+            blood::bandwidth(text, ends, wide, &self.tests, &self.assignments, f, width)
+        });
+        (status != 0, status == 2)
+    }
+    pub fn assignment(&self, r: &Row, hz: f64) -> Option<&SetValues> {
+        self.select(r, hz).map(|i| &self.sets[i])
+    }
+}
+type Changes = Vec<(usize, String)>;
+fn combinations(rule: &SetValues, columns: &[String]) -> Result<Vec<Changes>> {
+    if rule.is_empty() {
+        return Ok(vec![vec![]]);
+    }
+    let labels = ColumnNames::from_iter(rule.keys().map(|&i| columns[i].as_str()));
+    let sizes: Vec<_> = rule.values().map(|v| v.len() as u64).collect();
+    let mut indices = [0; 16];
+    let count = blood::filter_combinations(&labels.data, &labels.ends, &sizes, &mut indices);
+    let mut larger = Vec::new();
+    let plan = if count > indices.len() as u64 {
+        let count = usize::try_from(count).context("Príliš veľa kombinácií filtra.")?;
+        larger
+            .try_reserve_exact(count)
+            .context("Príliš veľa kombinácií filtra.")?;
+        larger.resize(count, 0);
+        blood::filter_combinations(&labels.data, &labels.ends, &sizes, &mut larger);
+        &larger[..]
+    } else {
+        &indices[..count as usize]
+    };
+    let actions: Vec<_> = rule
+        .iter()
+        .flat_map(|(&i, values)| values.iter().map(move |x| (i, x.to_string())))
+        .collect();
+    Ok(plan
+        .chunks_exact(rule.len())
+        .map(|ids| ids.iter().map(|&i| actions[i as usize].clone()).collect())
+        .collect())
 }
 pub(super) fn apply(t: &mut Table, rules: &[Rule], keep: bool, stop: &Cancellation) -> Result<()> {
     if rules.is_empty() {
         return Ok(());
     }
-    for rule in rules {
-        for field in rule.set.keys() {
-            if resolve(field, &t.columns, t.maps.first(), false) == usize::MAX {
-                t.columns.push(field.clone())
-            }
-        }
-    }
+    let names: Vec<_> = rules.iter().flat_map(|rule| rule.set.keys()).collect();
+    let labels = ColumnNames::from_iter(
+        t.columns
+            .iter()
+            .chain(names.iter().copied())
+            .map(String::as_str),
+    );
+    let mut append = vec![0; names.len()];
+    blood::filter_columns(
+        &labels.data,
+        &labels.ends,
+        t.columns.len() as u64,
+        &mapping(t.maps.first()),
+        &mut append,
+    );
+    t.columns.extend(
+        names
+            .into_iter()
+            .zip(append)
+            .filter(|(_, add)| *add != 0)
+            .map(|(name, _)| name.clone()),
+    );
     let rules = Rules::new(t, rules, None)?;
-    let mut combos = vec![];
-    for rule in &rules.0 {
-        let mut sets = vec![vec![]];
-        let mut sorted: Vec<_> = rule.set.iter().collect();
-        sorted.sort_by_key(|(i, _)| &t.columns[**i]);
-        for (&i, vals) in sorted {
-            let mut next = vec![];
-            for set in sets {
-                for val in vals {
-                    let mut updated = set.clone();
-                    updated.push((i, val.to_string()));
-                    next.push(updated);
-                }
-            }
-            sets = next;
-        }
-        combos.push(sets);
-    }
+    let combos = rules
+        .sets
+        .iter()
+        .map(|r| combinations(r, &t.columns))
+        .collect::<Result<Vec<_>>>()?;
+
     let mut out = Vec::with_capacity(t.rows.len());
     for (index, mut row) in t.rows.drain(..).enumerate() {
         if index.is_multiple_of(4096) {
@@ -391,4 +342,64 @@ pub(super) fn apply(t: &mut Table, rules: &[Rule], keep: bool, stop: &Cancellati
     }
     t.rows = out;
     Ok(())
+}
+#[cfg(test)]
+mod parser_tests {
+    use super::*;
+
+    #[test]
+    fn nested_and_ungrouped_device_rules_preserve_values_and_group_order() {
+        let input = "intro<qUery>\u{feff}(\"MCC\" = 231 AND \"MNC\" = 3 AND \"MNC\" = 3); OR ; (; (\"Frequency\" = 801000000 - 811000000 AND \"RSRP\" = -79,5\u{a0}- -104); OR ; (\"SSRef\" = 3); );</QuErY>tail";
+        let rule = parse_filter("test.txt", input).unwrap();
+        assert_eq!(rule.set["MNC"], vec![3.]);
+        assert_eq!(rule.groups.len(), 2);
+        assert!(rule.groups[0][0].physical_frequency());
+        assert_eq!((rule.groups[0][1].lo, rule.groups[0][1].hi), (-104., -79.5));
+        assert!(rule.groups[1][0].physical_frequency());
+        let alternatives = (0..100)
+            .map(|i| format!(r#"("MNC"={i})"#))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let rule = parse_filter("wide.txt", &format!("\"MCC\"=231;{alternatives}")).unwrap();
+        assert_eq!(rule.groups.len(), 100);
+        assert_eq!(rule.groups[99][0].hi, 99.);
+    }
+
+    #[test]
+    fn bad_filter_errors_retain_field_and_parenthesis_diagnostics() {
+        for (text, expected) in [
+            (r#""A"=1; "B"=1-2-3"#, "Neplatná podmienka poľa B"),
+            (r#""A"=1; ("B"=2) OR "C"=3"#, "mimo skupín"),
+            (r#""A"=1; "B"=2)"#, "Nadbytočná"),
+            (r#""A"=1; ("B"=2"#, "Neuzavretá"),
+            (r#""A"=1-2; "B"=3"#, "priradenia"),
+            (r#""A"=1; ("B"=2 GHz)"#, "Neplatný filter"),
+        ] {
+            assert!(
+                parse_filter("bad.txt", text)
+                    .unwrap_err()
+                    .to_string()
+                    .contains(expected),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn assignment_product_uses_label_order_and_original_value_order() {
+        let columns = ["MNC".to_owned(), "MCC".to_owned()];
+        let set = BTreeMap::from([(0, vec![6., 3.]), (1, vec![231., 230.])]);
+        let result = combinations(&set, &columns).unwrap();
+        let pairs = result
+            .iter()
+            .map(|row| {
+                assert_eq!((row[0].0, row[1].0), (1, 0));
+                (row[0].1.as_str(), row[1].1.as_str())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            pairs,
+            [("231", "6"), ("231", "3"), ("230", "6"), ("230", "3")]
+        );
+    }
 }

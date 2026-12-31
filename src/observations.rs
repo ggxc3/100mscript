@@ -103,42 +103,37 @@ pub fn read_observations(input: &MapInput, stop: &Cancellation) -> Result<Observ
         power_column: columns.get(power).cloned().unwrap_or_default(),
         ..Default::default()
     };
+    let indices = [lat, lon, mcc, mnc, power, quality, pci, freq].map(|i| i as u64);
     visit_rows(
         &input.path,
         input.encoding,
         tech.unwrap_or_default(),
         stop,
         |r| {
-            let gps = number(r.get(lon))
-                .zip(number(r.get(lat)))
-                .filter(|&(x, y)| x.abs() <= 180. && y.abs() <= 90. && (x, y) != (0., 0.));
-            let Some((longitude, latitude)) = gps else {
-                data.skipped_gps += 1;
-                return;
-            };
-            let Point(east, north) = projection::forward(Point(longitude, latitude));
-            if !east.is_finite() || !north.is_finite() {
+            let mut p = blood::PlotPoint::default();
+            let valid = r.data.fields(|text, ends, wide| {
+                blood::observation(text, ends, wide, &indices, &projection::PROJ, &mut p)
+            });
+            if valid == 0 {
                 data.skipped_gps += 1;
                 return;
             }
-            let integer = |i| r.get(i).trim().parse::<u16>().ok();
-            let radio = |i| number(r.get(i)).map(|n| n as f32).filter(|n| n.is_finite());
             data.points.push(Observation {
                 row: r.original,
-                east,
-                north,
+                east: p.x,
+                north: p.y,
                 heading: None,
-                latitude,
-                longitude,
+                latitude: p.lat,
+                longitude: p.lon,
                 time: r
                     .time
                     .or_else(|| timing::local(r.get(date), r.get(time)))
                     .or_else(|| timing::utc(r.get(utc))),
-                network: integer(mcc).zip(integer(mnc)),
-                power: radio(power),
-                sinr: radio(quality),
-                pci: integer(pci),
-                frequency: number(r.get(freq)),
+                network: u16::try_from(p.mcc).ok().zip(u16::try_from(p.mnc).ok()),
+                power: p.power.is_finite().then_some(p.power),
+                sinr: p.quality.is_finite().then_some(p.quality),
+                pci: u16::try_from(p.pci).ok(),
+                frequency: p.frequency.is_finite().then_some(p.frequency),
             });
         },
     )?;

@@ -1,6 +1,5 @@
 //! Shared local processing engine. No GUI or external processes are required.
 use anyhow::{Context, Result, bail, ensure};
-use csv::StringRecord;
 use rayon::prelude::*;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -8,8 +7,12 @@ use std::{
     path::Path,
     sync::LazyLock,
 };
+#[doc(hidden)]
+pub mod blood;
 mod config;
 mod coverage;
+mod csv_output;
+use csv_output::CsvStream;
 mod encoding;
 pub use encoding::Encoding;
 mod export;
@@ -24,6 +27,8 @@ mod frequency;
 mod heading;
 pub use heading::Heading;
 mod input;
+mod job;
+use job::plan;
 mod mobile;
 mod observations;
 mod overview;
@@ -42,6 +47,8 @@ pub use coverage::{
 pub use export::{CsvHeader, Draft, destinations, outputs, save_log};
 use filters::Rule;
 pub use filters::{FilterCondition, Rule as FilterRule, inspect_filter};
+#[doc(hidden)]
+pub use input::ColumnNames;
 use input::*;
 pub use input::{
     KEYS, Schema, preview, preview_as, preview_for, suggest, suggest_for_technology, token,
@@ -56,13 +63,7 @@ pub use sqc::{SqcStream, is_sqc, preview_sqc};
 pub use timing::{interval_fields, local_date, local_fields};
 
 fn number(s: &str) -> Option<f64> {
-    let s = s.trim();
-    let x: f64 = if s.contains(',') {
-        s.replace(',', ".").parse()
-    } else {
-        s.parse()
-    }
-    .ok()?;
+    let x = blood::number(s.trim().as_bytes());
     x.is_finite().then_some(x)
 }
 fn numeric(a: &str, b: &str) -> std::cmp::Ordering {
@@ -148,6 +149,7 @@ struct Plan {
     filters: Vec<String>,
     dest: Vec<String>,
     target: Target,
+    flow: blood::Workflow,
 }
 impl Plan {
     fn files(&self) -> Result<export::Files> {
@@ -157,117 +159,6 @@ impl Plan {
             export::Files::new(&self.dest)
         }
     }
-}
-
-fn plan(cfg: &Config, target: Target) -> Result<Plan> {
-    let mut c = cfg.clone();
-    ensure!(
-        c.task().is_coverage() || c.coverage_export == CoverageExport::Operators,
-        "Spoločné pokrytie sietí je dostupné pri trase, štvorcoch, území a stanovištiach."
-    );
-    ensure!(
-        !c.frequency_mode_enabled || c.task() == Mode::Frequencies,
-        "Nezlučiteľné nastavenia režimu a frekvencií."
-    );
-    c.frequency_mode_enabled = c.task() == Mode::Frequencies;
-    ensure!(
-        matches!(c.zone_mode.as_str(), "segments" | "center" | "original")
-            && c.zone_size_m.is_finite()
-            && c.zone_size_m > 0.,
-        "Neplatný režim alebo veľkosť zóny."
-    );
-    ensure!(
-        c.rsrp_threshold.is_finite() && c.sinr_threshold.is_finite(),
-        "Neplatné hranice kvality."
-    );
-    let freq = c.frequency_mode_enabled;
-    let paths = if freq {
-        ensure!(
-            !c.mobile_mode_enabled
-                && !c.include_empty_zones
-                && !c.add_custom_operators
-                && c.excluded_original_rows.is_empty(),
-            "Nezlučiteľné nastavenia frekvenčného režimu"
-        );
-        ensure!(
-            [c.frequency_lte_bv_mhz, c.frequency_5g_bv_mhz]
-                .iter()
-                .all(|v| *v >= 0. && (v * 1e6).is_finite()),
-            "Neplatné BW"
-        );
-        if c.frequency_inputs.is_empty() {
-            // A plain SQC path means all of its supported scanners, just as
-            // in the desktop file picker. An explicit selection takes priority.
-            let sources = unique(&c.input_file_paths, &c.file_path);
-            ensure!(
-                c.input_file_paths.is_empty() || sources.len() == c.input_file_paths.len(),
-                "Prázdne alebo dvakrát pridané meranie pre frekvencie."
-            );
-            for path in sources {
-                ensure!(
-                    is_sqc(&path),
-                    "Pri CSV zadajte technológiu a stĺpec v Hz cez frequency_inputs."
-                );
-                for schema in preview_sqc(&path)? {
-                    c.frequency_inputs
-                        .push(FrequencyInput::from_sqc(&path, &schema));
-                }
-            }
-        }
-        c.frequency_inputs
-            .iter()
-            .map(|x| x.file_path.clone())
-            .collect()
-    } else {
-        unique(&c.input_file_paths, &c.file_path)
-    };
-    ensure!(!paths.is_empty(), "Pridaj vstupné meranie CSV alebo SQC.");
-    c.file_path = paths[0].clone();
-    let nsa = if c.task().is_coverage() {
-        coverage::prepare(&mut c, &paths)?
-    } else if c.mobile_mode_enabled {
-        let files = unique(&c.mobile_nsa_lte_file_paths, &c.mobile_nsa_lte_file_path);
-        if files.is_empty() && paths.iter().all(|p| is_sqc(p)) {
-            paths.clone()
-        } else {
-            files
-        }
-    } else {
-        vec![]
-    };
-    if c.mobile_mode_enabled && !c.task().is_coverage() {
-        ensure!(!nsa.is_empty(), "Pridaj aspoň jeden súbor NSA LTE.");
-        ensure!(c.mobile_time_tolerance_ms >= 0, "Neplatná tolerancia v ms.");
-    }
-    timing::windows(&c.time_windows)?;
-    let filters = filters::paths(&c);
-    c.filter_paths = Some(filters.clone());
-    if target == Target::Protocol {
-        ensure!(
-            matches!(c.task(), Mode::Area | Mode::Points) && !c.coverage.template_path.is_empty(),
-            "Pre protokol obce alebo stanovíšť vyberte šablónu XLSX."
-        );
-        ensure!(
-            c.coverage.technology != Technology::Nsa || !c.coverage.lte.input_file_paths.is_empty(),
-            "Pre protokol 5G NSA doplňte merania LTE."
-        );
-    }
-    let dest = target.destinations(&c);
-    export::check(
-        if target == Target::Direct { &dest } else { &[] },
-        &paths,
-        &nsa,
-        &filters,
-        if freq { &c.frequency_inputs } else { &[] },
-    )?;
-    Ok(Plan {
-        config: c,
-        paths,
-        nsa,
-        filters,
-        dest,
-        target,
-    })
 }
 
 /// Check for collisions before a desktop user is asked to replace old exports.
@@ -387,7 +278,7 @@ fn calculate(
     progress: &Reporter,
     map: Option<&mut overview::Collector>,
 ) -> Result<(Summary, export::Files)> {
-    if plan.config.task().is_coverage() {
+    if plan.flow.coverage != 0 {
         return coverage::execute(plan, progress, map, None);
     }
     let prepared = prepare_legacy(plan, progress, None)?;
@@ -413,7 +304,7 @@ fn finish_legacy(
         ds.orient_map(c, progress.stop)?;
     }
     let mut files = plan.files()?;
-    if c.frequency_mode_enabled {
+    if plan.flow.frequency != 0 {
         frequency::save(&ds, c, &rules, &mut summary, &mut files, progress, map)?;
         summary.frequency_5g_file = dest[0].clone();
         summary.frequency_lte_file = dest[1].clone();
@@ -452,7 +343,7 @@ fn prepare_legacy(
         ..
     } = plan;
     let stop = progress.stop;
-    let freq = c.frequency_mode_enabled;
+    let freq = plan.flow.frequency != 0;
     let mut summary = Summary {
         include_empty_zones: c.include_empty_zones,
         ..Default::default()
@@ -461,130 +352,46 @@ fn prepare_legacy(
     let mut table = load(paths, c, &mut summary, progress)?;
     if let Some(report) = &mut review {
         report.read = table.rows.len();
-        report.source_rows = vec![0; paths.len()];
-        for (i, row) in table.rows.iter().enumerate() {
-            if i.is_multiple_of(4096) {
-                stop.check()?;
-            }
-            report.source_rows[row.source] += 1;
+        let mut counts = vec![0; paths.len()];
+        let mut sources = Vec::with_capacity(table.rows.len().min(4096));
+        for chunk in table.rows.chunks(4096) {
+            stop.check()?;
+            sources.clear();
+            sources.extend(chunk.iter().map(|r| r.source as u64));
+            blood::review_sources(&sources, &mut counts);
         }
+        report.source_rows = counts.into_iter().map(|v| v as usize).collect();
     }
     progress.step("Príprava meraní", 30)?;
     let intervals = timing::windows(&c.time_windows)?;
-    if paths.len() > 1 || !intervals.is_empty() || c.mobile_mode_enabled {
+    if plan.flow.stamp != 0 {
         timing::stamp(&mut table, freq);
-        if paths.len() > 1 {
-            table.rows.sort_by_key(|r| r.time.unwrap_or(i64::MAX));
+        if plan.flow.sort_rows != 0 {
+            timing::sort(&mut table.rows);
         }
-        if !intervals.is_empty() {
+        if plan.flow.require_time != 0 {
             ensure!(
                 table.rows.iter().any(|r| r.time.is_some()),
                 "V meraniach chýbajú použiteľné časové údaje."
             )
         }
     }
-    if !freq {
-        table.number_rows(c, paths.len() > 1)?;
+    if plan.flow.number_rows != 0 {
+        table.number_rows(c, plan.flow.sort_rows != 0)?;
     }
     progress.step("Filtre", 38)?;
     let rules = filters::load(filters)?;
-    if !freq {
+    if plan.flow.apply_rules != 0 {
         filters::apply(&mut table, &rules, c.keep_original_rows, stop)?;
     }
-    let synchronized_nr = if c.mobile_mode_enabled {
+    let synchronized_nr = if plan.flow.sync_lte != 0 {
         progress.step("Synchronizácia NSA LTE", 45)?;
         Some(mobile::sync(&mut table, c, paths, nsa, &rules, progress)?)
     } else {
         None
     };
     progress.step("Transformácia GPS", 52)?;
-    // Fill one slot per input row, keeping source order for ties. Filtering
-    // afterwards avoids per-worker intermediate buffers on very long tracks.
-    let mut samples = vec![Sample::default(); table.rows.len()];
-    samples
-        .par_iter_mut()
-        .zip(&table.rows)
-        .enumerate()
-        .try_for_each(|(i, (slot, r))| -> Result<()> {
-            if i.is_multiple_of(4096) {
-                stop.check()?;
-            }
-            slot.index = usize::MAX;
-            let m = table.map(r);
-            let Some(rsrp) = number(r.get(m.rsrp)) else {
-                return Ok(());
-            };
-            let (a, b) = (r.get(m.lon).trim(), r.get(m.lat).trim());
-            if a.is_empty() || b.is_empty() {
-                return Ok(());
-            }
-            let (Some(x), Some(y)) = (number(a), number(b)) else {
-                bail!(
-                    "{} · Neplatná súradnica v riadku {}. Skontrolujte stĺpce GPS.",
-                    paths[r.source],
-                    r.original
-                )
-            };
-            ensure!(
-                x.abs() <= 180. && y.abs() <= 90.,
-                "{} · Súradnica mimo rozsahu na riadku {}",
-                paths[r.source],
-                r.original
-            );
-            let xy = projection::forward(Point(x, y));
-            ensure!(
-                xy.0.is_finite() && xy.1.is_finite(),
-                "Chyba transformácie GPS"
-            );
-            let (u, v) = xy.cell(c.zone_size_m);
-            *slot = Sample {
-                index: i,
-                datum: i,
-                xy,
-                zone: Zone(u, v),
-                distance: 0.,
-                rsrp,
-                sinr: number(r.get(m.sinr)),
-            };
-            Ok(())
-        })?;
-    if let Some(report) = review {
-        for (i, (sample, r)) in samples.iter().zip(&table.rows).enumerate() {
-            if i.is_multiple_of(4096) {
-                stop.check()?;
-            }
-            if sample.index != usize::MAX {
-                continue;
-            }
-            let m = table.map(r);
-            let failure = if number(r.get(m.rsrp)).is_none() {
-                Rejection::new(
-                    m.rsrp,
-                    "chýba alebo je chybný výkon",
-                    "Očakávame číselný výkon v dBm.",
-                )
-            } else {
-                let col = if r.get(m.lat).trim().is_empty() {
-                    m.lat
-                } else {
-                    m.lon
-                };
-                Rejection::new(
-                    col,
-                    "chýba poloha GPS",
-                    "Na umiestnenie bodu treba obe súradnice.",
-                )
-            };
-            let cols = if freq {
-                &table.schemas[r.source].columns
-            } else {
-                &table.columns
-            };
-            failure.record(report, cols, paths, r);
-            report.diagnostics.invalid += 1;
-        }
-    }
-    samples.retain(|s| s.index != usize::MAX);
+    let samples = standard::prepare_samples(&table, paths, c, freq, review, stop)?;
     let mut ds = Dataset {
         table,
         samples,
@@ -592,21 +399,12 @@ fn prepare_legacy(
         headings: vec![],
     };
     progress.step("Rozdelenie trasy", 68)?;
-    if c.zone_mode == "segments" {
+    if plan.flow.segments != 0 {
         route::assign(&mut ds, c, stop)?;
     }
     timing::cut(&mut ds, c, &intervals, &mut summary);
-    if c.zone_mode != "segments" {
-        for s in &ds.samples {
-            ds.points.entry(s.zone).or_insert_with(|| {
-                if c.zone_mode == "original" {
-                    s.xy
-                } else {
-                    let Point(x, y) = s.zone.corner(c);
-                    Point(x + c.zone_size_m / 2., y + c.zone_size_m / 2.)
-                }
-            });
-        }
+    if plan.flow.segments == 0 {
+        standard::place_squares(&mut ds, c);
     }
     progress.step("Vyhodnotenie zón", 80)?;
     Ok(Legacy {

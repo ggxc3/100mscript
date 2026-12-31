@@ -1,7 +1,7 @@
 //! Map viewer. The input preview and the immutable result of a completed
 //! calculation are separate layers and share a single metric viewport.
 use super::*;
-use engine::{MapLayer, Marker, Reading, interval_fields};
+use engine::{MapLayer, Marker, Reading, blood, interval_fields};
 use gpui_kit::{
     Bounds, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PinchEvent,
     Pixels, Point, Role, ScrollDelta, ScrollEvent, TestSupportExt, canvas as gpui_canvas, fill,
@@ -36,6 +36,19 @@ type Screen = Point<Pixels>;
 type Frame = Bounds<Pixels>;
 fn screen_distance(a: Screen, b: Screen) -> f32 {
     f32::from(a.x - b.x).hypot(f32::from(a.y - b.y))
+}
+
+fn probe(i: usize, (x, y): XY, heading: Option<engine::Heading>) -> blood::MapProbe {
+    let (east, north) = heading.map_or((0., 0.), |h| (h.east, h.north));
+    blood::MapProbe {
+        x,
+        y,
+        index: i as u64,
+        east,
+        north,
+        heading: heading.is_some().into(),
+        cell: 0,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -231,28 +244,21 @@ impl Plot {
             .points()
             .binary_search_by_key(&keep.cell, |m| m.cell)
             .unwrap_or_else(|_| {
-                self.points()
-                    .iter()
-                    .enumerate()
-                    .min_by(|(_, a), (_, b)| {
-                        let dist = |m: &Marker| (m.east - keep.east).hypot(m.north - keep.north);
-                        dist(a).total_cmp(&dist(b))
-                    })
-                    .map_or(0, |(i, _)| i)
+                let (mut best, mut selected) = (f64::INFINITY, 0);
+                self.probes(|points| {
+                    blood::map_closest(points, keep.east, keep.north, 0., &mut best, &mut selected)
+                });
+                selected as usize
             });
     }
-
-    fn hit(&self, m: Marker, xy: XY) -> bool {
-        if self.segmented
-            || (m.east - xy.0).abs() > self.size_m * 1.1
-            || (m.north - xy.1).abs() > self.size_m * 1.1
-        {
-            return false;
-        }
-        if self.task == Mode::Points {
-            (xy.0 - m.east).hypot(xy.1 - m.north) <= self.size_m / 2.
-        } else {
-            contains(xy, &m.outline(self.size_m))
+    fn probes(&self, mut consume: impl FnMut(&mut [blood::MapProbe])) {
+        let mut batch = [blood::MapProbe::default(); 256];
+        for (i, chunk) in self.points().chunks(batch.len()).enumerate() {
+            let start = i * batch.len();
+            for (j, m) in chunk.iter().enumerate() {
+                batch[j] = probe(start + j, (m.east, m.north), m.heading);
+            }
+            consume(&mut batch[..chunk.len()]);
         }
     }
 }
@@ -358,32 +364,26 @@ impl Desktop {
         {
             bounds.include(raw.visible.extent);
         }
-        if bounds.valid() {
-            let min_span = if self.map.stage == Stage::Raw {
-                100.
-            } else {
-                30.
-            };
-            bounds = bounds.pad((min_span - bounds.span()).max(0.) * 0.5);
-        }
-        if self.can_reference() {
-            if let Some(size) = self.map.preview.square
-                && bounds.valid()
-            {
-                bounds = bounds.pad(size);
-            } else if let Some(grid) = self.map.preview.extent() {
-                // Fit a small local definition, but do not lose a short
-                // recording within a nationwide reference table.
-                if bounds.valid() {
-                    bounds = bounds.pad(100.);
-                }
-                let mut all = bounds;
-                all.include(grid);
-                if !bounds.valid() || all.span() <= bounds.span() * 1.75 {
-                    bounds = all;
-                }
-            }
-        }
+        let reference = self.can_reference();
+        let square = self
+            .map
+            .preview
+            .square
+            .filter(|_| reference)
+            .unwrap_or(f64::NAN);
+        let grid = if reference && (!square.is_finite() || !bounds.valid()) {
+            self.map.preview.extent().unwrap_or_default()
+        } else {
+            Extent::default()
+        };
+        let mut area = bounds.metric();
+        blood::map_fit(
+            &mut area,
+            &grid.metric(),
+            square,
+            (self.map.stage == Stage::Raw).into(),
+        );
+        let bounds = Extent::from(area);
         self.map.camera = Camera::fit(bounds);
         self.map.drag = None;
     }
@@ -428,16 +428,16 @@ impl Desktop {
         self.map.preview.selected = None;
         if self.map.inspect_raw {
             if let Some(raw) = &mut self.map.raw {
-                raw.selected = raw
-                    .selected
-                    .saturating_add_signed(step)
-                    .min(raw.visible.len.saturating_sub(1));
+                raw.selected =
+                    blood::map_move(raw.selected as u64, raw.visible.len as u64, step as i64)
+                        as usize;
             }
         } else if let Some(plot) = self.plot_mut() {
-            plot.selected = plot
-                .selected
-                .saturating_add_signed(step)
-                .min(plot.points().len() - 1);
+            plot.selected = blood::map_move(
+                plot.selected as u64,
+                plot.points().len() as u64,
+                step as i64,
+            ) as usize;
         }
         self.reveal();
         cx.notify();
@@ -493,69 +493,69 @@ impl Desktop {
         let reach = 15_f32
             .max(raw_stamp.hit_radius())
             .max(result_stamp.hit_radius());
-        let mut distance = reach;
-        let mut hits = vec![];
-        let mut test = |location, heading, raw, i| {
-            let at = view.screen(location);
-            if !view.frame.contains(&at) {
-                return;
-            }
-            let d = screen_distance(at, point);
-            let stamp = if raw { raw_stamp } else { result_stamp };
-            if d > reach || (d > 15. && !stamp.oriented(heading).contains(point - at)) {
-                return;
-            }
-            if d + 0.01 < distance {
-                hits.clear();
-                distance = d;
-            }
-            if d <= distance + 0.01 {
-                hits.push((raw, i));
-            }
+        let current = if self.map.inspect_raw {
+            self.map.raw.as_ref().map(|r| r.selected)
+        } else {
+            self.plot().map(|p| p.selected)
         };
+        let mut pick = blood::MapChoice {
+            x: xy.0,
+            y: xy.1,
+            sx: point.x.into(),
+            sy: point.y.into(),
+            inspect_raw: self.map.inspect_raw.into(),
+            current: current.map_or(u64::MAX, |i| i as u64),
+            chosen: u64::MAX,
+            distance: reach,
+            reach,
+            ..Default::default()
+        };
+        let viewport = view.viewport();
         if self.map.stage != Stage::Results
             && let Some(raw) = &self.map.raw
         {
             let near = Extent { min: xy, max: xy }.pad(f64::from(reach + 1.) / view.scale);
-            raw.visit(near, |i, p| test((p.east, p.north), p.heading, true, i));
+            let symbol = raw_stamp.metric();
+            raw.probes(near, |points| {
+                blood::map_pick(points, &viewport, &symbol, 1, 0., 0, &mut pick)
+            });
         }
         let mut cell = None;
         if self.map.stage != Stage::Raw
             && let Some(plot) = self.plot()
         {
-            for (i, &m) in plot.points().iter().enumerate() {
-                test((m.east, m.north), m.heading, false, i);
-                if self.map.shapes && plot.hit(m, xy) {
-                    cell = Some((false, i));
+            let size = if self.map.shapes && !plot.segmented {
+                plot.size_m
+            } else {
+                0.
+            };
+            let stations = (plot.task == Mode::Points).into();
+            let symbol = result_stamp.metric();
+            plot.probes(|points| {
+                blood::map_pick(points, &viewport, &symbol, 0, size, stations, &mut pick);
+                for p in points.iter().filter(|p| p.cell != 0) {
+                    let i = p.index as usize;
+                    if p.cell == 1 || contains(xy, &plot.points()[i].outline(size)) {
+                        cell = Some((false, i));
+                    }
                 }
-            }
-        } else if hits.is_empty()
+            });
+        } else if pick.chosen == u64::MAX
             && self.map.stage == Stage::Raw
             && let Some(size) = self.map.preview.square
             && size * view.scale >= reference::MIN_SPAN
             && let Some(raw) = &self.map.raw
         {
-            // Within a preview square select the closest original reading.
-            // An empty area never manufactures a processed value.
-            let mut best = f64::INFINITY;
-            raw.visit(Extent { min: xy, max: xy }.pad(size), |i, p| {
-                let d = (p.east - xy.0).hypot(p.north - xy.1);
-                if d < best && contains(xy, &p.outline(size)) {
-                    best = d;
-                    cell = Some((true, i));
-                }
+            let (mut best, mut i) = (f64::INFINITY, u64::MAX);
+            raw.probes(Extent { min: xy, max: xy }.pad(size), |points| {
+                blood::map_closest(points, xy.0, xy.1, size, &mut best, &mut i)
             });
+            if i != u64::MAX {
+                cell = Some((true, i as usize));
+            }
         }
-        let current = if self.map.inspect_raw {
-            self.map.raw.as_ref().map(|r| (true, r.selected))
-        } else {
-            self.plot().map(|p| (false, p.selected))
-        };
-        let idx = hits
-            .iter()
-            .position(|h| Some(*h) == current)
-            .map_or(0, |i| (i + 1) % hits.len());
-        if let Some((raw, i)) = hits.get(idx).copied().or(cell) {
+        let hit = (pick.chosen != u64::MAX).then_some((pick.raw != 0, pick.chosen as usize));
+        if let Some((raw, i)) = hit.or(cell) {
             self.map.preview.selected = None;
             self.map.inspect_raw = raw;
             if raw {

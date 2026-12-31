@@ -1,0 +1,382 @@
+namespace measure
+
+const LINE: u8 = 0
+const AREA: u8 = 1
+const POINTS: u8 = 2
+const OUTSIDE: u8 = 1
+const INSIDE: u8 = 2
+const BOTH: u8 = 3
+
+@repr(C) @derive(Copy)
+pub struct Thresholds {
+    power: f64, quality: f64, antenna: f64, building: f64, speed: f64,
+    outside: f64, inside: f64, technology: u8, mode: u8, prefer: u8
+}
+@repr(C) @derive(Copy)
+pub struct Receiver {
+    power: f64, quality: f64, own_power: u8, own_quality: u8,
+    primary_sinr: u8, override_sinr: u8, speed_set: u8
+}
+
+// Companion LTE and GSM streams may have their own thresholds. An
+// explicitly disabled quality check must override the main stream setting.
+@export("measure_thresholds")
+pub fn limits(mut p: Thresholds, options: Receiver) -> u8 {
+    if options.own_power != 0 { p.power = options.power }
+    if options.own_quality != 0 { p.quality = options.quality }
+    let enabled = p.technology != GSM && (if options.override_sinr == 2 {
+        options.primary_sinr != 0
+    } else { options.override_sinr != 0 })
+    if !enabled { p.quality = std.f64.NAN }
+    p.outside = p.power + p.antenna
+    p.inside = p.outside + p.building
+    if p.mode != POINTS { p.prefer = 1 }
+    if p.technology <= LTE && p.mode != LINE && options.speed_set == 0 { p.speed = 150.0 }
+    if enabled { 1 } else { 0 }
+}
+
+@derive(Copy)
+struct Average { sum: f64 = 0.0, correction: f64 = 0.0, count: u64 = 0 }
+fn accumulate(mut a: Average, x: f64) {
+    if !std.f64.is_finite(x) { return }
+    let term = x - a.correction
+    let next = a.sum + term
+    a.correction = (next - a.sum) - term
+    a.sum = next
+    a.count = a.count + 1
+}
+
+fn average(a: Average) -> f64 {
+    if a.count == 0 { return std.f64.NAN }
+    let scaled = a.sum / a.count.to_f64() * 100.0
+    let x = std.f64.abs(scaled)
+    let middle = std.f64.trunc(x) + 0.5
+    let rounded = if std.f64.abs(x - middle) <= 2.0 * std.f64.EPSILON * x {
+        std.f64.copysign(std.f64.round(middle), scaled)
+    } else { std.f64.round(scaled) }
+    if rounded == 0.0 { 0.0 } else { rounded / 100.0 }
+}
+fn reaches(power: f64, threshold: f64) -> bool {
+    power >= threshold || threshold - power <= 2.0 * std.f64.EPSILON * std.f64.max(std.f64.abs(threshold), std.f64.abs(power))
+}
+@export("measure_reaches")
+pub fn meets(power: f64, threshold: f64) -> u8 { if reaches(power, threshold) { 1 } else { 0 } }
+
+fn conditions(p: Thresholds, power: f64, quality: f64) -> u8 {
+    if std.f64.is_finite(p.quality) && !(quality >= p.quality) { return 0 }
+    let result = 0u8
+    if reaches(power, p.outside) { result = result | OUTSIDE }
+    if reaches(power, p.inside) { result = result | INSIDE }
+    result
+}
+
+@repr(C) @derive(Copy)
+pub struct RadioRow {
+    x: i64, y: i64, network: u32, pci: u32, frequency: u64, power: f64, quality: f64,
+    sample: u64, count: u64, nr: u8, indication: u8, flag: u8, anchor: u8, pass: u8
+}
+@derive(Copy, Eq, Hash)
+struct SiteKey { x: i64, y: i64, network: u32 }
+@derive(Copy, Eq, Hash)
+struct SignalKey { site: SiteKey, frequency: u64, pci: u32 }
+@derive(Copy)
+struct SignalGroup { row: RadioRow, power: Average = Average {}, quality: Average = Average {} }
+struct CoverageIndex {
+    p: Thresholds
+    width: u64
+    ids: Map<SignalKey,u64> = Map.new<SignalKey,u64>()
+    groups: Vec<SignalGroup> = Vec.new<SignalGroup>()
+    sums: Vec<Average> = Vec.new<Average>()
+    cells: Map<SiteKey,u64> = Map.new<SiteKey,u64>()
+}
+
+fn score(mask: u8) -> u8 { (mask & OUTSIDE) + ((mask & INSIDE) >> 1) }
+fn stronger(x: RadioRow, y: RadioRow, prefer: u8) -> bool {
+    if prefer != 0 && (x.pass & OUTSIDE) != (y.pass & OUTSIDE) { return (x.pass & OUTSIDE) != 0 }
+    if x.power != y.power { return x.power > y.power }
+    if x.count != y.count { return x.count > y.count }
+    if x.frequency != y.frequency { return x.frequency < y.frequency }
+    x.pci < y.pci
+}
+
+// Configured operator IDs follow the strict unsigned integer grammar.
+// The CSV side accepts decimal notation; the two inputs are not interchangeable.
+fn operator_number(v: [u8]) -> i64 {
+    let start = if v.len() != 0 && v[0] == 43 { 1u64 } else { 0u64 }
+    if start == v.len() { return -1 }
+    let n = 0i64
+    for i in start..v.len() {
+        let c = v[i]
+        if c < 48 || c > 57 { return -1 }
+        n = n*10+(c-48).to_i64()
+        if n > 65535 { return -1 }
+    }
+    n
+}
+fn custom_network(country: [u8], operator: [u8]) -> i64 {
+    let a = operator_number(country)
+    let b = operator_number(operator)
+    if a < 0 { return -1 }
+    if b < 0 { return -2 }
+    if a == 0 || a > 999 || b > 999 { return -3 }
+    a*1000+b
+}
+
+@export("measure_coverage_operators")
+pub fn coverage_operators(data: [u8], ends: [u64], mut ids: [u32]) -> i64 {
+    ids[0] = 231001
+    ids[1] = 231002
+    ids[2] = 231003
+    ids[3] = 231006
+    for i in 0..(ends.len()/2) {
+        let n = custom_network(col_bytes(data,ends,i*2),col_bytes(data,ends,i*2+1))
+        if n < 0 { return n }
+        ids[4+i] = n.to_u32()
+    }
+    0
+}
+
+// Skip sums for columns missing from every file, while preserving all of
+// the original output slots. Each input schema has two GSM and twelve NR
+// extras. Compact each schema in place, keeping the original stride.
+@export("measure_extra_plan")
+pub fn extra_plan(technology: u8, mut columns: [u64], mut positions: [u64], mut width: u64) -> u64 {
+    let start = if technology == GSM { 0u64 } else { 2u64 }
+    width = if technology == GSM { 2 } else if technology == LTE { 0 } else { 12 }
+    let n = columns.len()/14
+    let used = 0u64
+    for i in 0..width {
+        let present = for source in 0..n {
+            if columns[14*source+start+i] != NO_COLUMN { break true }
+        } else { false }
+        if !present { continue }
+        positions[used] = i
+        for source in 0..n { columns[14*source+used] = columns[14*source+start+i] }
+        used = used+1
+    }
+    used
+}
+
+@export("measure_extra")
+pub fn extra_channels(text: [u8], ends: [u16], wide: [u32], columns: [u64], mut values: [f64]) {
+    for i in 0..columns.len() { values[i] = value(field(text,ends,wide,columns[i])) }
+}
+
+// Only per-signal accumulators survive a chunk. No borrowed row, text or
+// extra-column buffer is retained. The host can cancel between chunks.
+@export("measure_coverage_open")
+pub fn coverage_open(p: Thresholds, width: u64) -> u64 {
+    std.hot.box_new(CoverageIndex { p, width })
+}
+@export("measure_coverage_close")
+pub fn coverage_close(handle: u64) {
+    let _released = std.hot.try_box_drop<CoverageIndex>(handle)
+}
+
+@export("measure_coverage_push")
+pub fn coverage_push(handle: u64, rows: [RadioRow], extras: [f64]) -> u64 {
+    let state = std.hot.box_take<CoverageIndex>(handle)
+    let width = state.width
+    for i in 0..rows.len() {
+        let v = rows[i]
+        let site = SiteKey { x: v.x, y: v.y, network: v.network }
+        let key = SignalKey { site, frequency: v.frequency, pci: v.pci }
+        let j = state.ids.get(key) ?? state.groups.len()
+        if j == state.groups.len() {
+            state.ids.insert(key,j)
+            state.groups.push(SignalGroup { row:v })
+            for _k in 0..width { state.sums.push(Average {}) }
+        }
+        // Keep the first sample as the source of all output metadata.
+        accumulate(mut state.groups[j].power,v.power)
+        accumulate(mut state.groups[j].quality,v.quality)
+        state.groups[j].row.nr = state.groups[j].row.nr | v.nr
+        for k in 0..width {
+            accumulate(mut state.sums[j*width+k],extras[i*width+k])
+        }
+    }
+    let count = state.groups.len()
+    std.hot.box_put(handle,move state)
+    count
+}
+
+// A group is eligible only after its complete, rounded means and its
+// technology-specific anchor are known. Qualification and NR indication
+// must come from the same LTE group, even when that group does not win.
+fn decide_group(mut state: CoverageIndex, j: u64) -> bool {
+    let p = state.p
+    let g = state.groups[j]
+    let v = g.row
+    let site = SiteKey { x:v.x, y:v.y, network:v.network }
+    v.power = average(g.power)
+    v.quality = average(g.quality)
+    v.count = g.power.count
+    if !std.f64.is_finite(v.power) || (g.quality.count != 0 && !std.f64.is_finite(v.quality)) { return false }
+    let valid = conditions(p,v.power,v.quality)
+    let flag = v.nr
+    let indication = if p.technology == LTE && flag != 0 { valid } else { 0u8 }
+    v.anchor = BOTH
+    if p.technology == NSA {
+        if p.mode != LINE { v.nr = v.flag }
+        v.anchor = if p.mode == AREA { v.indication } else if v.nr != 0 { BOTH } else { 0 }
+    }
+    v.pass = valid & v.anchor
+    v.indication = indication
+    v.flag = flag
+    if state.cells.lookup(site) is .Some(best) {
+        let current = state.groups[best].row
+        if !stronger(v,current,p.prefer) {
+            state.groups[best].row.indication = current.indication | indication
+            state.groups[best].row.flag = current.flag | flag
+            state.groups[j].row.count = 0
+            return true
+        }
+        v.indication = v.indication | current.indication
+        v.flag = v.flag | current.flag
+        state.groups[best].row.count = 0
+    }
+    state.groups[j].row = v
+    state.cells.insert(site,j)
+    true
+}
+
+@export("measure_coverage_decide")
+pub fn coverage_decide(handle: u64, start: u64, end: u64) -> u8 {
+    let state = std.hot.box_take<CoverageIndex>(handle)
+    if start == 0 { state.ids = Map.new<SignalKey,u64>() }
+    let valid = for j in start..end {
+        if !decide_group(mut state,j) { break false }
+    } else { true }
+    if end == state.groups.len() { state.cells = Map.new<SiteKey,u64>() }
+    std.hot.box_put(handle,move state)
+    if valid { 1 } else { 0 }
+}
+
+@export("measure_coverage_emit")
+pub fn coverage_emit(handle: u64, start: u64, mut rows: [RadioRow], mut extras: [f64]) -> u64 {
+    let state = std.hot.box_take<CoverageIndex>(handle)
+    let width = state.width
+    let count = 0u64
+    let end = std.num.min(start+rows.len(),state.groups.len())
+    for i in start..end {
+        let row = state.groups[i].row
+        if row.count == 0 { continue }
+        rows[count] = row
+        for k in 0..width { extras[count*width+k] = average(state.sums[i*width+k]) }
+        count = count+1
+    }
+    std.hot.box_put(handle,move state)
+    count
+}
+
+// Input rows are sorted by network. On an exact tie the first PLMN wins.
+// Coverage is a union of final decisions. Never average two operators.
+@repr(C) @derive(Copy)
+pub struct Selection { measured: u64, outside: u64, inside: u64, network: u32 }
+@export("measure_selection")
+pub fn selection(rows: [RadioRow], indication: u8, mut out: Selection) {
+    let best = std.u64.MAX
+    out = Selection { measured: 0, outside: 0, inside: 0, network: 0 }
+    for i in 0..rows.len() {
+        let v = rows[i]
+        let pass = if indication != 0 { v.indication } else { v.pass }
+        out.measured = out.measured + 1
+        if pass & OUTSIDE != 0 { out.outside = out.outside + 1 }
+        if pass & INSIDE != 0 { out.inside = out.inside + 1 }
+        if indication != 0 { continue }
+        if best == std.u64.MAX || score(v.pass) > score(rows[best].pass) ||
+           (score(v.pass) == score(rows[best].pass) && stronger(v, rows[best], 0)) {
+            best = i
+            out.network = v.network
+        }
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct Totals {
+    zones: u64, missing: u64, outside: u64, inside: u64, people: u64, outside_people: u64, inside_people: u64,
+    pct_out: f64, pct_in: f64, pct_out_people: f64, pct_in_people: f64
+}
+
+fn add_site(mut data: Totals, flags: u8, people: u64) {
+    data.zones = data.zones + 1
+    data.people = data.people + people
+    if flags == 0 { data.missing = data.missing + 1 }
+    if flags & OUTSIDE != 0 {
+        data.outside = data.outside + 1
+        data.outside_people = data.outside_people + people
+    }
+    if flags & INSIDE != 0 {
+        data.inside = data.inside + 1
+        data.inside_people = data.inside_people + people
+    }
+}
+fn pct(count: u64, total: u64) -> f64 {
+    100.0 * count.to_f64() / std.num.max(1u64, total).to_f64()
+}
+
+// Bit 2 marks a measured cell, even if neither threshold was met. The
+// caller passes a dense network row per site and a compact municipality id.
+@export("measure_statistics")
+pub fn statistics(n: u64, indication: u8, codes: [u64], people: [u64], flags: [u8], mut totals: [Totals]) {
+    for i in 0..codes.len() {
+        let combined = 0u8
+        for j in 0..n {
+            let raw = flags[i*n+j]
+            let f = if indication != 0 { (raw & 4) | (raw >> 3) } else { raw & 7 }
+            combined = combined | f
+            add_site(mut totals[j], f, people[i])
+        }
+        add_site(mut totals[n], combined, people[i])
+        if codes[i] != std.u64.MAX { add_site(mut totals[n + 1 + codes[i]], combined, people[i]) }
+    }
+}
+
+@export("measure_statistics_finish")
+pub fn statistics_finish(mut totals: [Totals]) {
+    for t in mut totals {
+        t.pct_out = pct(t.outside, t.zones)
+        t.pct_in = pct(t.inside, t.zones)
+        t.pct_out_people = pct(t.outside_people, t.people)
+        t.pct_in_people = pct(t.inside_people, t.people)
+    }
+}
+
+test "hundredth-decibel signal means and threshold precision" {
+    let a = Average {}
+    accumulate(mut a, -111.85)
+    accumulate(mut a, -111.86)
+    assert average(a) == -111.86
+    assert reaches(-109.98, -110.0 + 0.01 + 0.01)
+}
+
+test "extra signal positions are sparse across recordings, and LTE has no extras" {
+    let columns = Vec.filled(28,NO_COLUMN)
+    columns[2] = 4
+    columns[14+2+10] = 7
+    let offsets = Vec.filled(12,NO_COLUMN)
+    let width = 0u64
+    assert extra_plan(SA,mut columns,mut offsets,mut width) == 2 && width == 12
+    assert offsets[0] == 0 && offsets[1] == 10
+    assert columns[0] == 4 && columns[1] == NO_COLUMN && columns[14] == NO_COLUMN && columns[15] == 7
+    assert extra_plan(LTE,mut columns,mut offsets,mut width) == 0 && width == 0
+}
+
+test "NSA area requires qualified LTE while points use the observed NR flag" {
+    let p = Thresholds { power:-100.0,quality:std.f64.NAN,antenna:0.0,building:10.0,
+                         speed:0.0,outside:-100.0,inside:-90.0,technology:NSA,mode:AREA,prefer:1 }
+    let row = RadioRow { x:1,y:0,network:231003,pci:2,frequency:2400,power:-85.0,quality:1.0,
+                         sample:42,count:0,nr:0,indication:1,flag:1,anchor:0,pass:0 }
+    for mode in [LINE,AREA,POINTS] {
+        p.mode = mode
+        let state = coverage_open(p,0)
+        let extra = Vec.new<f64>()
+        let rows = [row]
+        assert coverage_push(state,rows,extra) == 1
+        assert coverage_decide(state,0,1) == 1
+        assert coverage_emit(state,0,mut rows,mut extra) == 1
+        let expected = if mode == LINE { 0u8 } else if mode == AREA { OUTSIDE } else { BOTH }
+        assert rows[0].pass == expected && rows[0].anchor == expected && rows[0].sample == 42
+        coverage_close(state)
+    }
+}

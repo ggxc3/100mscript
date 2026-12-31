@@ -1,0 +1,478 @@
+namespace measure
+
+// Distance axes are inferred solely from acquisition order, times and shape.
+// Source indices group recordings but must never resolve a geometric tie.
+// A synchronous, thread-local read of the host cancellation flag. Do not
+// transfer a callback, an address or any borrowed data across the ABI.
+extern service JobControl {
+    fn stopped() -> u8 = "measurement_poll_stop"
+}
+
+const TOL: f64 = 75.0
+const MAX_SAMPLES: u64 = 2000
+
+@repr(C) @derive(Copy)
+pub struct RoutePoint { x: f64, y: f64, time: i64, source: u64, distance: f64, id: i64 }
+@repr(C) @derive(Copy)
+pub struct Knot { id: i64, x: f64, y: f64 }
+
+@derive(Copy)
+struct Vertex { row: u64, x: f64, y: f64, d: f64 }
+@derive(Copy)
+struct Placement { offset: f64 = 0.0, reverse: bool = false, known: bool = false }
+@derive(Copy)
+struct Fit { place: Placement = Placement {}, count: u64 = 0, mad: f64 = 0.0 }
+struct Track {
+    start: i64
+    length: f64 = 0.0
+    vertices: Vec<Vertex>
+    samples: Vec<Vertex>
+}
+
+fn distance(a: Vertex, b: Vertex) -> f64 needs { GeoMath } {
+    GeoMath.hypot(a.x - b.x, a.y - b.y)
+}
+fn global_d(t: Track, p: Placement, d: f64) -> f64 {
+    p.offset + (if p.reverse { t.length - d } else { d })
+}
+fn numeric_order(x: f64, y: f64) -> Ordering {
+    if x < y { return .Less }
+    if x > y { return .Greater }
+    if x == 0.0 && y == 0.0 { return y.to_bits().cmp(x.to_bits()) }
+    .Equal
+}
+fn vertex_order(a: Vertex, b: Vertex) -> Ordering {
+    if a.d != b.d { return numeric_order(a.d, b.d) }
+    if a.x.to_bits() != b.x.to_bits() { return numeric_order(a.x, b.x) }
+    numeric_order(a.y, b.y)
+}
+fn geometry_order(a: Track, b: Track) -> Ordering {
+    if a.length != b.length { return numeric_order(b.length, a.length) }
+    for i in 0..std.num.min(a.vertices.len(), b.vertices.len()) {
+        let v = a.vertices[i]
+        let w = b.vertices[i]
+        if v.x.to_bits() != w.x.to_bits() { return numeric_order(v.x, w.x) }
+        if v.y.to_bits() != w.y.to_bits() { return numeric_order(v.y, w.y) }
+    }
+    a.vertices.len().cmp(b.vertices.len())
+}
+fn vertex_index(v: [Vertex], d: f64) -> u64 {
+    let a = 0u64
+    let b = v.len()
+    while a < b {
+        let i = a + (b - a) / 2
+        if v[i].d < d { a = i + 1 } else { b = i }
+    }
+    a
+}
+fn lerp(a: Vertex, b: Vertex, f: f64) -> Vertex {
+    Vertex { row: a.row, d: a.d, x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f }
+}
+fn at(t: Track, p: Placement, global: f64) -> Vertex {
+    let local = global - p.offset
+    let d = if p.reverse { t.length - local } else { local }
+    let i = vertex_index(t.vertices, d)
+    if i == 0 { return t.vertices[0] }
+    let a = t.vertices[i - 1]
+    if i == t.vertices.len() { return a }
+    let b = t.vertices[i]
+    if b.d - a.d <= EPS { return b }
+    lerp(a, b, (d - a.d) / (b.d - a.d))
+}
+fn sample_track(mut t: Track) needs { GeoMath } {
+    let n = std.num.min(MAX_SAMPLES, t.vertices.len())
+    if n == 1 || t.length <= EPS {
+        t.samples.push(t.vertices[0])
+        return
+    }
+    for i in 0..n {
+        let d = t.length * i.to_f64() / (n - 1).to_f64()
+        let j = std.num.min(t.vertices.len() - 1, vertex_index(t.vertices, d))
+        if j != 0 && std.f64.abs(t.vertices[j - 1].d - d) < std.f64.abs(t.vertices[j].d - d) { j = j - 1 }
+        let v = t.vertices[j]
+        if t.samples.len() != 0 {
+            let prev = t.samples[t.samples.len() - 1]
+            if std.f64.abs(prev.d - v.d) <= EPS && distance(prev, v) <= EPS { continue }
+        }
+        t.samples.push(v)
+    }
+}
+
+fn overlaps(a: Track, p: Placement, b: Track, q: Placement) -> bool needs { GeoMath } {
+    let start = std.f64.max(p.offset, q.offset)
+    let end = std.f64.min(p.offset + a.length, q.offset + b.length)
+    if end <= start + EPS { return true }
+    let n = std.f64.clamp(std.f64.ceil((end - start) / TOL) + 1.0, 2.0, MAX_SAMPLES.to_f64()).to_u64()
+    let good = 0u64
+    for i in 0..n {
+        let d = start + (end - start) * i.to_f64() / (n - 1).to_f64()
+        let error = distance(at(a, p, d), at(b, q, d))
+        if error > 4.0 * TOL { return false }
+        if error <= 2.0 * TOL { good = good + 1 }
+    }
+    good * 10 >= n * 9
+}
+
+// Use three-way selection, not a full sort. Repeated stops frequently
+// produce thousands of identical offsets.
+fn median(mut values: Vec<f64>) -> f64 {
+    let mid = values.len() / 2
+    let lo = 0u64
+    let hi = values.len()
+    let attempts = 0u64
+    while lo + 1 < hi {
+        attempts = attempts + 1
+        if attempts > 80 {
+            values.sort_unstable_by { a, b => numeric_order(a, b) }
+            break
+        }
+        let pivot = values[lo + (hi - lo) / 2]
+        let i = lo
+        let a = lo
+        let b = hi
+        while i < b {
+            if values[i] < pivot {
+                values.swap(a, i)
+                a = a + 1
+                i = i + 1
+            } else if values[i] > pivot {
+                b = b - 1
+                values.swap(i, b)
+            } else { i = i + 1 }
+        }
+        if mid < a { hi = a } else if mid >= b { lo = b } else { break }
+    }
+    if values.len() % 2 == 1 { return values[mid] }
+    let left = values[0]
+    for i in 1..mid { left = std.f64.max(left, values[i]) }
+    (left + values[mid]) / 2.0
+}
+
+fn better(a: Fit, b: Fit) -> bool {
+    a.count > b.count || (a.count == b.count && a.mad < b.mad)
+}
+fn candidate(a: Track, p: Placement, t: Track, reverse: bool, mut delta: Vec<f64>) -> Fit needs { GeoMath } {
+    let offset = median(mut delta)
+    for x in mut delta { x = std.f64.abs(x - offset) }
+    let mad = median(mut delta)
+    let place = Placement { offset, reverse, known: true }
+    if mad <= TOL && overlaps(a, p, t, place) { Fit { place, count: delta.len(), mad } } else { Fit {} }
+}
+@derive(Copy, Eq, Hash)
+struct Bucket { x: i64, y: i64 }
+fn bucket(p: Vertex) -> Bucket {
+    Bucket { x: std.f64.floor(p.x / TOL).to_i64(), y: std.f64.floor(p.y / TOL).to_i64() }
+}
+
+fn match_tracks(base: Track, p: Placement, t: Track) -> Fit needs { GeoMath } {
+    let bins = Map.new<Bucket, u64>()
+    let next = Vec.new<u64>()
+    for i in 0..base.samples.len() {
+        let k = bucket(base.samples[i])
+        next.push(bins.get(k) ?? std.u64.MAX)
+        bins.insert(k, i)
+    }
+    let forward = Vec.new<f64>()
+    let backward = Vec.new<f64>()
+    let left = Set.new<u64>()
+    let right = Set.new<u64>()
+    for a in t.samples {
+        let k = bucket(a)
+        for x in (k.x - 1)..=(k.x + 1) {
+            for y in (k.y - 1)..=(k.y + 1) {
+                let j = bins.get(Bucket { x, y }) ?? std.u64.MAX
+                while j != std.u64.MAX {
+                    let b = base.samples[j]
+                    j = next[j]
+                    if distance(a, b) > TOL { continue }
+                    let _one = left.insert(a.row)
+                    let _two = right.insert(b.row)
+                    let d = global_d(base, p, b.d)
+                    forward.push(d - a.d)
+                    backward.push(d - (t.length - a.d))
+                }
+            }
+        }
+    }
+    let needed = std.num.min(2u64, std.num.min(base.samples.len(), t.samples.len()))
+    if std.num.min(left.len(), right.len()) < needed { return Fit {} }
+    let f = candidate(base, p, t, false, mut forward)
+    let b = candidate(base, p, t, true, mut backward)
+    if better(b, f) { b } else { f }
+}
+
+fn fits(tracks: [Track], known: [Placement], t: Track, p: Placement) -> bool needs { GeoMath } {
+    for i in 0..known.len() {
+        if known[i].known && !overlaps(tracks[i], known[i], t, p) { return false }
+    }
+    true
+}
+fn align(tracks: [Track], ids: [u64]) -> Vec<Placement> needs { GeoMath, JobControl } {
+    let places = Vec.filled(tracks.len(), Placement {})
+    let seed = ids[0]
+    for i in ids {
+        if tracks[i].length > tracks[seed].length { seed = i }
+    }
+    places[seed].known = true
+    let changed = true
+    while changed {
+        changed = false
+        for i in ids {
+            if places[i].known { continue }
+            let best = Fit {}
+            for j in ids {
+                if JobControl.stopped() != 0 { return Vec.new<Placement>() }
+                if !places[j].known { continue }
+                let f = match_tracks(tracks[j], places[j], tracks[i])
+                if better(f, best) && fits(tracks, places, tracks[i], f.place) { best = f }
+            }
+            if best.count > 0 {
+                places[i] = best.place
+                changed = true
+            }
+        }
+    }
+    places
+}
+fn endpoint(t: Track, end: bool) -> Vertex {
+    t.vertices[if end { t.vertices.len() - 1 } else { 0 }]
+}
+
+// Legacy zone reports connect otherwise unplaced recordings at the nearest
+// compatible pair of endpoints. Coverage reports keep separate axes.
+fn extend_legacy(tracks: [Track], size: f64, mut places: [Placement]) needs { GeoMath, JobControl } {
+    for i in 0..tracks.len() {
+        if JobControl.stopped() != 0 { return }
+        if places[i].known { continue }
+        let best = Placement {}
+        let minimum = std.f64.INFINITY
+        let last = std.f64.NEG_INFINITY
+        for j in 0..tracks.len() {
+            let q = places[j]
+            if !q.known { continue }
+            last = std.f64.max(last, q.offset + tracks[j].length)
+            for reverse in [false, true] {
+                for end in [false, true] {
+                    let a = endpoint(tracks[j], end)
+                    let after = end != (q.reverse && tracks[j].length > 0.0)
+                    for other in [false, true] {
+                        let b = endpoint(tracks[i], other)
+                        let d = if reverse { tracks[i].length - b.d } else { b.d }
+                        if (after && std.f64.abs(d) > EPS) || (!after && std.f64.abs(d - tracks[i].length) > EPS) { continue }
+                        let dist = distance(a, b)
+                        if dist >= minimum { continue }
+                        let offset = global_d(tracks[j], q, a.d) - d + (if after { dist } else { -dist })
+                        let p = Placement { offset, reverse, known: true }
+                        if fits(tracks, places, tracks[i], p) { minimum = dist
+                            best = p
+                        }
+                    }
+                }
+            }
+        }
+        places[i] = if best.known { best } else { Placement { offset: last + size, known: true } }
+    }
+    let origin = std.f64.INFINITY
+    for p in places { origin = std.f64.min(origin, p.offset) }
+    for p in mut places { p.offset = p.offset - origin }
+}
+struct Group { first: u64, placements: Vec<Placement> }
+
+fn position_tracks(tracks: [Track], size: f64, coverage: bool, mut places: [Placement], mut starts: Vec<i64>) -> bool needs { GeoMath, JobControl } {
+    let ids = Vec.new<u64>()
+    for i in 0..tracks.len() { ids.push(i) }
+    if !coverage {
+        let placed = align(tracks, ids)
+        if placed.len() == 0 { return false }
+        for i in 0..placed.len() { places[i] = placed[i] }
+        extend_legacy(tracks, size, mut places)
+        return true
+    }
+    let groups = Vec.new<Group>()
+    while ids.len() != 0 {
+        let placed = align(tracks, ids)
+        if placed.len() == 0 { return false }
+        let first = tracks.len()
+        let rest = Vec.new<u64>()
+        for i in ids {
+            if placed[i].known { first = std.num.min(first, i) } else { rest.push(i) }
+        }
+        ids = move rest
+        groups.push(Group { first, placements: move placed })
+    }
+    groups.sort_by_key { g => g.first }
+    let first = 0i64
+    for group in groups {
+        let left = 0.0
+        let right = 0.0
+        let flip = false
+        let oriented = false
+        for i in 0..tracks.len() {
+            let p = group.placements[i]
+            if !p.known { continue }
+            if !oriented && tracks[i].length > EPS {
+                flip = p.reverse
+                oriented = true
+            }
+            left = std.f64.min(left, p.offset)
+            right = std.f64.max(right, p.offset + tracks[i].length)
+        }
+        let origin = first.to_f64() * size
+        starts.push(first)
+        for i in 0..tracks.len() {
+            let p = group.placements[i]
+            if !p.known { continue }
+            let local = if flip { right - (p.offset + tracks[i].length) } else { p.offset - left }
+            places[i] = Placement { offset: origin + local, reverse: p.reverse != flip, known: true }
+        }
+        let last = segment(origin + (right - left), size)
+        if last == std.i64.MAX { return false }
+        first = last + 1
+    }
+    true
+}
+fn boundaries(a: Vertex, b: Vertex, size: f64, mut knots: Map<i64, Knot>) -> bool needs { JobControl } {
+    if a.d == b.d { return true }
+    let low = segment(std.f64.min(a.d, b.d), size)
+    let high = segment(std.f64.max(a.d, b.d), size)
+    if high == std.i64.MAX || high - low > 10000000 { return false }
+    for n in (low + 1)..=high {
+        if (n & 4095) == 0 && JobControl.stopped() != 0 { return false }
+        if knots.contains(n) { continue }
+        let z = lerp(a, b, std.f64.clamp((n.to_f64() * size - a.d) / (b.d - a.d), 0.0, 1.0))
+        knots.insert(n, Knot { id: n, x: z.x, y: z.y })
+    }
+    true
+}
+// Reserve once per acquisition. Repeated geometric growth of interleaved
+// tracks can strand several large allocations in WASM's linear heap.
+fn build_tracks(rows: [RoutePoint], sources: u64, coverage: bool) -> Vec<Track> needs { GeoMath, JobControl } {
+    let lengths = Vec.filled(sources,0u64)
+    for r in rows { lengths[r.source] = lengths[r.source]+1 }
+    let indices = Vec.filled(sources,std.u64.MAX)
+    let tracks = Vec.new<Track>()
+    for i in 0..rows.len() {
+        if (i & 4095) == 0 && JobControl.stopped() != 0 { return Vec.new<Track>() }
+        let point = rows[i]
+        let index = indices[point.source]
+        if index == std.u64.MAX {
+            index = tracks.len()
+            indices[point.source] = index
+            let length = lengths[point.source]
+            tracks.push(Track { start: point.time, vertices: Vec.with_capacity<Vertex>(length),
+                                samples: Vec.with_capacity<Vertex>(std.num.min(length,MAX_SAMPLES)) })
+        }
+        let v = Vertex { row: i, x: point.x, y: point.y, d: 0.0 }
+        let n = tracks[index].vertices.len()
+        if n != 0 {
+            let previous = tracks[index].vertices[n - 1]
+            v.d = previous.d + distance(v, previous)
+        }
+        tracks[index].length = v.d
+        tracks[index].vertices.push(v)
+    }
+    if coverage { tracks.sort_by_key { t => t.start } }
+    // Preserve insertion order if there is no clock. For simultaneous
+    // tracks the baseline must be independent of source file ordering.
+    let a = 0u64
+    while a < tracks.len() {
+        let b = a + 1
+        while b < tracks.len() && tracks[a].start == tracks[b].start { b = b + 1 }
+        if b > a + 1 && tracks[a].start != std.i64.MAX {
+            for i in (a + 1)..b {
+                let j = i
+                while j > a && geometry_order(tracks[j], tracks[j - 1]) is .Less {
+                    tracks.swap(j, j - 1)
+                    j = j - 1
+                }
+            }
+        }
+        a = b
+    }
+    for t in mut tracks { sample_track(mut t) }
+    tracks
+}
+
+// A positive result is the required number of knots. If the caller's
+// estimate was too small it may retry with exactly that much space.
+@export("measure_route")
+pub fn route(mut rows: [RoutePoint], size: f64, coverage: u8, fill: u8, mut output: [Knot], mut routes: [i64], mut count: u64) -> i64 {
+    if rows.len() == 0 { count = 0
+        return 0
+    }
+    provide { GeoMath, JobControl } {
+        let tracks = build_tracks(rows,routes.len(),coverage != 0)
+        if tracks.len() == 0 { return -3 }
+        let places = Vec.filled(tracks.len(), Placement {})
+        let starts = Vec.new<i64>()
+        if !position_tracks(tracks, size, coverage != 0, mut places, mut starts) { return -1 }
+        count = starts.len()
+        for i in 0..starts.len() { routes[i] = starts[i] }
+        let knots = Map.new<i64, Knot>()
+        let stitch = tracks.len() > 1 && fill != 0 && coverage == 0
+        let all = Vec.with_capacity<Vertex>(if stitch { rows.len() } else { 0 })
+        for i in 0..tracks.len() {
+            let p = places[i]
+            let id = segment(p.offset, size)
+            if p.offset == 0.0 || (starts.contains(id) && std.f64.abs(p.offset - id.to_f64() * size) <= EPS) {
+                let v = endpoint(tracks[i], p.reverse)
+                if !knots.contains(id) { knots.insert(id, Knot { id, x: v.x, y: v.y }) }
+            }
+            let previous = Option<Vertex>.None
+            for v in tracks[i].vertices {
+                if (v.row & 4095) == 0 && JobControl.stopped() != 0 { return -3 }
+                let d = global_d(tracks[i], p, v.d)
+                let now = Vertex { d, ..v }
+                if previous is .Some(a) {
+                    if !boundaries(a, now, size, mut knots) { return -2 }
+                }
+                if stitch { all.push(now) }
+                previous = .Some(now)
+                rows[v.row].distance = d
+                rows[v.row].id = segment(d, size)
+            }
+        }
+        all.sort_unstable_by { a, b => vertex_order(a, b) }
+        for i in 1..all.len() {
+            if (i & 4095) == 0 && JobControl.stopped() != 0 { return -3 }
+            if !boundaries(all[i - 1], all[i], size, mut knots) { return -2 }
+        }
+        for t in tracks {
+            for v in t.vertices {
+                if (v.row & 4095) == 0 && JobControl.stopped() != 0 { return -3 }
+                let id = rows[v.row].id
+                if !knots.contains(id) { knots.insert(id, Knot { id, x: v.x, y: v.y }) }
+            }
+        }
+        if output.len() >= knots.len() {
+            let data = knots.values_view()
+            for i in 0..data.len() { output[i] = data[i] }
+        }
+        knots.len().to_i64()
+    }
+}
+
+test "a short diversion cannot hide behind a long shared route" {
+    provide { GeoMath } {
+        let a = Track { start: 0, vertices: Vec.new<Vertex>(), samples: Vec.new<Vertex>(), length: 100000.0 }
+        let b = Track { start: 0, vertices: Vec.new<Vertex>(), samples: Vec.new<Vertex>(), length: 100000.0 }
+        for i in 0..=50 {
+            let d = 100000.0 * i.to_f64() / 50.0
+            a.vertices.push(Vertex { x: d, y: 0.0, d, row: i })
+            let x = 98000.0 * i.to_f64() / 50.0
+            b.vertices.push(Vertex { x, y: 0.0, d: x, row: i })
+        }
+        for i in 0..=50 {
+            let y = 2000.0 * i.to_f64() / 50.0
+            b.vertices.push(Vertex { x: 98000.0, y, d: 98000.0 + y, row: i + 51 })
+        }
+        assert !overlaps(a, Placement {}, b, Placement {})
+    }
+}
+test "median and boundary tolerance" {
+    let v: Vec<f64> = [2.0, 7.0, 3.0, 3.0, 9.0, 4.0]
+    assert median(mut v) == 3.5
+    assert segment(100.0 - 1e-10, 100.0) == 1
+    assert segment(99.999, 100.0) == 0
+    assert segment(100.0, 100.0) == 1
+}

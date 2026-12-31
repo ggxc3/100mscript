@@ -1,0 +1,221 @@
+namespace measure
+
+// Desktop forms use the same validation for an inline hint, focusing the
+// first incomplete setting and submitting the whole job. 0..3 corresponds
+// to a free number, positive value, optional limit and integral milliseconds.
+fn tolerance_ms(raw: [u8]) -> i64 {
+    if raw.len() == 0 { return -1 }
+    let from = if raw[0] == 43 || raw[0] == 45 { 1u64 } else { 0u64 }
+    if from == raw.len() || !decimals_only(raw[from..]) { return -1 }
+    let n = std.num.parse_i64_bytes(raw) ?? return -1
+    if n < 0 { -1 } else { n }
+}
+
+@export("measure_editor_issue")
+pub fn editor_issue(raw: [u8], kind: u8) -> u8 {
+    if kind == 3 { return if tolerance_ms(raw) < 0 { 4 } else { 0 } }
+    if kind == 2 && raw.len() == 0 { return 0 }
+    let n = editor_number(raw)
+    if !std.f64.is_finite(n) { return 1 }
+    if kind == 1 && n <= 0.0 { return 2 }
+    if kind == 2 && n < 0.0 { return 3 }
+    0
+}
+
+@export("measure_tolerance")
+pub fn tolerance(raw: [u8]) -> i64 { tolerance_ms(raw) }
+
+@repr(C) @derive(Copy)
+pub struct OperatorToken { start: u64, first: u64, second: u64, end: u64 }
+
+// Never round or coerce the user's spelling. A validation error includes
+// the precise token, even in a list pasted from a Unicode document.
+@export("measure_editor_operators")
+pub fn editor_operators(data: [u8], mut tokens: [OperatorToken]) -> i64 {
+    let n = 0u64
+    let pos = 0u64
+    while pos < data.len() {
+        let c = std.bytes.decode_utf8_at(data,pos) ?? return -1
+        if std.text.is_whitespace(c.c) { pos = pos + c.len
+            continue
+        }
+        let start = pos
+        let first = std.u64.MAX
+        let second = std.u64.MAX
+        let extra = false
+        while pos < data.len() {
+            let item = std.bytes.decode_utf8_at(data,pos) ?? return -1
+            if std.text.is_whitespace(item.c) { break }
+            if data[pos] == 58 {
+                if first == std.u64.MAX { first = pos }
+                else if second == std.u64.MAX { second = pos }
+                else { extra = true }
+            }
+            pos = pos + item.len
+        }
+        second = std.num.min(second,pos)
+        let token = OperatorToken { start,first,second,end:pos }
+        if extra || first == std.u64.MAX || first == start || second <= first+1 {
+            tokens[0] = token
+            return -2
+        }
+        tokens[n] = token
+        n = n+1
+    }
+    if n == 0 { -1 } else { n.to_i64() }
+}
+
+@export("measure_editor_lte")
+pub fn editor_lte(task: u8, tech: u8, report: u8) -> u8 {
+    yes(workflow.needs_lte(workflow.task(task,report != 0),tech,false))
+}
+
+@export("measure_editor_scanner")
+pub fn editor_scanner(task: u8, tech: u8, choice: [u8]) -> u8 {
+    if task == JOB_FREQUENCIES {
+        let selected = std.text.from_utf8_slice(choice) ?? ""
+        return if selected == "5g" { SA } else { LTE }
+    }
+    if tech == NSA { SA } else { tech }
+}
+
+// Quick column selection protects the actual signal pair for the run, not
+// every similarly named scanner field in the original file.
+@export("measure_editor_basic")
+pub fn editor_basic(name: [u8], key: [u8], table: u8, signal: u8, combined: u8) -> u8 {
+    let k = std.text.from_utf8_slice(key) ?? ""
+    if table == 0 && signal != 0 {
+        if signal == 2 { return 1 }
+        if k.ends_with("rsrp") || k.ends_with("sinr") { return 0 }
+    }
+    if table == 1 && combined != 0 && (k == "mcc" || k == "mnc") { return 0 }
+    if std.bytes.starts_with(name,"RSRP ") || k.ends_with("rsrp") || (k.ends_with("sinr") && k != "usesinr") { return 1 }
+    for word in ["id","zona","usek","technology","mcc","mnc","scope","latitude","longitude","lat","lon",
+                 "pocetobyv","kodobec","frequency","pci","gsmdbm","generated","frekvenciahz","technologia",
+                 "zonalatitude","zonalongitude","useklatitude","useklongitude","networksmeasured",
+                 "operatorsedi","operatorsedibw","outside","inside","zones","missing","outsidepercent",
+                 "insidepercent","residents","residentsoutsidepercent","residentsinsidepercent",
+                 "networksoutside","networksinside"] {
+        if k == word { return 1 }
+    }
+    0
+}
+
+test "strict numeric hints do not accept partial or negative times" {
+    assert tolerance_ms("+012") == 12
+    assert tolerance_ms("-0") == 0
+    assert tolerance_ms("9223372036854775807") == std.i64.MAX
+    assert tolerance_ms("9223372036854775808") == -1
+    assert tolerance_ms("5.0") == -1
+    assert editor_issue("",2) == 0
+    assert editor_issue("0",1) == 2
+    assert editor_issue("−1",2) == 3
+    assert editor_issue("2.0",3) == 4
+}
+
+test "desktop signal column choice excludes unused sensor pairs" {
+    assert editor_basic("SS-RSRP","ssrsrp",0,2,0) == 1
+    assert editor_basic("RSRP","rsrp",0,1,0) == 0
+    assert editor_basic("use_sinr","usesinr",0,0,0) == 0
+    assert editor_basic("MCC","mcc",1,0,1) == 0
+    assert editor_basic("MCC","mcc",0,0,1) == 1
+}
+
+struct FormError { message: str }
+fn form_value(data: [u8], ends: [u64], id: u64, title: str) -> f64 fails { FormError } {
+    let v = editor_number(col_bytes(data,ends,id))
+    if !std.f64.is_finite(v) {
+        fail FormError { message:"V poli „$title“ zadajte číslo. Môžete použiť čiarku alebo bodku." }
+    }
+    v
+}
+
+@repr(C) @derive(Copy)
+pub struct EditSurvey {
+    task: u8, tech: u8, report: u8, sinr: u8, lte_sinr: u8, db: u8,
+    segments: u8, continuous: u8, prefer: u8, grid: u8, sheet: u8, gsm: u8,
+    count: u64, companions: u64
+}
+@repr(C) @derive(Copy)
+pub struct SurveySettings {
+    rsrp: f64, sinr: f64, antenna: f64, building: f64, speed: f64, radius: f64,
+    gsm_power: f64, lte_power: f64, lte_quality: f64, tolerance: i64,
+    route: u8, continuous: u8, db: u8, anchor: u8, prefer: u8, town: u8
+}
+
+// The form deliberately keeps hidden values so a user can switch tasks.
+// Only fields selected by the actual workflow may affect the submitted job.
+fn survey_settings(f: EditSurvey, data: [u8], ends: [u64], mut s: SurveySettings) fails { FormError } {
+    let town = f.task == JOB_AREA
+    let points = f.task == JOB_POINTS
+    let route = f.task == JOB_COVERAGE
+    s.rsrp = form_value(data,ends,0,"Minimálna sila signálu")?
+    s.sinr = if f.sinr != 0 { form_value(data,ends,1,"Minimálna kvalita")? } else { -5.0 }
+    s.antenna = form_value(data,ends,2,"Korekcia antény")?
+    s.building = form_value(data,ends,3,"Útlm budovy")?
+    s.speed = std.f64.NAN
+    if col_bytes(data,ends,4).len() > 0 {
+        s.speed = form_value(data,ends,4,"Rýchlosť")?
+        if s.speed < 0.0 { fail FormError { message:"Rýchlosť musí byť nezáporná." } }
+    }
+    if town && f.grid == 0 { fail FormError { message:"Vyberte definičný súbor mriežky UTM." } }
+    s.radius = if points { form_value(data,ends,5,"Polomer")? } else { 1.5 }
+    if s.radius <= 0.0 { fail FormError { message:"Polomer musí byť kladný." } }
+    s.prefer = yes(points && f.prefer != 0)
+    s.route = yes(route && f.segments != 0)
+    s.continuous = yes(s.route != 0 && f.count > 1 && f.continuous != 0)
+    s.gsm_power = std.f64.NAN
+    s.lte_power = std.f64.NAN
+    s.lte_quality = std.f64.NAN
+    s.tolerance = 1000
+    s.town = yes(town && f.report != 0)
+    s.db = yes(s.town != 0 && f.db != 0 && f.tech != LTE)
+    if f.report != 0 {
+        if f.tech == GSM { fail FormError { message:"Pre protokol zvoľte ako hlavné meranie LTE alebo 5G." } }
+        if f.sheet == 0 { fail FormError { message:"Vyberte šablónu protokolu XLSX." } }
+        if town {
+            if f.gsm == 0 { fail FormError { message:"Pre protokol obce pridajte GSM CSV." } }
+            s.gsm_power = form_value(data,ends,6,"Prah GSM")?
+        }
+    }
+    s.anchor = yes(f.tech == NSA || (f.tech == SA && s.town != 0))
+    if s.anchor != 0 {
+        if points && f.companions != f.count && (f.report != 0 || f.companions > 0) {
+            fail FormError { message:"Ku každému 5G súboru pridajte jeden LTE súbor." }
+        }
+        if town {
+            if f.report != 0 && f.companions == 0 { fail FormError { message:"Pre protokol 5G pridajte meranie LTE v CSV alebo SQC." } }
+            s.lte_power = form_value(data,ends,7,"Prah LTE")?
+            if f.lte_sinr != 0 { s.lte_quality = form_value(data,ends,8,"SINR LTE")? }
+        }
+        if route {
+            s.tolerance = tolerance_ms(col_bytes(data,ends,9))
+            if s.tolerance < 0 { fail FormError { message:"Tolerancia musí byť celé nezáporné číslo v ms." } }
+        }
+    }
+}
+
+@export("measure_editor_survey")
+pub fn editor_survey(f: EditSurvey, data: [u8], ends: [u64], mut s: SurveySettings, mut out: [u8]) -> u64 {
+    try {
+        survey_settings(f,data,ends,mut s)?
+        0u64
+    } catch { FormError { message } => copy_text(message,mut out) }
+}
+
+@export("measure_editor_common")
+pub fn editor_common(task: u8, data: [u8], ends: [u64], mut values: [f64], mut out: [u8]) -> u64 {
+    try {
+        values[0] = if task == JOB_AREA || task == JOB_POINTS { 100.0 } else { form_value(data,ends,0,"Veľkosť")? }
+        if values[0] <= 0.0 { fail FormError { message:"Veľkosť musí byť kladné číslo." } }
+        if task == JOB_FREQUENCIES {
+            values[1] = if col_bytes(data,ends,1).len() > 0 { form_value(data,ends,1,"BW pre LTE")? } else { 0.0 }
+            values[2] = if col_bytes(data,ends,2).len() > 0 { form_value(data,ends,2,"BW pre 5G")? } else { 0.0 }
+            if values[1] < 0.0 || values[2] < 0.0 { fail FormError { message:"BW musí byť nezáporné číslo." } }
+        } else if task == JOB_ZONES {
+            values[1] = form_value(data,ends,3,"RSRP")?
+            values[2] = form_value(data,ends,4,"SINR")?
+        }
+        0u64
+    } catch { FormError { message } => copy_text(message,mut out) }
+}

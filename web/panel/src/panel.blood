@@ -1,0 +1,78 @@
+namespace panel
+
+struct Invalid { message: str }
+
+fn required(ok: bool, message: str) fails { Invalid } {
+    if !ok { fail Invalid { message:message.clone() } }
+}
+
+// Keep the web form's strict grammar. Unlike exported CSV numbers it permits
+// a Unicode minus, but no exponent, hexadecimal number or grouping separator.
+fn numeric(raw: str, label: str, sign: u8, integer: bool) -> f64 fails { Invalid } {
+    let v = js_trim(raw).replace("−","-").replace(",",".")
+    let digit = false
+    let dot = false
+    let ok = true
+    let s = v
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if i == 0 && (c == 43 || c == 45) { continue }
+        if c == 46 && !dot { dot = true
+            continue
+        }
+        if c < 48 || c > 57 { ok = false
+            break
+        }
+        digit = true
+    }
+    let n = std.num.parse_f64_bytes(s) ?? std.f64.NAN
+    required(ok && digit && std.f64.is_finite(n),"$label · Zadajte číslo.")?
+    if sign == 1 { required(n >= 0.0,"$label · Zadajte nezáporné číslo.")? }
+    if sign == 2 { required(n > 0.0,"$label · Zadajte kladné číslo.")? }
+    if integer { required(std.f64.abs(n) <= 9007199254740991.0 && std.f64.floor(n) == n,"$label · Zadajte celé číslo.")? }
+    n
+}
+
+@derive(std.Json)
+struct Numeric { raw: str, label: str, sign: u8, integer: bool }
+
+fn handle(op: u32, data: [u8]) -> str fails { std.json.Bad, Invalid } {
+    if op == 0 {
+        let request = std.json.decode_bytes<Numeric>(data)?
+        return std.json.encode(numeric(request.raw,request.label,request.sign,request.integer)?)
+    }
+    if op >= 1 && op <= 4 {
+        let form = std.json.decode_bytes<Form>(data)?
+        if op == 1 { verify(form)?
+            return "true"
+        }
+        if op == 2 { return config(form)? }
+        if op == 3 { return tracks(form) }
+        return infer(form)
+    }
+    if op == 5 { return std.json.encode(paired(std.json.decode_bytes<PairField>(data)?)) }
+    if op == 6 { return pages(std.json.decode_bytes<Book>(data)?) }
+    if op == 7 { return output_name(std.json.decode_bytes<OutputFilename>(data)?)? }
+    if op == 8 { return basic(std.json.decode_bytes<Vec<str>>(data)?) }
+    fail Invalid { message:"Neznáma operácia." }
+}
+
+// Errors are UTF-8 strings. Positive lengths denote JSON. The host can retry
+// with an exact-size buffer; no native references or storage survive the call.
+fn response(s: str, ok: bool, mut out: [u8]) -> i32 {
+    if s.len() <= out.len() {
+        for i in 0..s.len() { out[i] = s.byte(i) }
+    }
+    if ok { s.len().to_i32() } else { -s.len().to_i32() }
+}
+
+@export("panel_dispatch")
+pub fn dispatch(op: u32, data: [u8], mut out: [u8]) -> i32 {
+    try {
+        let result = handle(op,data)?
+        response(result,true,mut out)
+    } catch {
+        std.json.Bad { .. } => response("Neplatné nastavenia.",false,mut out),
+        Invalid { message } => response(message,false,mut out),
+    }
+}

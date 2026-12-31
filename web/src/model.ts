@@ -1,4 +1,6 @@
-import { family, friendly, isCoverage, isProtocol, newParams, taskMode, technologies, token } from './types'
+import * as workflow from './navigation'
+import { edit } from './panel'
+import { family, friendly, isCoverage, isProtocol, newParams, taskMode, token } from './types'
 import type { Source, Task, Filter, WindowTime, Review, Names, Preview, Tech, Role, Params } from './types'
 import { reader } from './compute'
 import type { Inputs } from './compute'
@@ -42,19 +44,8 @@ export async function preview(s: Source, role: Role) {
     s.error = friendly(e)
   }
 }
-function required(ok: unknown, message: string): asserts ok {
-  if (!ok) throw new Error(message)
-}
 export function decimal(s: string, what: string, min?: number, integer = false) {
-  const t = s.trim().replace('−', '-').replace(',', '.')
-  const n = Number(t)
-  required(/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(t) && Number.isFinite(n), what + ' · Zadajte číslo.')
-  required(
-    min === undefined || n >= min,
-    what + ' · ' + (min === 0 ? 'Zadajte nezáporné číslo.' : 'Zadajte kladné číslo.'),
-  )
-  required(!integer || Number.isSafeInteger(n), what + ' · Zadajte celé číslo.')
-  return n
+  return edit<number>('decimal', { raw: s, label: what, sign: min === undefined ? 0 : min === 0 ? 1 : 2, integer })
 }
 export type Scan = { src: Source; tech: Tech | null; names: Names }
 export class Job {
@@ -104,20 +95,15 @@ export class Job {
     return this.params.tech
   }
   get needsLte() {
-    return this.zones
-      ? this.params.mobile
-      : this.coverage && (this.tech === '5g_nsa' || (this.task === 'areaReport' && this.tech === '5g_sa'))
+    return workflow.needsLte(this.task, this.tech, this.params.mobile)
   }
   get needsGsm() {
     return this.task === 'areaReport'
   }
   get embedded() {
-    return (
-      this.needsLte &&
-      this.lte.length === 0 &&
-      this.main.length > 0 &&
-      this.main.every((s) => s.sqc && s.scans.some((v) => v.schema.technology === 'lte'))
-    )
+    const count = this.main.reduce((n, s) =>
+      n + Number(s.sqc && s.scans.some((v) => v.schema.technology === 'lte')), 0)
+    return workflow.embedded(this.needsLte, this.lte.length, this.main.length, count)
   }
   get enabled() {
     return this.rules.filter((r) => r.enabled && r.rule)
@@ -149,7 +135,7 @@ export class Job {
     const path = 'rules/' + nextFile++ + '/' + file.name.replaceAll(/[\\/\0]/g, '_')
     const item: Filter = { path, file, enabled: false }
     try {
-      required(/\.txt$/i.test(file.name), 'Vyberte filter vo formáte TXT.')
+      if (!/\.txt$/i.test(file.name)) throw Error('Vyberte filter vo formáte TXT.')
       item.rule = (await reader.request<Filter['rule']>({ cmd: 'filter', path }, { [path]: file })).result
       item.enabled = true
     } catch (e) {
@@ -158,25 +144,19 @@ export class Job {
     this.rules.push(item)
   }
   changeTechnology(tech: Tech, db = this.params.db) {
-    const reset = !!this.template && (this.tech !== tech || this.params.db !== db)
+    const { reset, db: enabled } = workflow.changeTechnology(!!this.template, this.tech, tech, this.params.db, db)
     if (reset) this.template = undefined
     this.params.tech = tech
-    this.params.db = tech !== 'lte' && db
+    this.params.db = enabled
     this.params.explicitTech = true
     this.mapping = {}
     this.span = [null, null]
     return reset
   }
   infer() {
-    const primary = this.main[0]?.scans[0]?.schema.technology
-    if (!this.protocol && !this.params.explicitTech && this.coverage && ['5g', 'lte', 'gsm'].includes(primary))
-      this.params.tech = primary === '5g' ? '5g_sa' : (primary as Tech)
-    if (this.zones) {
-      const available = ['lte', '5g'].filter((t) =>
-        this.main.every((s) => !s.sqc || s.scans.some((r) => r.schema.technology === t)),
-      )
-      if (!available.includes(this.params.stream)) this.params.stream = available[0] || 'lte'
-    }
+    const [tech, stream] = edit<[Tech, Params['stream']]>('infer', this.form())
+    this.params.tech = tech
+    this.params.stream = stream
     this.mapping = {}
     this.span = [null, null]
   }
@@ -214,200 +194,49 @@ export class Job {
     this.span = [null, null]
     if (this.coverage && this.tech.startsWith('5g') && (field === 'rsrp' || field === 'sinr')) {
       const pair = field === 'rsrp' ? 'sinr' : 'rsrp'
-      const name = token(column)
-      if (name.endsWith(field)) {
-        const sibling = this.columns(key).find((c) => token(c) === name.slice(0, -4) + pair)
-        map[pair] = sibling || ''
-      }
+      const columns = this.columns(key)
+      const idx = edit<number>('paired', { field, selected: token(column), keys: columns.map(token) })
+      if (idx !== -2) map[pair] = columns[idx] || ''
     }
   }
   scans(): Scan[] {
-    const list: Scan[] = []
-    for (const s of this.main) {
-      if (this.frequencies) {
-        for (const scan of s.scans) {
-          const t = s.sqc ? scan.schema.technology : s.tech
-          if (s.sqc && s.tech !== 'both' && s.tech !== t) continue
-          list.push({
-            src: s,
-            tech: t === 'lte' ? 'lte' : t === '5g' ? '5g_sa' : null,
-            names: { ...this.mapping[t], ...(!s.sqc && s.hz ? { frequency: s.hz } : {}) },
-          })
-        }
-      } else
-        list.push({
-          src: s,
-          tech: this.coverage ? this.tech : s.sqc ? (this.stream === 'lte' ? 'lte' : '5g_sa') : null,
-          names: this.mapping[this.mapKey] || {},
-        })
+    type Track = { group: number; index: number; tech: Tech | ''; mapping: string; physical: boolean }
+    const files = [this.main, this.lte, this.gsm]
+    return edit<Track[]>('tracks', this.form()).map(({ group, index, tech, mapping, physical }) => {
+      const src = files[group][index]
+      let names: Names = this.mapping[mapping] || {}
+      if (group === 2) names = mapping ? { rsrp: mapping } : {}
+      else if (physical) names = { ...names, frequency: src.hz }
+      return { src, tech: tech || null, names }
+    })
+  }
+  // Pass only plain metadata. Blob handles, raw columns and UI objects stay
+  // with the browser. The form module owns validation and the worker request.
+  private form() {
+    const source = (s: Source) => ({
+      path: s.path, encoding: s.encoding, tech: s.tech, sqc: s.sqc,
+      scanners: s.scans.map((v) => v.schema.technology), hz: s.hz, plmn: s.plmn,
+      name: s.file.name, error: s.error || '',
+      identity: JSON.stringify([s.file.name, s.file.lastModified, s.file.size]),
+      primary: !!this.primary(s),
+    })
+    const rules = this.enabled
+    return {
+      task: this.task, p: this.params, main: this.main.map(source), lte: this.lte.map(source),
+      gsm: this.gsm.map(source), grid: this.grid ? source(this.grid) : null,
+      template: this.template ? source(this.template) : null, code: this.code, place: this.place,
+      rules: rules.map((r) => r.path),
+      columns: this.zones ? this.mapped('legacy') : this.mapping[this.mapKey] || {},
+      anchor: this.mapping.anchor || {},
+      frequency: this.frequencies ? { lte: this.mapped('lte'), '5g': this.mapped('5g') } : {},
+      cuts: this.cuts, paused: this.paused, span: this.span,
     }
-    if (this.needsLte)
-      for (const src of this.embedded ? this.main : this.lte)
-        list.push({ src, tech: 'lte', names: this.mapping.anchor || {} })
-    if (this.needsGsm)
-      for (const src of this.gsm)
-        list.push({ src, tech: 'gsm', names: this.params.gsmSch ? { rsrp: 'SCHPower' } : {} })
-    return list
   }
   validate() {
-    required(this.main.length, 'Pridajte hlavné meranie CSV alebo SQC.')
-    for (const s of this.files) required(!s.error, s.file.name + ' · ' + s.error)
-    for (const s of this.main) {
-      if (this.frequencies) {
-        required(s.tech, s.file.name + ' · Vyberte technológiu LTE alebo 5G.')
-        required(s.sqc || s.hz, s.file.name + ' · Vyberte stĺpec s frekvenciou v Hz.')
-      } else
-        required(
-          this.primary(s),
-          s.file.name +
-            ' · Chýba skener pre ' +
-            (this.zones ? this.stream : technologies[this.tech]) +
-            '. Vyberte iný súbor alebo technológiu.',
-        )
-    }
-    const observed = new Set<File>()
-    const identities = new Set<string>()
-    for (const src of this.files) {
-      const f = src.file,
-        identity = JSON.stringify([f.name, f.lastModified, f.size])
-      required(
-        !observed.has(f) && !identities.has(identity),
-        f.name +
-          ' · Súbor už používate v inom poli. Skontrolujte podklady. Ak SQC obsahuje oba skenery, stačí ho pridať raz.',
-      )
-      observed.add(f)
-      identities.add(identity)
-    }
-    if (this.area) required(this.grid, 'Pridajte definičnú mriežku UTM 34N v CSV.')
-    if (this.protocol) required(this.template, 'Pridajte šablónu protokolu XLSX.')
-    if (this.needsGsm) required(this.gsm.length, 'Pre protokol obce pridajte samostatné GSM meranie CSV.')
-    if (this.needsLte && !this.embedded) {
-      if (this.zones || this.protocol || this.main.some((s) => s.sqc))
-        required(this.lte.length, 'Pridajte meranie LTE s príznakom NR.')
-      if (this.points && this.lte.length)
-        required(
-          this.main.length === this.lte.length,
-          'Ku každému 5G meraniu pridajte jedno LTE meranie v rovnakom poradí.',
-        )
-    }
+    edit<boolean>('validate', this.form())
   }
   config() {
-    const p = this.params,
-      t = p.tech
-    const n = decimal
-    const paths = (v: Source[]) => v.map((s) => s.path)
-    const lte = paths(this.embedded ? this.main : this.lte)
-    const operators = () => {
-      required(p.operators.trim(), 'Zadajte aspoň jedného operátora, napríklad 231:1.')
-      return p.operators
-        .trim()
-        .split(/\s+/)
-        .map((key) => {
-          const values = key.split(':')
-          required(
-            values.length >= 2 && values.length <= 3 && values[0] && values[1],
-            'Použite MCC:MNC alebo MCC:MNC:PCI.',
-          )
-          return { mcc: values[0], mnc: values[1], pci: values[2] || '' }
-        })
-    }
-    const mapping = this.mapping[this.mapKey] || {}
-    const config = {
-      mode: this.mode,
-      file_path: this.main[0]?.path || '',
-      input_file_paths: paths(this.main),
-      filter_paths: this.enabled.map((r) => r.path),
-      encoding_overrides: Object.fromEntries(
-        this.files.filter((s) => s.encoding !== 'auto').map((s) => [s.path, s.encoding]),
-      ),
-      zone_size_m: this.area || this.points ? 100 : n(p.size, 'Veľkosť zóny', Number.MIN_VALUE),
-      zone_mode: this.area || this.points ? 'center' : p.geometry,
-      time_windows: this.paused ? [] : this.cuts,
-    }
-    if (this.frequencies) {
-      const inputs = this.main.flatMap((s) =>
-        s.sqc
-          ? s.scans
-              .filter((v) => s.tech === 'both' || s.tech === v.schema.technology)
-              .map((v) => ({
-                technology: v.schema.technology,
-                file_path: s.path,
-                frequency_column: v.schema.technology === 'lte' ? 'Frequency' : 'SSRef',
-                plmn_column: '',
-              }))
-          : [{ technology: s.tech, file_path: s.path, frequency_column: s.hz, plmn_column: s.plmn }],
-      )
-      return {
-        ...config,
-        frequency_mode_enabled: true,
-        frequency_inputs: inputs,
-        frequency_lte_bv_mhz: n(p.bandwidth[0] || '0', 'BW LTE', 0),
-        frequency_5g_bv_mhz: n(p.bandwidth[1] || '0', 'BW 5G', 0),
-        frequency_column_mappings: { lte: this.mapped('lte'), '5g': this.mapped('5g') },
-      }
-    }
-    if (this.zones)
-      return {
-        ...config,
-        column_mapping_names: this.mapped('legacy'),
-        sqc_technology: this.stream,
-        rsrp_threshold: n(p.power, 'RSRP'),
-        sinr_threshold: n(p.quality, 'SINR'),
-        include_empty_zones: p.empty,
-        add_custom_operators: p.empty && p.custom,
-        custom_operators: p.empty && p.custom ? operators() : [],
-        keep_original_rows: p.shareLegacy,
-        mobile_mode_enabled: p.mobile,
-        mobile_nsa_lte_file_paths: p.mobile ? lte : [],
-        mobile_time_tolerance_ms: p.mobile ? n(p.tolerance, 'Tolerancia', 0, true) : 1000,
-      }
-    const nr = p.nrColumn.trim() ? { nr: p.nrColumn.trim() } : {}
-    const useSinr = t !== 'gsm' && p.checkQuality
-    const route = this.mode === 'coverage' && this.segmented
-    return {
-      ...config,
-      column_mapping_names: { ...mapping, ...(t === 'lte' ? nr : {}) },
-      include_empty_zones: true,
-      keep_original_rows: p.share,
-      rsrp_threshold: n(p.thresholds[t].power, 'Prah signálu'),
-      sinr_threshold: useSinr ? n(p.thresholds[t].quality, 'Prah SINR') : -5,
-      mobile_time_tolerance_ms:
-        this.mode === 'coverage' && this.needsLte ? n(p.tolerance, 'Tolerancia', 0, true) : 1000,
-      coverage: {
-        technology: t,
-        use_sinr: useSinr,
-        check_both_gsm_powers: p.bothGsm,
-        antenna_db: n(p.antenna, 'Korekcia antény'),
-        building_db: n(p.building, 'Útlm budovy'),
-        max_speed_kmh: p.speed.trim() ? n(p.speed, 'Maximálna rýchlosť', 0) : null,
-        grid_file_path: this.area ? this.grid?.path || '' : '',
-        municipality_code: this.area ? this.code.trim() : '',
-        radius_m: this.points ? n(p.radius, 'Polomer', Number.MIN_VALUE) : 1.5,
-        point_prefer_passing: this.points && p.preferPassing,
-        contiguous_files: route && this.main.length > 1 && p.contiguous,
-        start_segment: route ? this.span[0] : null,
-        end_segment: route ? this.span[1] : null,
-        template_path: this.protocol ? this.template?.path || '' : '',
-        municipality: this.needsGsm ? this.place.trim() : '',
-        db: this.needsGsm && t !== 'lte' && p.db,
-        gsm: this.needsGsm
-          ? {
-              input_file_paths: paths(this.gsm),
-              power_threshold: n(p.thresholds.gsm.power, 'Prah GSM'),
-              column_mapping_names: p.gsmSch ? { rsrp: 'SCHPower' } : {},
-            }
-          : {},
-        lte: this.needsLte
-          ? {
-              input_file_paths: lte,
-              use_sinr: p.lteQuality,
-              column_mapping_names: { ...this.mapping.anchor, ...nr },
-              power_threshold: this.area ? n(p.thresholds.lte.power, 'Prah LTE') : null,
-              sinr_threshold: this.area && p.lteQuality ? n(p.thresholds.lte.quality, 'Kvalita LTE') : null,
-            }
-          : {},
-      },
-    }
+    return edit<Record<string, unknown>>('config', this.form())
   }
   get key() {
     try {
@@ -419,7 +248,7 @@ export class Job {
   get reviewKey() {
     try {
       const c = this.config()
-      // The Rust engine checks whether an edit changes the imported rows.
+      // The processing engine checks whether an edit changes the imported rows.
       return JSON.stringify({ ...c, inactive: this.inactive }, (key, v) =>
         [
           'rsrp_threshold',

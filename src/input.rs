@@ -13,55 +13,94 @@ pub const KEYS: [&str; 8] = [
 ];
 const NONE: usize = usize::MAX;
 pub fn token(s: &str) -> String {
-    s.chars()
-        .filter(char::is_ascii_alphanumeric)
-        .map(|c| c.to_ascii_lowercase())
-        .collect()
+    let mut bytes = vec![0; s.len()];
+    let len = blood::token(s.as_bytes(), &mut bytes);
+    bytes.truncate(len as usize);
+    String::from_utf8(bytes).expect("ASCII header")
 }
-fn aliases(k: &str) -> &'static [&'static str] {
-    match k {
-        "latitude" => &["latitude", "lat"],
-        "longitude" => &["longitude", "lon", "lng"],
-        "frequency" => &["nrarfcn", "earfcn", "frequency"],
-        "pci" => &["pci"],
-        "mcc" => &["mcc"],
-        "mnc" => &["mnc"],
-        "rsrp" => &["sssrsrp", "rsrp", "ssrsrp", "nrssrsrp"],
-        "sinr" => &["ssssinr", "sinr", "sssinr", "nrsssinr"],
-        _ => &[],
+/// Compact name table for the synchronous Blood ABI. Names are delimited
+/// by offsets, so punctuation or a NUL in a device label is unambiguous.
+#[derive(Default)]
+pub struct ColumnNames {
+    pub data: Vec<u8>,
+    pub ends: Vec<u64>,
+}
+impl<'a> FromIterator<&'a str> for ColumnNames {
+    fn from_iter<I: IntoIterator<Item = &'a str>>(labels: I) -> Self {
+        let mut table = Self::default();
+        for name in labels {
+            table.push(name);
+        }
+        table
+    }
+}
+impl ColumnNames {
+    pub fn new(labels: &[String]) -> Self {
+        Self::from_iter(labels.iter().map(String::as_str))
+    }
+    pub fn push(&mut self, label: &str) -> u64 {
+        let i = self.ends.len();
+        self.data.extend_from_slice(label.as_bytes());
+        self.ends.push(self.data.len() as u64);
+        i as u64
+    }
+    pub fn get(&self, i: usize) -> &str {
+        let start = if i == 0 { 0 } else { self.ends[i - 1] as usize };
+        std::str::from_utf8(&self.data[start..self.ends[i] as usize]).expect("packed UTF-8 name")
+    }
+    fn finish(&self, width: usize) -> Result<(Vec<String>, &'static str)> {
+        // A blank name can receive a generated label and a collision suffix.
+        let mut bytes = vec![0; self.data.len() + 48 * width];
+        let mut ends = vec![0; width];
+        let result = blood::finalize_columns(&self.data, &self.ends, &mut bytes, &mut ends);
+        let mut labels = Vec::with_capacity(width);
+        let mut start = 0;
+        for (i, &end) in ends.iter().enumerate() {
+            let name = std::str::from_utf8(&bytes[start..end as usize])?;
+            ensure!(
+                result != i as u64 + 4,
+                "Nejednoznačné stĺpce pri názve {name}"
+            );
+            labels.push(name.to_owned());
+            start = end as usize;
+        }
+        let tech = match result {
+            1 => "gsm",
+            2 => "lte",
+            3 => "5g",
+            _ => "unknown",
+        };
+        Ok((labels, tech))
     }
 }
 pub fn suggest(cols: &[String]) -> Names {
-    let keys: Vec<_> = cols.iter().map(|s| token(s)).collect();
-    KEYS.iter()
-        .filter_map(|&k| {
-            aliases(k)
-                .iter()
-                .find_map(|&a| keys.iter().position(|v| v == a))
-                .map(|i| (k.to_owned(), cols[i].clone()))
+    suggest_for_technology(cols, "")
+}
+pub fn suggest_for_technology(cols: &[String], technology: &str) -> Names {
+    let labels = ColumnNames::new(cols);
+    let mut ids = [u64::MAX; KEYS.len()];
+    blood::suggest_columns(
+        &labels.data,
+        &labels.ends,
+        (technology == "lte") as u8,
+        &mut ids,
+    );
+    KEYS.into_iter()
+        .zip(ids)
+        .filter_map(|(k, idx)| {
+            cols.get(idx as usize)
+                .map(|name| (k.to_owned(), name.clone()))
         })
         .collect()
 }
-pub fn suggest_for_technology(cols: &[String], technology: &str) -> Names {
-    let mut defaults = suggest(cols);
-    if technology == "lte" {
-        for key in ["rsrp", "sinr"] {
-            if let Some(col) = cols.iter().find(|s| token(s) == key) {
-                defaults.insert(key.to_owned(), col.clone());
-            }
-        }
-    }
-    defaults
-}
 pub(super) fn find(cols: &[String], names: &[&str]) -> usize {
-    names
-        .iter()
-        .find_map(|n| {
-            let key = token(n);
-            cols.iter().position(|v| token(v) == key)
-        })
-        .unwrap_or(NONE)
+    let mut labels = ColumnNames::new(cols);
+    for name in names {
+        labels.push(name);
+    }
+    blood::find_column(&labels.data, &labels.ends, cols.len() as u64) as usize
 }
+
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct Schema {
     pub columns: Vec<String>,
@@ -92,97 +131,39 @@ pub fn preview_for(path: &str, encoding: Encoding, tech: Technology) -> Result<S
 // Infer the delimiter once from the header. Decimal commas in measurement
 // rows must never change how a subsequent block is decoded.
 pub(super) fn separator(line: &str) -> char {
-    let mut counts = [0; 3];
-    let mut quoted = false;
-    for b in line.bytes() {
-        match b {
-            b'"' => quoted = !quoted,
-            b';' if !quoted => counts[0] += 1,
-            b',' if !quoted => counts[1] += 1,
-            b'\t' if !quoted => counts[2] += 1,
-            _ => {}
-        }
-    }
-    let [semi, comma, tab] = counts;
-    if tab > semi.max(comma) {
-        '\t'
-    } else if comma > semi {
-        ','
-    } else {
-        ';'
-    }
+    blood::delimiter(line.as_bytes()) as char
 }
 
-fn fields<'a>(line: &'a str, record: &'a mut StringRecord, sep: char) -> Vec<&'a str> {
-    let mut out: Vec<_> = if line.contains('"') {
-        let mut reader = csv::ReaderBuilder::new()
-            .delimiter(sep as u8)
-            .has_headers(false)
-            .flexible(true)
-            .from_reader(line.as_bytes());
-        if reader.read_record(record).unwrap_or(false) {
-            record.iter().collect()
-        } else {
-            line.split(sep).collect()
-        }
-    } else {
-        line.split(sep).collect()
-    };
-    while out.last() == Some(&"") {
-        out.pop();
-    }
-    out
+#[derive(Default)]
+struct CsvBuffer {
+    text: Vec<u8>,
+    ends: Vec<u32>,
 }
-fn header(lines: &[&str]) -> usize {
-    let mut first = None;
-    let mut candidate = None;
-    let mut gps = None;
-    for (i, &line) in lines.iter().enumerate() {
-        if !line.bytes().any(|b| b.is_ascii_alphabetic()) {
-            continue;
+impl CsvBuffer {
+    fn parse(&mut self, line: &str, sep: char) -> (&str, &[u32]) {
+        if line.len() > self.text.len() {
+            self.text.resize(line.len(), 0);
+            self.ends.resize(line.len(), 0);
         }
-        let mut buf = StringRecord::new();
-        let sep = separator(line);
-        let cols = fields(line, &mut buf, sep);
-        let keys: Vec<_> = cols.iter().map(|s| token(s)).collect();
-        let has = |k: &str| keys.iter().any(|s| s == k);
-        if gps.is_none()
-            && ["latitude", "longitude"]
-                .iter()
-                .all(|k| aliases(k).iter().any(|a| has(a)))
-        {
-            gps = Some(i);
-        }
-        if has("mcc")
-            && has("mnc")
-            && (["latitude", "longitude", "rsrp"]
-                .iter()
-                .all(|k| aliases(k).iter().any(|a| has(a)))
-                || has("latitude")
-                    && has("longitude")
-                    && (has("totalpower")
-                        || has("schpower")
-                        || keys.iter().any(|k| k.ends_with("rsrp")))
-                || (has("5gnr") || has("nr")) && (has("utc") || has("date") && has("time")))
-        {
-            return i;
-        }
-        if cols.len() >= 6 && candidate.is_none() {
-            first.get_or_insert(i);
-            if lines[i + 1..]
-                .iter()
-                .filter(|s| !s.trim().is_empty())
-                .take(25)
-                .filter(|s| fields(s, &mut StringRecord::new(), sep).len() >= 6.max(cols.len() - 1))
-                .take(2)
-                .count()
-                == 2
-            {
-                candidate = Some(i);
-            }
-        }
+        let count = blood::csv(line.as_bytes(), sep as u8, &mut self.text, &mut self.ends) as usize;
+        let ends = &self.ends[..count];
+        let text = &self.text[..ends.last().copied().unwrap_or_default() as usize];
+        (
+            std::str::from_utf8(text).expect("CSV separators are ASCII"),
+            ends,
+        )
     }
-    gps.or(candidate).or(first).unwrap_or(0)
+}
+fn fields<'a>(line: &str, record: &'a mut CsvBuffer, sep: char) -> Vec<&'a str> {
+    let (text, ends) = record.parse(line, sep);
+    let mut prev = 0;
+    ends.iter()
+        .map(|&end| {
+            let start = prev;
+            prev = end as usize;
+            &text[start..prev]
+        })
+        .collect()
 }
 // Read complete physical lines, even when a UTF-8 character or a CRLF
 // falls on a block boundary. Previews never read beyond the one-MiB sample
@@ -289,89 +270,96 @@ fn read_source(
     } else {
         encoding
     };
-    let text = encoding.decode(&raw)?;
-    let lines: Vec<_> = text.trim_start_matches('\u{feff}').lines().collect();
+    let decoded = encoding.decode(&raw)?;
+    let text = decoded.trim_start_matches('\u{feff}');
     ensure!(
-        !lines.is_empty() && !text.trim().is_empty(),
+        !text.is_empty() && !decoded.trim().is_empty(),
         "CSV je prázdne"
     );
-    let h = header(&lines);
-    let original_header = lines[h].to_owned();
-    let sep = separator(&original_header);
-    let mut buf = StringRecord::new();
-    let mut cols: Vec<String> = fields(lines[h].trim(), &mut buf, sep)
-        .iter()
-        .map(|s| s.trim().to_owned())
-        .collect();
-    let mut width = cols.len();
-    let sample_date = if preview {
-        cols.iter()
-            .position(|name| token(name) == "date")
-            .and_then(|i| {
-                lines.iter().skip(h + 1).find_map(|line| {
-                    let date = local_date(fields(line, &mut buf, sep).get(i)?)?;
-                    Some(date.strftime("%d.%m.%Y").to_string())
-                })
-            })
-    } else {
-        None
-    };
-    let mut line_number = h + 1;
+    let mut header = blood::InputHeader::default();
+    blood::input_header(text.as_bytes(), &mut header);
+    let original_header = text[header.first as usize..header.end as usize].to_owned();
+    let mut initial = CsvBuffer::default();
+    let titles = fields(
+        original_header.trim(),
+        &mut initial,
+        header.separator as char,
+    );
+    let labels = ColumnNames::from_iter(titles.iter().copied());
+    let mut width = titles.len();
+    let date = preview
+        .then(|| titles.iter().position(|name| token(name) == "date"))
+        .flatten();
+    let mut sample_date = None;
+    let mut line_number = header.line as usize + 1;
+    let remaining = &text[header.next as usize..];
     if let Sink::Table(rows) = &mut sink {
-        let sample = lines.len() - h - 1;
-        let estimate = (len as usize).saturating_mul(sample) / raw.len();
+        let estimate = (len as usize).saturating_mul(remaining.lines().count()) / raw.len();
         rows.reserve(estimate.min(1_000_000));
     }
-    let mut parse_line = |line: &str| {
-        line_number += 1;
-        if line.trim().is_empty() {
-            return;
-        }
-        let data = if line.contains('"') {
-            let values = fields(line, &mut buf, sep);
-            width = width.max(values.len());
-            if preview {
-                return;
-            }
-            let mut record = Record::with_capacity(line.len(), values.len() + 1);
-            for value in values {
-                record.push_field(value)
-            }
-            record
-        } else {
-            // Avoid an intermediate Vec<&str> for the common unquoted case.
-            let plain = line.trim_end_matches(sep);
-            let count = if plain.is_empty() {
-                0
-            } else {
-                plain.matches(sep).count() + 1
-            };
-            width = width.max(count);
-            if preview {
-                return;
-            }
-            let bytes = plain.len().saturating_sub(count.saturating_sub(1));
-            let mut record = Record::with_capacity(bytes, count);
-            if count > 0 {
-                for value in plain.split(sep) {
-                    record.push_field(value)
+    // A row larger than the normal scratch space is retried once with
+    // sufficient capacity. No artificial record limit is introduced.
+    let mut data = vec![0; 65536];
+    let mut offsets = vec![0u32; 16384];
+    let mut spans = vec![blood::InputRow::default(); 512];
+    let mut parse_block = |mut block: &[u8]| -> Result<()> {
+        while !block.is_empty() {
+            let mut batch = blood::InputBatch::default();
+            blood::input_batch(
+                block,
+                header.separator,
+                &mut data,
+                &mut offsets,
+                &mut spans,
+                &mut batch,
+            );
+            let mut pos = 0;
+            let mut start = 0;
+            width = width.max(batch.width as usize);
+            if !preview || date.is_some() && sample_date.is_none() {
+                let rows = &spans[..batch.count as usize];
+                let end = rows.last().map_or(0, |row| row.bytes as usize);
+                let body = std::str::from_utf8(&data[..end])?;
+                for span in rows {
+                    let text = &body[pos..span.bytes as usize];
+                    let ends = &offsets[start..span.fields as usize];
+                    if let Some(i) = date {
+                        if let Some(&end) = ends.get(i) {
+                            let a = if i == 0 { 0 } else { ends[i - 1] as usize };
+                            if let Some(day) = local_date(&text[a..end as usize]) {
+                                sample_date = Some(day.strftime("%d.%m.%Y").to_string());
+                                break;
+                            }
+                        }
+                    } else {
+                        let row = Row {
+                            data: Record::from_fields(text, ends),
+                            source,
+                            original: line_number + span.line as usize,
+                            time: None,
+                        };
+                        match &mut sink {
+                            Sink::Table(rows) => rows.push(row),
+                            Sink::Visit(visit) => visit(&row),
+                            Sink::Preview => unreachable!(),
+                        }
+                    }
+                    pos = span.bytes as usize;
+                    start = span.fields as usize;
                 }
             }
-            record
-        };
-        let row = Row {
-            data,
-            source,
-            original: line_number,
-            time: None,
-        };
-        match &mut sink {
-            Sink::Table(rows) => rows.push(row),
-            Sink::Visit(visit) => visit(&row),
-            Sink::Preview => unreachable!(),
+            if batch.need_text as usize > data.len() {
+                data.resize(batch.need_text as usize, 0);
+            }
+            if batch.need_ends as usize > offsets.len() {
+                offsets.resize(batch.need_ends as usize, 0);
+            }
+            line_number += batch.lines as usize;
+            block = &block[batch.consumed as usize..];
         }
+        Ok(())
     };
-    lines.into_iter().skip(h + 1).for_each(&mut parse_line);
+    parse_block(remaining.as_bytes())?;
     if !preview {
         let mut bytes = raw.len() as u64;
         loop {
@@ -380,58 +368,15 @@ fn read_source(
             if raw.is_empty() {
                 break;
             }
-            encoding.decode(&raw)?.lines().for_each(&mut parse_line);
+            parse_block(encoding.decode(&raw)?.as_bytes())?;
             bytes += raw.len() as u64;
         }
     }
-
-    for i in 1..=width - cols.len() {
-        cols.push(format!("extra_col_{i}"))
-    }
-    let mut used = HashMap::<String, usize>::new();
-    let mut seen = HashSet::new();
-    for (i, s) in cols.iter_mut().enumerate() {
-        if s.is_empty() {
-            *s = format!("column_{}", i + 1)
-        }
-        let n = used.entry(s.clone()).or_default();
-        *n += 1;
-        if *n > 1 {
-            *s = format!("{s}_{n}")
-        }
-        let k = token(s);
-        ensure!(
-            k.is_empty() || seen.insert(k),
-            "Nejednoznačné stĺpce pri názve {s}"
-        );
-    }
-    let technology = if seen.iter().any(|k| k.contains("nrarfcn") || k == "ssref") {
-        "5g"
-    } else if seen.contains("totalpower") || seen.contains("schpower") {
-        "gsm"
-    } else if seen.iter().any(|k| k.contains("earfcn") || k == "ltersrp") {
-        "lte"
-    } else if seen.iter().any(|k| {
-        matches!(
-            k.as_str(),
-            "sspbchrsrp"
-                | "sssrsrp"
-                | "ssspbchrsrp"
-                | "dmrsrsrp"
-                | "pbchrsrp"
-                | "pssrsrp"
-                | "ssrsrp"
-                | "nrssrsrp"
-        )
-    }) {
-        "5g"
-    } else {
-        "unknown"
-    };
+    let (cols, technology) = labels.finish(width)?;
     Ok(Schema {
         sample_date,
         columns: cols,
-        header_line: h,
+        header_line: header.line as usize,
         header: original_header,
         encoding: encoding.label().to_lowercase(),
         technology: technology.into(),
@@ -497,47 +442,31 @@ impl Mapping {
         }
     }
     fn resolve(cols: &[String], names: &Names, freq: Option<&FrequencyInput>) -> Result<Self> {
-        let mut idx = Vec::new();
-        for k in KEYS {
-            if k == "frequency"
+        let mut labels = ColumnNames::new(cols);
+        for key in KEYS {
+            let selected = if key == "frequency"
                 && let Some(input) = freq
             {
-                ensure!(
-                    !matches!(
-                        token(&input.frequency_column).as_str(),
-                        "earfcn" | "nrarfcn" | ""
-                    ),
-                    "Vyber fyzickú frekvenciu v Hz."
-                );
-                idx.push(
-                    cols.iter()
-                        .position(|s| *s == input.frequency_column)
-                        .context("Chýba stĺpec frekvencie v Hz")?,
-                );
-                continue;
-            }
-            let name = names.get(k).map_or("", String::as_str);
-            let mut i = if name.is_empty() {
-                NONE
+                &input.frequency_column
             } else {
-                find(cols, &[name])
+                names.get(key).map_or("", String::as_str)
             };
-            if i == NONE && !name.is_empty() {
-                let matches: Vec<_> = cols
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, v)| aliases(k).contains(&token(v).as_str()))
-                    .map(|(i, _)| i)
-                    .collect();
-                ensure!(matches.len() <= 1, "Nejednoznačné mapovanie {k}");
-                i = matches.first().copied().unwrap_or(NONE);
-            }
-            ensure!(
-                i != NONE || k == "sinr",
-                "Chýba mapovaný stĺpec {k} ({name})"
-            );
-            idx.push(i);
+            labels.push(selected);
         }
+        let mut slots = [u64::MAX; KEYS.len()];
+        match blood::resolve_columns(&labels.data, &labels.ends, freq.is_some() as u8, &mut slots) {
+            0 => {}
+            21 => bail!("Vyber fyzickú frekvenciu v Hz."),
+            22 => bail!("Chýba stĺpec frekvencie v Hz"),
+            i @ 11..=18 => bail!("Nejednoznačné mapovanie {}", KEYS[(i - 11) as usize]),
+            i => {
+                let key = KEYS[(i - 1) as usize];
+                let name = names.get(key).map_or("", String::as_str);
+                bail!("Chýba mapovaný stĺpec {key} ({name})")
+            }
+        }
+        let idx = slots.map(|i| i as usize);
+
         Ok(Self {
             lat: idx[0],
             lon: idx[1],
@@ -571,29 +500,52 @@ impl Table {
     }
     pub fn number_rows(&mut self, c: &Config, multi: bool) -> Result<()> {
         let pos = self.columns.iter().position(|s| s == "original_excel_row");
-        let skipped: HashSet<_> = c.excluded_original_rows.iter().copied().collect();
-        for (i, r) in self.rows.iter_mut().enumerate() {
-            r.original = i
-                + 1
-                + if multi {
-                    0
-                } else {
-                    self.schemas[0].header_line
-                };
-            if let Some(ix) = pos {
-                if multi || r.get(ix).trim().is_empty() {
-                    r.set(&[(ix, r.original.to_string())]);
-                } else if let Ok(n) = r.get(ix).trim().parse() {
-                    r.original = n
-                } else {
-                    ensure!(skipped.is_empty(), "Neplatná hodnota original_excel_row")
+        let mut skipped: Vec<_> = c.excluded_original_rows.iter().map(|&n| n as u64).collect();
+        skipped.sort_unstable();
+        let mut omit = Vec::new();
+        let mut numbers = vec![blood::InputNumber::default(); self.rows.len().min(4096)];
+        let mut first = if multi {
+            1
+        } else {
+            self.schemas[0].header_line + 1
+        };
+        for rows in self.rows.chunks_mut(4096) {
+            let labels = match pos {
+                Some(i) if !multi => ColumnNames::from_iter(rows.iter().map(|row| row.get(i))),
+                _ => ColumnNames::default(),
+            };
+            let plan = &mut numbers[..rows.len()];
+            let error = blood::input_numbers(
+                &labels.data,
+                &labels.ends,
+                first as u64,
+                usize::MAX as u64,
+                &skipped,
+                plan,
+            );
+            ensure!(error == 0, "Neplatná hodnota original_excel_row");
+            for (row, item) in rows.iter_mut().zip(plan.iter()) {
+                row.original = item.original as usize;
+                if let Some(i) = pos
+                    && item.update != 0
+                {
+                    row.set(&[(i, row.original.to_string())]);
+                }
+                if !skipped.is_empty() {
+                    omit.push(item.skip != 0);
                 }
             }
+            first += rows.len();
         }
-        self.rows.retain(|r| !skipped.contains(&r.original));
+        if !omit.is_empty() {
+            let mut rows = omit.into_iter();
+            self.rows
+                .retain(|_| !rows.next().expect("one decision per row"));
+        }
         Ok(())
     }
 }
+
 pub(super) fn read_files(
     paths: &[String],
     c: &Config,
@@ -626,65 +578,77 @@ pub(super) fn read_files(
     progress.file(None)?;
     Ok(t)
 }
+fn union(t: &Table, names: Option<&Names>) -> (Vec<String>, Vec<u64>) {
+    let labels = t
+        .schemas
+        .iter()
+        .flat_map(|s| s.columns.iter().map(String::as_str));
+    let mut labels: Vec<_> = labels.collect();
+    let mut representatives = vec![0; labels.len()];
+    let mut sources = Vec::new();
+    let mut aliases = Vec::new();
+    let mut links = Vec::new();
+    if let Some(names) = names {
+        aliases.resize(labels.len(), u64::MAX);
+        links.resize(labels.len(), blood::ColumnLink::default());
+        let mut start = 0;
+        for (i, schema) in t.schemas.iter().enumerate() {
+            if let Some(selection) = t.maps.get(i) {
+                for key in KEYS {
+                    let col = selection.index(key);
+                    if col < schema.columns.len()
+                        && let Some(alias) = names.get(key)
+                    {
+                        aliases[start + col] = labels.len() as u64;
+                        labels.push(alias);
+                    }
+                }
+            }
+            start += schema.columns.len();
+            sources.push(start as u64);
+        }
+    }
+    let table = ColumnNames::from_iter(labels.iter().copied());
+    let width = blood::union_columns(
+        &table.data,
+        &table.ends,
+        &aliases,
+        &mut representatives,
+        &mut links,
+    );
+    let mut plans = vec![u64::MAX; sources.len() * width as usize];
+    if !sources.is_empty() {
+        blood::union_plans(&links, &sources, width, &mut plans);
+    }
+    let columns = representatives[..width as usize]
+        .iter()
+        .map(|&i| labels[i as usize].to_owned())
+        .collect();
+    (columns, plans)
+}
 pub(super) fn merge(t: &mut Table, names: &Names) -> Result<()> {
     if t.schemas.len() == 1 {
         t.columns = t.schemas[0].columns.clone();
         return Ok(());
     }
-    let mut keys = vec![];
-    let mut local = vec![];
-    for (source, schema) in t.schemas.iter().enumerate() {
-        // An alias substitutes for a missing mapped field only. If EARFCN
-        // and Frequency coexist, the latter carries distinct Hz values used
-        // by the operator filters. Coalescing both loses those measurements.
-        let mut mapped = HashMap::new();
-        if let Some(selection) = t.maps.get(source) {
-            for key in KEYS {
-                if let Some(name) = names.get(key) {
-                    mapped.insert(selection.index(key), name);
-                }
-            }
-        }
-        let mut map = HashMap::new();
-        for (i, col) in schema.columns.iter().enumerate() {
-            let raw = token(col);
-            if raw.is_empty() {
-                continue;
-            }
-            let name = mapped.get(&i).copied().unwrap_or(col);
-            let key = token(name);
-            if !keys.contains(&key) {
-                keys.push(key.clone());
-                t.columns.push(name.clone());
-            }
-            // A different input may keep the original spelling as its own
-            // column. Make that value available to both projections.
-            map.insert(raw, i);
-            map.insert(key, i);
-        }
-        local.push(map);
-    }
-    let plans: Vec<Vec<_>> = local
-        .iter()
-        .map(|m| {
-            keys.iter()
-                .map(|k| m.get(k).copied().unwrap_or(NONE))
-                .collect()
-        })
-        .collect();
+    let (columns, plans) = union(t, Some(names));
+    let width = columns.len();
+    t.columns = columns;
     t.rows.par_iter_mut().for_each(|r| {
-        let plan = &plans[r.source];
-        if plan.len() == r.data.len() && plan.iter().copied().eq(0..plan.len()) {
+        let start = r.source * width;
+        let plan = &plans[start..start + width];
+        if width == r.data.len() && plan.iter().copied().eq(0..width as u64) {
             return;
         }
-        let mut rec = Record::with_capacity(r.data.bytes(), plan.len());
+        let mut rec = Record::with_capacity(r.data.bytes(), width);
         for &i in plan {
-            rec.push_field(r.get(i))
+            rec.push_field(r.get(i as usize))
         }
         r.data = rec;
     });
     Ok(())
 }
+
 pub(super) fn load(
     paths: &[String],
     c: &Config,
@@ -692,15 +656,7 @@ pub(super) fn load(
     progress: &Reporter,
 ) -> Result<Table> {
     let mut t = read_files(paths, c, None, progress, ("Načítanie meraní", 0, 25))?;
-    let mut cols = vec![];
-    let mut seen = HashSet::new();
-    for s in &t.schemas {
-        for col in &s.columns {
-            if seen.insert(token(col)) {
-                cols.push(col.clone());
-            }
-        }
-    }
+    let (cols, _) = union(&t, None);
     let mut names = c.column_mapping_names.clone();
     if names.is_empty() {
         for (k, i) in &c.column_mapping {
@@ -757,7 +713,7 @@ pub(super) fn load(
         t.maps = vec![map; paths.len()];
         t.export_columns = t.columns.clone();
         if paths.len() == 1 {
-            let mut buf = StringRecord::new();
+            let mut buf = CsvBuffer::default();
             t.export_columns.truncate(
                 fields(
                     &t.schemas[0].header,
@@ -769,4 +725,126 @@ pub(super) fn load(
         }
     }
     Ok(t)
+}
+
+#[cfg(test)]
+mod import_parity {
+    use super::*;
+
+    #[test]
+    fn decimal_inputs_match_the_original_finite_number_policy() {
+        for s in [
+            "",
+            "+",
+            "0",
+            "-0",
+            "0.00",
+            "1,",
+            "-.7",
+            "+.02",
+            ",",
+            "1..0",
+            ".2.3",
+            "4,1e+2",
+            "1E-308",
+            "1e309",
+            "-4.3E-320",
+            "3e00009999",
+            "2e-999999",
+            "+01.70e-3",
+            "\u{a0}-98,125\u{2009}",
+            "NaN",
+            "INF",
+            "-1_000",
+            "１２",
+        ] {
+            let expected = s
+                .trim()
+                .replace(',', ".")
+                .parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite());
+            assert_eq!(
+                number(s).map(f64::to_bits),
+                expected.map(f64::to_bits),
+                "{s:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn quoted_rows_follow_csv_reader_even_with_bom_or_isolated_cr() {
+        let mut buf = CsvBuffer::default();
+        for line in [
+            "a;\"š;ž\";x;\"\";",
+            "A;\"1\"\"2\";;\"n\";",
+            "ab\"c;d;e",
+            "\"a\"b;c;d",
+            "\u{feff}\"A\";B",
+            "A;\"B\rC\";D",
+            "A;B\r\"other\";d",
+            "\r\r\"x\";y",
+            "\"unclosed;x;y",
+        ] {
+            let mut reader = csv::ReaderBuilder::new()
+                .delimiter(b';')
+                .has_headers(false)
+                .flexible(true)
+                .from_reader(line.as_bytes());
+            let mut row = csv::StringRecord::new();
+            assert!(reader.read_record(&mut row).unwrap());
+            let mut expected: Vec<_> = row.iter().collect();
+            while expected.last() == Some(&"") {
+                expected.pop();
+            }
+            assert_eq!(fields(line, &mut buf, ';'), expected, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn batches_preserve_physical_line_numbers_and_retry_oversized_rows() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("batch.csv");
+        let text = "ž".repeat(80_000);
+        let description = format!(
+            "desc\r\nLatitude;Longitude;PCI;MCC;MNC;RSRP;Note;Date\r\n\u{a0}\r\n{}48;17;1;231;1;-90;\"{text}\";03.05.2026\r\n\n48;17;1;231;1;-80;end",
+            "48;17;1;231;1;-99;ordinary\r\n".repeat(512)
+        );
+        fs::write(&path, description)?;
+        let name = path.to_str().unwrap();
+        assert_eq!(preview(name)?.sample_date.as_deref(), Some("03.05.2026"));
+        let mut rows = Vec::new();
+        visit_rows(
+            name,
+            Encoding::Auto,
+            Technology::Lte,
+            &Cancellation::default(),
+            |r| {
+                rows.push((r.original, r.get(6).to_owned()));
+            },
+        )?;
+        assert_eq!(rows.len(), 514);
+        assert_eq!(rows[0].0, 4);
+        assert_eq!(rows[512], (516, text));
+        assert_eq!(rows[513], (518, "end".into()));
+        Ok(())
+    }
+
+    #[test]
+    fn ambiguous_header_tokens_and_invalid_ids_are_not_silently_accepted() {
+        let labels = ColumnNames::from_iter(["Name", "Name!", "", "MCC"]);
+        assert!(labels.finish(4).unwrap_err().to_string().contains("Name!"));
+        let ids = ColumnNames::from_iter(["+012", "  ", "bad", "-2"]);
+        let mut out = [blood::InputNumber::default(); 4];
+        assert_eq!(
+            blood::input_numbers(&ids.data, &ids.ends, 2, u64::MAX, &[], &mut out),
+            0
+        );
+        assert_eq!(out.map(|x| x.original), [12, 3, 4, 5]);
+        assert_eq!(out.map(|x| x.update), [0, 1, 0, 0]);
+        assert_eq!(
+            blood::input_numbers(&ids.data, &ids.ends, 2, u64::MAX, &[12], &mut out),
+            1
+        );
+    }
 }

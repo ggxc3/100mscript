@@ -33,49 +33,38 @@ impl Hits {
     ) -> Result<Option<Self>, &'static str> {
         let xy = view.world(point);
         let area = Extent { min: xy, max: xy }.pad(16. / view.scale);
-        let mut nearest = 15_f32;
-        let mut location = None;
-        let mut times = Vec::new();
+        let mut points = Vec::new();
         raw.visit(area, |i, p| {
-            let at = (p.east, p.north);
-            let screen = view.screen(at);
-            if !view.frame.contains(&screen) {
-                return;
-            }
-            let distance = screen_distance(point, screen);
-            if distance < nearest {
-                nearest = distance;
-                location = Some(at);
-                times.clear();
-            }
-            if location == Some(at)
-                && let Some(ms) = p.time
-            {
-                times.push((ms, i));
-            }
-        });
-        if location.is_none() {
-            return Ok(None);
-        }
-        if times.is_empty() {
-            return Err(
-                "Tento bod nemá platný čas. Vyberte iný bod alebo skontrolujte stĺpce Date a Time, prípadne UTC.",
-            );
-        }
-        times.sort_unstable();
-        times.dedup_by_key(|pair| pair.0);
-        // Default to the nearest distinct pass. The arrows beside each
-        // pin can still select any of the times, including the same instant.
-        let index = other
-            .and_then(|ms| {
-                times
-                    .iter()
-                    .enumerate()
-                    .min_by_key(|(_, (t, _))| (*t == ms, t.abs_diff(ms)))
-                    .map(|(i, _)| i)
+            points.push(blood::MapMoment {
+                x: p.east,
+                y: p.north,
+                row: i as u64,
+                time: p.time.unwrap_or_default(),
+                timed: p.time.is_some().into(),
             })
-            .unwrap_or(0);
-        Ok(Some(Self { times, index }))
+        });
+        let mut index = 0;
+        match blood::map_near(
+            &mut points,
+            &view.viewport(),
+            point.x.into(),
+            point.y.into(),
+            other.unwrap_or_default(),
+            other.is_some().into(),
+            &mut index,
+        ) {
+            0 => Ok(None),
+            u64::MAX => Err(
+                "Tento bod nemá platný čas. Vyberte iný bod alebo skontrolujte stĺpce Date a Time, prípadne UTC.",
+            ),
+            n => Ok(Some(Self {
+                times: points[..n as usize]
+                    .iter()
+                    .map(|v| (v.time, v.row as usize))
+                    .collect(),
+                index: index as usize,
+            })),
+        }
     }
 }
 
@@ -120,7 +109,7 @@ impl Selection {
         let Some([a, b]) = self.times() else { return };
         // Count filtered rows only when a boundary changes. Several
         // samples can share one symbol, independently of the zoom level.
-        self.count = raw.timed_rows(a.min(b), a.max(b));
+        self.count = raw.timed_rows(a, b);
         if a > b {
             self.ends.swap(0, 1);
             self.next = 1 - self.next;
@@ -189,15 +178,24 @@ impl Selection {
         if self.starting() {
             return;
         }
-        let which = if self.ends[1].is_none() { 0 } else { self.next };
+        let mut active = self
+            .ends
+            .each_ref()
+            .map(|h| h.as_ref().map_or(0, |h| h.index as u64));
+        let lengths = self
+            .ends
+            .each_ref()
+            .map(|h| h.as_ref().map_or(0, |h| h.times.len() as u64));
+        blood::map_time_step(
+            &mut active,
+            &lengths,
+            self.next as u64,
+            self.tunnel.is_some().into(),
+            delta as i64,
+        );
         for (i, end) in self.ends.iter_mut().enumerate() {
-            if (self.tunnel.is_some() || i == which)
-                && let Some(hit) = end
-            {
-                hit.index = hit
-                    .index
-                    .saturating_add_signed(delta)
-                    .min(hit.times.len() - 1);
+            if let Some(hit) = end {
+                hit.index = active[i] as usize;
             }
         }
         self.problem = None;

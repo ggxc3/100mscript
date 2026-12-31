@@ -3,6 +3,10 @@ use engine::{MapInput, Observation, Observations};
 use std::collections::BTreeSet;
 
 pub(super) type Network = (u16, u16);
+const BLOCK: usize = 256;
+pub(super) fn network_id(network: Option<Network>) -> u64 {
+    network.map_or(u64::MAX, |(mcc, mnc)| u64::from(mcc) << 16 | u64::from(mnc))
+}
 
 /// A result may outlive edits to the list or to a file on disk. Never
 /// overlay the current import onto results from a different set of sources.
@@ -73,7 +77,8 @@ struct Chunk {
     source: usize,
     start: usize,
     extent: Extent,
-    rows: Vec<usize>,
+    offset: usize,
+    rows: Vec<u16>,
 }
 #[derive(Default)]
 pub(super) struct Subset {
@@ -90,32 +95,45 @@ impl Subset {
         include: impl Fn(usize) -> bool,
     ) -> Self {
         let mut subset = Self::default();
+        let mut entries = [blood::MapEntry::default(); BLOCK];
+        let mut rows = [0; BLOCK];
+        let mut timed = 0;
         for (i, f) in files.iter().enumerate() {
             if !include(i) || network.is_some_and(|n| !f.networks.contains(&n)) {
                 continue;
             }
-            for (part, points) in f.data.points.chunks(256).enumerate() {
-                let mut chunk = Chunk {
-                    source: i,
-                    start: subset.len,
-                    extent: Extent::default(),
-                    rows: Vec::new(),
-                };
-                for (j, p) in points.iter().enumerate() {
-                    if network.is_some() && p.network != network {
-                        continue;
-                    }
-                    chunk.rows.push(part * 256 + j);
-                    subset.timed += usize::from(p.time.is_some());
-                    chunk.extent.add((p.east, p.north));
+            for (part, points) in f.data.points.chunks(BLOCK).enumerate() {
+                for (entry, p) in entries.iter_mut().zip(points) {
+                    *entry = blood::MapEntry {
+                        x: p.east,
+                        y: p.north,
+                        network: network_id(p.network),
+                        timed: p.time.is_some().into(),
+                    };
                 }
-                if !chunk.rows.is_empty() {
-                    subset.len += chunk.rows.len();
-                    subset.extent.include(chunk.extent);
-                    subset.chunks.push(chunk);
+                let mut area = Extent::default().metric();
+                let n = blood::map_subset(
+                    &entries[..points.len()],
+                    network_id(network),
+                    &mut area,
+                    &mut rows,
+                    &mut timed,
+                ) as usize;
+                if n != 0 {
+                    let extent = Extent::from(area);
+                    subset.chunks.push(Chunk {
+                        source: i,
+                        start: subset.len,
+                        offset: part * BLOCK,
+                        extent,
+                        rows: rows[..n].to_vec(),
+                    });
+                    subset.len += n;
+                    subset.extent.include(extent);
                 }
             }
         }
+        subset.timed = timed as usize;
         subset
     }
 }
@@ -195,28 +213,28 @@ impl Raw {
             }
             Some(key)
         };
-        let stream = match layer.technology {
-            Some("NR z LTE") => Some("LTE"),
-            other => other,
-        };
+        let technology = layer.technology.unwrap_or_default().as_bytes();
         let visible = Subset::new(&self.files, network, |i| {
-            self.file.is_none_or(|f| f == i) && stream.is_none_or(|t| streams.get(i) == Some(&t))
+            blood::map_print_stream(
+                i as u64,
+                self.file.map_or(u64::MAX, |f| f as u64),
+                technology,
+                streams.get(i).copied().unwrap_or_default().as_bytes(),
+            ) != 0
         });
         if visible.len == 0 {
             return None;
         }
-        let index = self.at(self.selected).and_then(|(source, observation)| {
-            visible
-                .chunks
-                .iter()
-                .filter(|c| c.source == source)
-                .find_map(|c| {
-                    let points = &self.files[source].data.points;
-                    c.rows
-                        .iter()
-                        .position(|&i| std::ptr::eq(&points[i], observation))
-                        .map(|i| c.start + i)
-                })
+        let index = self.source_row(self.selected).and_then(|(source, row)| {
+            visible.chunks.iter().find_map(|c| {
+                if c.source != source || row < c.offset || row >= c.offset + BLOCK {
+                    return None;
+                }
+                c.rows
+                    .binary_search(&((row - c.offset) as u16))
+                    .ok()
+                    .map(|pos| c.start + pos)
+            })
         });
         Some(Self {
             // A print-only view may have no selected point on this page.
@@ -231,15 +249,18 @@ impl Raw {
         Some((&self.files[source], p))
     }
     pub fn at(&self, i: usize) -> Option<(usize, &Observation)> {
+        let (source, row) = self.source_row(i)?;
+        Some((source, &self.files[source].data.points[row]))
+    }
+    fn source_row(&self, i: usize) -> Option<(usize, usize)> {
         let index = self
             .visible
             .chunks
             .partition_point(|c| c.start <= i)
             .checked_sub(1)?;
         let chunk = &self.visible.chunks[index];
-        let f = &self.files[chunk.source];
         let row = *chunk.rows.get(i - chunk.start)?;
-        Some((chunk.source, &f.data.points[row]))
+        Some((chunk.source, chunk.offset + usize::from(row)))
     }
     pub fn shown_files(&self) -> impl Iterator<Item = &SourceData> {
         self.files
@@ -249,35 +270,66 @@ impl Raw {
             .map(|(_, f)| f)
     }
     pub fn timed_rows(&self, start: i64, end: i64) -> usize {
-        self.visible
-            .chunks
-            .iter()
-            .map(|chunk| {
-                let points = &self.files[chunk.source].data.points;
-                chunk
-                    .rows
-                    .iter()
-                    .filter(|&&i| points[i].time.is_some_and(|t| (start..=end).contains(&t)))
-                    .count()
-            })
-            .sum()
+        let mut times = [0; BLOCK];
+        let mut count = 0;
+        for chunk in &self.visible.chunks {
+            let points = &self.files[chunk.source].data.points;
+            let mut n = 0;
+            for &row in &chunk.rows {
+                if let Some(t) = points[chunk.offset + usize::from(row)].time {
+                    times[n] = t;
+                    n += 1;
+                }
+            }
+            count += blood::map_time_count(&times[..n], start, end);
+        }
+        count as usize
     }
     pub fn visit(&self, area: Extent, mut f: impl FnMut(usize, &Observation)) {
+        let mut vertices = [blood::MapXY::default(); BLOCK];
+        let mut hits = [0; BLOCK];
+        let frame = area.metric();
         for c in &self.visible.chunks {
-            if !area.intersects(c.extent) {
+            let inside = blood::map_block(&frame, &c.extent.metric());
+            if inside == 0 {
                 continue;
             }
             let points = &self.files[c.source].data.points;
-            for (i, row) in c.rows.iter().enumerate() {
-                let p = &points[*row];
-                if p.east >= area.min.0
-                    && p.east <= area.max.0
-                    && p.north >= area.min.1
-                    && p.north <= area.max.1
-                {
-                    f(c.start + i, p);
+            let at = |row: u16| &points[c.offset + usize::from(row)];
+            if inside == 2 {
+                for (i, &row) in c.rows.iter().enumerate() {
+                    f(c.start + i, at(row));
                 }
+                continue;
             }
+            for (v, &row) in vertices.iter_mut().zip(&c.rows) {
+                let p = at(row);
+                *v = blood::MapXY {
+                    x: p.east,
+                    y: p.north,
+                };
+            }
+            let n = blood::map_inside(&frame, &vertices[..c.rows.len()], &mut hits) as usize;
+            for &hit in &hits[..n] {
+                let i = usize::from(hit);
+                f(c.start + i, at(c.rows[i]));
+            }
+        }
+    }
+
+    pub fn probes(&self, area: Extent, mut consume: impl FnMut(&mut [blood::MapProbe])) {
+        let mut probes = [blood::MapProbe::default(); BLOCK];
+        let mut n = 0;
+        self.visit(area, |i, p| {
+            probes[n] = probe(i, (p.east, p.north), p.heading);
+            n += 1;
+            if n == BLOCK {
+                consume(&mut probes);
+                n = 0;
+            }
+        });
+        if n > 0 {
+            consume(&mut probes[..n]);
         }
     }
 }

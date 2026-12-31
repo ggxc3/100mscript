@@ -1,0 +1,181 @@
+namespace measure
+
+// Kept distinct from the shape of the aggregate (LINE/AREA/POINTS).
+// The mapping is shared with the host's public, backwards-compatible JSON.
+const JOB_ZONES: u8 = 0
+const JOB_FREQUENCIES: u8 = 1
+const JOB_COVERAGE: u8 = 2
+const JOB_AREA: u8 = 3
+const JOB_POINTS: u8 = 4
+const DIRECT: u8 = 0
+const PROTOCOL: u8 = 2
+
+fn yes(v: bool) -> u8 { if v { 1 } else { 0 } }
+
+@repr(C) @derive(Copy)
+pub struct JobSpec {
+    task: u8, target: u8, tech: u8, combined: u8,
+    frequency: u8, mobile: u8, empty: u8, custom: u8, excluded: u8, timed: u8,
+    contiguous: u8, segment_range: u8, has_grid: u8, municipality: u8,
+    template: u8, workbook: u8, db: u8,
+    zone_size: f64, rsrp: f64, sinr: f64, lte_bw: f64, nr_bw: f64,
+    antenna: f64, building: f64, speed: f64, radius: f64,
+    tolerance: i64, segment_from: u64, segment_to: u64,
+    freq_count: u64, sources: u64, cleaned: u64,
+    old_lte: u64, lte: u64, gsm: u64, cleaned_lte: u64, cleaned_gsm: u64
+}
+
+// A job may suspend for external IO at two points: discovery of the scanners
+// and opening the supplied files. Never reorder errors across those points.
+@repr(C) @derive(Copy)
+pub struct Workflow {
+    frequency: u8, coverage: u8, expand_scanners: u8, segments: u8,
+    lte_source: u8, grid: u8, stations: u8, reporting: u8,
+    load_lte: u8, sync_lte: u8, missing_lte: u8, reusable: u8,
+    emit_csv: u8, emit_xlsx: u8, combined_map: u8, lte_report: u8,
+    main_from: u8, main_to: u8, stamp: u8, sort_rows: u8, number_rows: u8, apply_rules: u8,
+    require_time: u8, diagnose_nsa: u8, count_anchors: u8
+}
+
+@export("measure_job_start")
+pub fn job_start(c: JobSpec, zone: [u8], mut w: Workflow, mut error: [u8]) -> u64 {
+    let coverage = c.task >= JOB_COVERAGE
+    let frequency = c.task == JOB_FREQUENCIES
+    if !coverage && c.combined != 0 {
+        return copy_text("Spoločné pokrytie sietí je dostupné pri trase, štvorcoch, území a stanovištiach.",mut error)
+    }
+    if c.frequency != 0 && !frequency {
+        return copy_text("Nezlučiteľné nastavenia režimu a frekvencií.",mut error)
+    }
+    let kind = std.text.from_utf8_slice(zone) ?? ""
+    let segments = kind == "segments"
+    if (!segments && kind != "center" && kind != "original") || !std.f64.is_finite(c.zone_size) || c.zone_size <= 0.0 {
+        return copy_text("Neplatný režim alebo veľkosť zóny.",mut error)
+    }
+    if !std.f64.is_finite(c.rsrp) || !std.f64.is_finite(c.sinr) {
+        return copy_text("Neplatné hranice kvality.",mut error)
+    }
+    if frequency {
+        if c.mobile != 0 || c.empty != 0 || c.custom != 0 || c.excluded != 0 {
+            return copy_text("Nezlučiteľné nastavenia frekvenčného režimu",mut error)
+        }
+        if c.lte_bw < 0.0 || c.nr_bw < 0.0 || !std.f64.is_finite(c.lte_bw*1e6) || !std.f64.is_finite(c.nr_bw*1e6) {
+            return copy_text("Neplatné BW",mut error)
+        }
+        if c.freq_count == 0 && c.sources > 0 && c.cleaned != c.sources {
+            return copy_text("Prázdne alebo dvakrát pridané meranie pre frekvencie.",mut error)
+        }
+    }
+    w.frequency = yes(frequency)
+    w.coverage = yes(coverage)
+    w.expand_scanners = yes(frequency && c.freq_count == 0)
+    w.segments = yes(segments)
+    w.emit_csv = yes(c.target != PROTOCOL)
+    w.combined_map = yes(c.target != DIRECT || c.combined != 0)
+    0
+}
+
+@export("measure_job_inputs")
+pub fn job_inputs(c: JobSpec, count: u64, sqc: u8, mut w: Workflow, mut error: [u8]) -> u64 {
+    if count == 0 { return copy_text("Pridaj vstupné meranie CSV alebo SQC.",mut error) }
+    if w.coverage == 0 {
+        if c.mobile != 0 {
+            if c.old_lte == 0 && sqc == 0 { return copy_text("Pridaj aspoň jeden súbor NSA LTE.",mut error) }
+            if c.tolerance < 0 { return copy_text("Neplatná tolerancia v ms.",mut error) }
+            w.lte_source = if c.old_lte != 0 { 1 } else { 2 }
+            w.sync_lte = 1
+        }
+        // Frequency mode defers the predicates to channel evaluation.
+        // Legacy zones may rewrite radio fields before synchronising LTE.
+        w.sort_rows = yes(count > 1)
+        w.stamp = yes(count > 1 || c.timed != 0 || w.sync_lte != 0)
+        w.require_time = c.timed
+        w.number_rows = yes(w.frequency == 0)
+        w.apply_rules = w.number_rows
+        w.reusable = 1
+        return 0
+    }
+    if c.mobile != 0 && c.tech != NSA { return copy_text("Synchronizácia LTE patrí k 5G NSA.",mut error) }
+    if c.tolerance < 0 { return copy_text("Neplatná tolerancia v ms.",mut error) }
+    if !std.f64.is_finite(c.antenna) || !std.f64.is_finite(c.building) || !std.f64.is_finite(c.speed) || c.speed < 0.0 {
+        return copy_text("Skontroluj korekcie a rýchlosť.",mut error)
+    }
+    let points = c.task == JOB_POINTS
+    let area = c.task == JOB_AREA
+    let route = c.task == JOB_COVERAGE
+    let segments = route && w.segments != 0
+    if points && (!std.f64.is_finite(c.radius) || c.radius <= 0.0) {
+        return copy_text("Polomer musí byť kladné číslo v m.",mut error)
+    }
+    if c.contiguous != 0 && !segments {
+        return copy_text("Spájať časti jednej jazdy možno iba pri úsekoch trasy.",mut error)
+    }
+    if c.segment_range != 0 && (!segments || c.segment_from > c.segment_to) {
+        return copy_text("Skontroluj rozsah úsekov od začiatku po koniec.",mut error)
+    }
+    if area && c.has_grid == 0 { return copy_text("Pridaj definičný súbor mriežky UTM 34N.",mut error) }
+    if !area && (c.has_grid != 0 || c.municipality != 0) { return copy_text("Mriežka UTM patrí k územiu.",mut error) }
+    if c.old_lte > 0 && c.lte > 0 { return copy_text("LTE súbory zadaj len raz.",mut error) }
+
+    // Only pair the radios within a recording when every input contains
+    // both scanner types. Mixing SQC and CSV requires an explicit order.
+    let report = c.template != 0
+    let anchors = workflow.needs_lte(workflow.task(c.task,report),c.tech,false)
+    let lte = c.lte
+    if c.old_lte != 0 {
+        w.lte_source = 1
+        lte = c.old_lte
+    } else if c.lte == 0 && anchors && sqc != 0 {
+        w.lte_source = 2
+        lte = count
+    }
+    if c.lte != c.cleaned_lte || c.gsm != c.cleaned_gsm {
+        return copy_text("Duplicitný alebo prázdny vstupný súbor.",mut error)
+    }
+    if points && c.tech == NSA && lte > 0 && lte != count {
+        return copy_text("Stanovištia NSA potrebujú po jednom LTE súbore ku každému 5G súboru v rovnakom poradí.",mut error)
+    }
+    if report {
+        if route { return copy_text("Šablóna patrí k územiu alebo stanovištiam.",mut error) }
+        if c.template != 1 || c.workbook > 1 {
+            return copy_text("Šablóna a výsledný zošit musia byť .xlsx.",mut error)
+        }
+        if area {
+            if c.tech == GSM || c.gsm == 0 { return copy_text("Pre protokol obce vyber LTE alebo 5G a pridaj aj merania GSM.",mut error) }
+            if c.tech != LTE && lte == 0 { return copy_text("Pre protokol 5G pridaj merania LTE.",mut error) }
+            if c.db != 0 && c.tech == LTE { return copy_text("Šablóna DB potrebuje priame meranie 5G.",mut error) }
+        } else if c.db != 0 || c.tech == GSM {
+            return copy_text("Pre bodovú šablónu vyber LTE alebo 5G.",mut error)
+        }
+    } else if c.workbook != 0 || c.db != 0 {
+        return copy_text("Pre výstup Excelu pridaj šablónu .xlsx.",mut error)
+    }
+    if c.gsm != 0 && !(area && report) { return copy_text("Doplnkové GSM súbory sú určené pre protokol obce.",mut error) }
+    if lte != 0 && !anchors { return copy_text("Doplnkové LTE súbory patria k NSA alebo protokolu 5G.",mut error) }
+    let auxiliary = lte > 0 && !route
+    w.grid = yes(area)
+    w.stations = yes(points)
+    w.reporting = yes(area && report)
+    w.lte_report = yes(area && report && c.tech == LTE)
+    w.emit_xlsx = yes(report)
+    w.load_lte = yes(auxiliary)
+    w.sync_lte = yes(route && c.tech == NSA)
+    w.missing_lte = yes(c.tech == NSA && lte == 0)
+    w.count_anchors = yes(c.tech == NSA)
+    w.diagnose_nsa = yes(w.sync_lte != 0 && lte > 0)
+    w.reusable = yes(!report && !auxiliary)
+    w.main_from = if area && report { 36 } else if auxiliary { 21 } else { 3 }
+    w.main_to = if (area && report) || auxiliary { 60 } else { 40 }
+    0
+}
+
+@export("measure_job_output")
+pub fn job_output(w: Workflow, mut error: [u8]) -> u64 {
+    if w.emit_csv == 0 {
+        if w.emit_xlsx == 0 || (w.grid == 0 && w.stations == 0) {
+            return copy_text("Pre protokol obce alebo stanovíšť vyberte šablónu XLSX.",mut error)
+        }
+        if w.missing_lte != 0 { return copy_text("Pre protokol 5G NSA doplňte merania LTE.",mut error) }
+    }
+    0
+}

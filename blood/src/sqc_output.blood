@@ -1,0 +1,151 @@
+namespace measure
+
+fn scanner_schema(nr: bool) -> str {
+    let labels = "Date;Time;UTC;Latitude;Longitude;Altitude;Speed;"
+    if nr {
+        labels.push("NR-ARFCN;SSRef;PCI;SSB Idx;SSB Idx Mod8;MCC;MNC;LAC;RNC-CellID(H);RNC-CellID(D)")
+        for name in ["SSS","DM_RS","PBCH","PSS","SSS_PBCH","SS_PBCH"] {
+            for field in ["SINR","RSRP","RSRQ","RePower"] {
+                labels.push(";$name-$field")
+            }
+        }
+        labels.push(";Add. PLMNs;extra_col_1")
+    } else {
+        labels.push("EARFCN;Frequency;PCI;MCC;MNC;TAC;CI;eNodeB-ID;cellID;BW;Power;SINR;RSRP;RSRQ;5G NR")
+    }
+    labels
+}
+@export("measure_scanner_schema")
+pub fn scanner_schema_bytes(nr: u8, mut text: [u8]) -> u64 {
+    let labels = scanner_schema(nr != 0)
+    if labels.len() > text.len() { return 0 }
+    copy_text(labels,mut text)
+}
+
+test "ROMES output writer positions" {
+    let tmp = Vec.filled(32,0u8)
+    let end = std.text.write_decimal(mut tmp,4,451)
+    assert tmp[4] == 52 && tmp[6] == 49
+    assert end == 7
+    assert std.text.fmt_f64_fixed_ties_even(1.125,2) == "1.12"
+    assert std.text.fmt_f64_fixed_ties_even(-0.0,2) == "-0.00"
+    assert std.text.fmt_hex_u64_upper(789,0) == "315"
+}
+
+// Write directly into the caller's compact UTF-8 record. Each position is
+// the exclusive end of the field. 43 columns fit in 512 bytes even for
+// maximum-width PLMN and cell identifiers and all six NR components.
+fn sqc_append(mut buf: [u8], p: u64, text: [u8]) -> u64 {
+    for k in 0..text.len() { buf[p+k] = text[k] }
+    p + text.len()
+}
+fn sqc_db(mut out: [u8], at: u64, v: i16) -> u64 {
+    if v == 32767 { return at }
+    let p = at
+    let cents = v.to_i64()
+    if cents < 0 {
+        out[p] = 45
+        p = p+1
+        cents = -cents
+    }
+    let n = cents.to_u64()
+    p = std.text.write_decimal(mut out,p,n/100)
+    out[p] = 46
+    out[p+1] = 48+(n/10%10).to_u8()
+    out[p+2] = 48+(n%10).to_u8()
+    p+3
+}
+
+@export("measure_scanner_record")
+pub fn scanner_record(r: ScannerRow, vals: [i16], date: [u8], time: [u8], second: i64, millis: u16, mut out: [u8], mut ends: [u32]) -> u64 {
+    let nr = vals.len() == 24
+    let columns = if nr {43u64} else {22u64}
+    if ends.len()<columns || out.len()<512 || time.len()<8 || date.len()>32 || (!nr && vals.len()!=4) || millis >= 1000 {
+        return 0
+    }
+    let p = sqc_append(mut out,0,date)
+    ends[0] = p.to_u32()
+    p = sqc_append(mut out,p,time[..8])
+    out[p] = 46
+    out[p+1] = 48+(millis/100).to_u8()
+    out[p+2] = 48+(millis/10%10).to_u8()
+    out[p+3] = 48+(millis%10).to_u8()
+    p = p+4
+    ends[1] = p.to_u32()
+    p = std.text.write_i64(mut out,p,second)
+    ends[2] = p.to_u32()
+    for i in 0..4 {
+        let v = match i { 0 => r.lat, 1 => r.lon, 2 => r.altitude, _ => r.speed }
+        if std.f64.is_finite(v) && std.f64.abs(v) < 1000000.0 {
+            p = sqc_append(mut out,p,std.text.fmt_f64_fixed_ties_even(v,if i < 2 {6} else {2}))
+        }
+        ends[i+3] = p.to_u32()
+    }
+    p = std.text.write_decimal(mut out,p,r.channel)
+    ends[7] = p.to_u32()
+    p = std.text.write_decimal(mut out,p,r.hz)
+    ends[8] = p.to_u32()
+    p = std.text.write_decimal(mut out,p,r.pci.to_u64())
+    ends[9] = p.to_u32()
+    let k = 10u64
+    if nr {
+        p = std.text.write_decimal(mut out,p,r.ssb.to_u64())
+        ends[10] = p.to_u32()
+        p = std.text.write_decimal(mut out,p,(r.ssb%8).to_u64())
+        ends[11] = p.to_u32()
+        k = 12
+    }
+    if r.mcc != 0 {
+        p = std.text.write_decimal(mut out,p,r.mcc.to_u64())
+        ends[k] = p.to_u32()
+        p = std.text.write_decimal(mut out,p,r.mnc.to_u64())
+        ends[k+1] = p.to_u32()
+        p = std.text.write_decimal(mut out,p,r.area.to_u64())
+        ends[k+2] = p.to_u32()
+        if nr {
+            let high = r.cid>>24
+            let low = r.cid&0xffffff
+            p = sqc_append(mut out,p,std.text.fmt_hex_u64_upper(high,0))
+            out[p] = 45
+            p = sqc_append(mut out,p+1,std.text.fmt_hex_u64_upper(low,0))
+            ends[k+3] = p.to_u32()
+            p = std.text.write_decimal(mut out,p,high)
+            out[p] = 45
+            p = std.text.write_decimal(mut out,p+1,low)
+            ends[k+4] = p.to_u32()
+        } else {
+            p = std.text.write_decimal(mut out,p,r.cid)
+            ends[k+3] = p.to_u32()
+            p = std.text.write_decimal(mut out,p,r.cid>>8)
+            ends[k+4] = p.to_u32()
+            p = std.text.write_decimal(mut out,p,r.cid&255)
+            ends[k+5] = p.to_u32()
+        }
+    } else {
+        for j in k..(if nr {17} else {16}) { ends[j] = p.to_u32() }
+    }
+    if nr {
+        for i in 0..24 {
+            p = sqc_db(mut out,p,vals[i])
+            ends[17+i] = p.to_u32()
+        }
+        if r.extra != 0 {
+            out[p] = 49
+            ends[41] = (p+1).to_u32()
+            p = std.text.write_decimal(mut out,p+1,r.extra_mcc.to_u64())
+            out[p] = 47
+            p = std.text.write_decimal(mut out,p+1,r.extra_mnc.to_u64())
+        } else { ends[41] = p.to_u32() }
+        ends[42] = p.to_u32()
+    } else {
+        if r.bw > 0 && r.bw <= 2000 { p = sqc_db(mut out,p,r.bw.to_i16()) }
+        ends[16] = p.to_u32()
+        for i in 0..4 {
+            p = sqc_db(mut out,p,vals[(3+i)%4])
+            ends[17+i] = p.to_u32()
+        }
+        p = sqc_append(mut out,p,match r.flag { 1 => "no", 2 => "yes", 3 => "---", _ => "" })
+        ends[21] = p.to_u32()
+    }
+    columns
+}

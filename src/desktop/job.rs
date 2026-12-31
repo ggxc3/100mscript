@@ -1,33 +1,44 @@
 use super::*;
+use engine::blood;
 
 pub(super) fn parse_number(field: &Field, title: &str, cx: &App) -> Result<f64> {
-    let v = value(field, cx)
-        .replace(',', ".")
-        .replace('−', "-")
-        .parse::<f64>()
-        .ok()
-        .filter(|v| v.is_finite());
-    v.with_context(|| format!("V poli „{title}“ zadajte číslo. Môžete použiť čiarku alebo bodku."))
+    let n = blood::editor_number(value(field, cx).as_bytes());
+    n.is_finite().then_some(n).with_context(|| {
+        format!("V poli „{title}“ zadajte číslo. Môžete použiť čiarku alebo bodku.")
+    })
 }
+
 pub(super) fn operators(text: &str) -> Result<Vec<CustomOperator>> {
-    let mut list = vec![];
-    for s in text.split_whitespace() {
-        let parts: Vec<_> = s.split(':').collect();
-        ensure!(
-            (2..=3).contains(&parts.len()) && !parts[0].is_empty() && !parts[1].is_empty(),
-            "Pre operátora {s} použite formát MCC:MNC alebo MCC:MNC:PCI."
-        );
-        list.push(CustomOperator {
-            mcc: parts[0].into(),
-            mnc: parts[1].into(),
-            pci: parts.get(2).copied().unwrap_or("").into(),
-        });
+    let mut parts = vec![blood::OperatorToken::default(); text.len() / 3 + 1];
+    let count = blood::editor_operators(text.as_bytes(), &mut parts);
+    if count == -2 {
+        let span = parts[0];
+        let s = &text[span.start as usize..span.end as usize];
+        bail!("Pre operátora {s} použite formát MCC:MNC alebo MCC:MNC:PCI.");
     }
     ensure!(
-        !list.is_empty(),
+        count > 0,
         "Zadajte aspoň jedného operátora, napríklad 231:1."
     );
-    Ok(list)
+    Ok(parts[..count as usize]
+        .iter()
+        .map(|t| {
+            let end = t.end as usize;
+            let second = t.second as usize;
+            CustomOperator {
+                mcc: text[t.start as usize..t.first as usize].into(),
+                mnc: text[t.first as usize + 1..second].into(),
+                pci: text[(second + 1).min(end)..end].into(),
+            }
+        })
+        .collect())
+}
+
+pub(super) fn tolerance(field: &Field, cx: &App) -> Result<i64> {
+    let n = blood::tolerance(value(field, cx).as_bytes());
+    (n >= 0)
+        .then_some(n)
+        .context("Tolerancia musí byť celé nezáporné číslo v ms.")
 }
 impl Interval {
     // GPUI's programmatic set_value (calendar) does not emit the same
@@ -80,6 +91,26 @@ impl Desktop {
     pub(super) fn config(&self, cx: &App) -> Result<Config> {
         ensure!(!self.sources.is_empty(), "Pridajte meranie CSV alebo SQC.");
         ensure!(!self.loading, "Načítavam merania…");
+        let fields = engine::ColumnNames::new(
+            &[
+                &self.form.size,
+                &self.form.bandwidth[0],
+                &self.form.bandwidth[1],
+                &self.form.rsrp,
+                &self.form.sinr,
+            ]
+            .map(|f| value(f, cx)),
+        );
+        let mut params = [0.; 3];
+        blood::validate(|msg| {
+            blood::editor_common(
+                self.task.wire(),
+                &fields.data,
+                &fields.ends,
+                &mut params,
+                msg,
+            )
+        })?;
         let mut c = Config {
             mode: Some(self.task),
             sqc_technology: self.zone_stream(),
@@ -87,40 +118,23 @@ impl Desktop {
             file_path: self.sources[0].path.clone(),
             input_file_paths: self.sources.iter().map(|s| s.path.clone()).collect(),
             zone_mode: self.mode().into(),
-            zone_size_m: if matches!(self.task, Mode::Area | Mode::Points) {
-                100.
-            } else {
-                parse_number(&self.form.size, "Veľkosť", cx)?
-            },
+            zone_size_m: params[0],
             ..Default::default()
         };
-        ensure!(c.zone_size_m > 0., "Veľkosť musí byť kladné číslo.");
         let columns = self.columns.each_ref().map(|m| m.names(cx));
         if self.frequency() {
             c.frequency_column_mappings = HashMap::from([
                 ("lte".to_string(), columns[1].clone()),
                 ("5g".to_string(), columns[2].clone()),
             ]);
-            let bandwidth = |i: usize, title| {
-                let f = &self.form.bandwidth[i];
-                if value(f, cx).is_empty() {
-                    Ok(0.)
-                } else {
-                    parse_number(f, title, cx)
-                }
-            };
-            c.frequency_lte_bv_mhz = bandwidth(0, "BW pre LTE")?;
-            c.frequency_5g_bv_mhz = bandwidth(1, "BW pre 5G")?;
-            ensure!(
-                c.frequency_lte_bv_mhz >= 0. && c.frequency_5g_bv_mhz >= 0.,
-                "BW musí byť nezáporné číslo."
-            );
+            c.frequency_lte_bv_mhz = params[1];
+            c.frequency_5g_bv_mhz = params[2];
         } else if self.task.is_coverage() {
             self.configure_coverage(&mut c, cx)?;
         } else {
             c.column_mapping_names = columns[0].clone();
-            c.rsrp_threshold = parse_number(&self.form.rsrp, "RSRP", cx)?;
-            c.sinr_threshold = parse_number(&self.form.sinr, "SINR", cx)?;
+            c.rsrp_threshold = params[1];
+            c.sinr_threshold = params[2];
             c.include_empty_zones = self.empty;
             c.add_custom_operators = self.empty && self.custom;
             if c.add_custom_operators {
@@ -134,11 +148,7 @@ impl Desktop {
                 );
                 c.mobile_mode_enabled = true;
                 c.mobile_nsa_lte_file_paths = self.lte_inputs();
-                c.mobile_time_tolerance_ms = value(&self.form.tolerance, cx)
-                    .parse::<i64>()
-                    .ok()
-                    .filter(|v| *v >= 0)
-                    .context("Tolerancia musí byť celé nezáporné číslo v ms.")?;
+                c.mobile_time_tolerance_ms = tolerance(&self.form.tolerance, cx)?;
             }
         }
         for (i, s) in self.sources.iter().enumerate() {
@@ -203,6 +213,7 @@ impl Desktop {
     pub(super) fn filter_paths(&self) -> Vec<String> {
         self.current_filters().enabled.clone()
     }
+
     pub(super) fn override_rule(&mut self, path: String, enabled: bool, cx: &mut Cx) {
         let f = &mut self.active.filters[self.active.task as usize];
         if !f.files.contains(&path) || enabled == f.enabled.contains(&path) {
@@ -266,42 +277,35 @@ impl Desktop {
         if self.locked() {
             return;
         }
-        match self.page {
-            Page::Welcome => self.flash("Najprv vyberte úlohu.", cx),
-            Page::Settings => {
-                let Some(cfg) = self.ready(w, cx) else { return };
-                if self
-                    .checked_now(cx)
-                    .is_some_and(|v| v.accepted && v.report.blocked.is_none())
-                {
-                    self.process(cfg, cx);
-                } else {
-                    self.inspect(cfg, true, cx);
-                }
-            }
-            Page::Review if self.checked_now(cx).is_some() => {
-                if self
-                    .checked
-                    .as_ref()
-                    .is_some_and(|v| v.report.needs_confirmation() && !v.accepted)
-                {
-                    self.flash(
-                        "Opravte upozornenia alebo potvrďte pokračovanie tlačidlom dole.",
-                        cx,
-                    );
-                } else {
-                    self.accept_check(cx);
-                }
-            }
-            Page::Output
-            | Page::Pdf
-            | Page::Results
-            | Page::Reset
-            | Page::Help
-            | Page::Log
-            | Page::About
-            | Page::Map => {}
-            _ => self.check(w, cx),
+        let cfg = if self.page == Page::Settings {
+            let Some(cfg) = self.ready(w, cx) else { return };
+            Some(cfg)
+        } else {
+            None
+        };
+        let checked = matches!(self.page, Page::Review | Page::Settings)
+            .then(|| self.checked_now(cx))
+            .flatten();
+        match engine::blood::editor_shortcut(
+            self.page as u8,
+            checked.is_some().into(),
+            checked.is_some_and(|v| v.accepted).into(),
+            checked.is_some_and(|v| v.report.blocked.is_some()).into(),
+            checked
+                .is_some_and(|v| v.report.needs_confirmation())
+                .into(),
+        ) {
+            0 => (),
+            1 => self.flash("Najprv vyberte úlohu.", cx),
+            2 => self.process(cfg.expect("settings"), cx),
+            3 => self.inspect(cfg.expect("settings"), true, cx),
+            4 => self.flash(
+                "Opravte upozornenia alebo potvrďte pokračovanie tlačidlom dole.",
+                cx,
+            ),
+            5 => self.accept_check(cx),
+            6 => self.check(w, cx),
+            _ => unreachable!(),
         }
     }
 
@@ -344,8 +348,11 @@ impl Desktop {
             "Kontrola vstupov",
             move |progress, stop| engine::inspect(&query, &inactive, progress, stop),
             move |app, (report, version), _, cx| {
-                let resume =
-                    run_if_clean && report.blocked.is_none() && !report.needs_confirmation();
+                let resume = engine::blood::editor_resume(
+                    run_if_clean.into(),
+                    report.blocked.is_some().into(),
+                    report.needs_confirmation().into(),
+                ) != 0;
                 app.log(format!(
                     "Kontrola · {} riadkov · {} priradení · {} bez siete",
                     report.read, report.assignments, report.unassigned

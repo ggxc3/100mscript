@@ -1,57 +1,87 @@
+//! QGIS result and statistic records are constructed and formatted in Blood.
+//! File ownership and progress notifications stay on the processing thread.
 use super::*;
 use aggregate::{MISSING_GSM, MISSING_POWER, MISSING_QUALITY};
-fn yes(value: bool) -> &'static str {
-    if value { "yes" } else { "no" }
-}
-fn decimal(n: Option<f64>) -> String {
-    n.map(|v| format!("{v:.2}")).unwrap_or_default()
-}
-fn name(path: &str) -> String {
-    Path::new(path)
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned()
+use blood::{ReportCell, ReportDatum, ReportSchema, ReportSite, ReportSource};
+use input::ColumnNames;
+
+struct Headers {
+    layout: ReportSchema,
+    columns: Vec<String>,
+    sources: Vec<ReportSource>,
 }
 
-// Resolve the actual signal once per input schema. The six standard NR
-// pairs keep their existing positions. SS, NRSS and manually mapped names
-// may require additional columns, including in mixed LTE/NR exports.
-fn signal_column(
-    header: &mut Vec<String>,
-    first_pair: usize,
-    metric: &str,
-    name: &str,
-) -> Option<usize> {
-    if name.is_empty() {
-        return None;
+fn headers(
+    surveys: &[&Survey],
+    segments: bool,
+    extended: bool,
+    signals: &mut Vec<String>,
+) -> Result<Headers> {
+    let mut names = ColumnNames::from_iter(grid::LABELS.into_iter().chain(radio::PAIRS));
+    let mut sources = Vec::new();
+    for survey in surveys {
+        for i in 0..survey.power_names.len() {
+            names.push(&survey.power_names[i]);
+            names.push(&survey.quality_names[i]);
+            names.push(&survey.frequency_names[i]);
+            sources.push(ReportSource {
+                tech: survey.profile.tech.wire(),
+                ..Default::default()
+            });
+        }
     }
-    let key = token(name);
-    if key == token(metric) {
-        return header.iter().position(|v| v == metric);
-    }
-    if let Some(i) = header[first_pair..].iter().position(|v| token(v) == key) {
-        return Some(first_pair + i);
-    }
-    // A custom input name must never overwrite e.g. ID or Scope.
-    let label = if header[..first_pair].iter().any(|v| v == name) || EXTENDED.contains(&name) {
-        format!("{metric} ({name})")
-    } else {
-        name.to_owned()
+    let mut layout = ReportSchema {
+        power_missing: MISSING_POWER,
+        quality_missing: MISSING_QUALITY,
+        gsm_missing: MISSING_GSM,
+        segmented: segments.into(),
+        extended: extended.into(),
+        ..Default::default()
     };
-    if let Some(i) = header.iter().position(|v| v == &label) {
-        return Some(i);
+    // Two custom titles per source may need an additional "RSRP (...)" or
+    // "SINR (...)" qualifier. The two fixed header sets take under 1 KiB.
+    let mut text = vec![0; names.data.len() + 4096 + 16 * sources.len()];
+    let mut ends = vec![0; 96 + 2 * sources.len()];
+    let n = blood::report_schema(
+        &surveys[0].profile.limits,
+        &mut layout,
+        &names.data,
+        &names.ends,
+        &mut sources,
+        &mut text,
+        &mut ends,
+    );
+    ensure!(n > 0, "Príliš veľa stĺpcov vo výstupe.");
+    let names = std::str::from_utf8(&text[..n as usize])?;
+    let mut start = 0;
+    let columns = ends[..(layout.width + layout.stats) as usize]
+        .iter()
+        .map(|&end| {
+            let value = &names[start..end as usize];
+            start = end as usize;
+            value.to_owned()
+        })
+        .collect::<Vec<_>>();
+    for src in &sources {
+        for i in [src.power, src.quality] {
+            if i != 0 && !signals.contains(&columns[i as usize]) {
+                signals.push(columns[i as usize].clone());
+            }
+        }
     }
-    header.push(label);
-    Some(header.len() - 1)
+    Ok(Headers {
+        layout,
+        columns,
+        sources,
+    })
 }
 
-const EXTENDED: [&str; 4] = [
-    "Networks_measured",
-    "Networks_outside",
-    "Networks_inside",
-    "Scope",
-];
+fn plmn((a, b): Network) -> u32 {
+    u32::from(a) * 1000 + u32::from(b)
+}
+fn mask(flags: aggregate::Conditions) -> u8 {
+    u8::from(flags.outside) | (u8::from(flags.inside) << 1)
+}
 
 pub(super) fn write(
     plan: &Plan,
@@ -62,123 +92,89 @@ pub(super) fn write(
     progress: &Reporter,
 ) -> Result<()> {
     let c = &plan.config;
-    // Private drafts carry both scopes. Saving can change scope and columns
-    // without re-reading the original measurements or modifying the draft.
+    // Private drafts carry both scopes so later edits leave the inputs alone.
     let scope = if plan.target == Target::Preview {
         CoverageExport::Both
     } else {
         c.coverage_export
     };
-    let extended = scope != CoverageExport::Operators;
-    let mut csv = csv::WriterBuilder::new()
-        .delimiter(b';')
-        .from_writer(&mut files.0[0]);
-    let mut header = vec![
-        "ID",
-        "Technology",
-        "MCC",
-        "MNC",
-        "X_SJTSK",
-        "Y_SJTSK",
-        "Latitude",
-        "Longitude",
-        "PCI",
-        "Frequency",
-        "Channel",
-        "RSRP",
-        "SINR",
-        "5G NR",
-        "Samples",
-        "Generated",
-        "Outside",
-        "Inside",
-        "LTE_Outside",
-        "LTE_Inside",
-        "Date",
-        "Time",
-        "Source",
-        "Row",
-        "Power_column",
-        "SINR_column",
-        "Power_threshold",
-        "SINR_threshold",
-        "Antenna_dB",
-        "Building_dB",
-        "Use_SINR",
-    ];
-    let area = c.task() == Mode::Area;
-    let segments = c.task() == Mode::Coverage && c.zone_mode == "segments";
-    let indication = area && surveys.iter().any(|s| s.profile.tech == Technology::Lte);
-    let gsm = surveys.iter().any(|s| s.profile.tech == Technology::Gsm);
-    let nr = matches!(c.coverage.technology, Technology::Nsa | Technology::Sa);
-    if area {
-        header.extend(["POCET_OBYV", "X_UTM", "Y_UTM"]);
-        header.extend(grid::LABELS);
-    }
-    if indication {
-        header.extend(["NR_from_LTE_Outside", "NR_from_LTE_Inside"]);
-    }
-    if segments {
-        header.extend(["Route", "Route_segment"]);
-    }
-    if gsm {
-        header.extend(["TotalPower", "SCHPower", "GSM_dBm"]);
-    }
-    let mut fields = header.into_iter().map(str::to_owned).collect::<Vec<_>>();
-    let first_pair = fields.len();
-    if nr {
-        for p in radio::PAIRS {
-            fields.extend([format!("{p}-RSRP"), format!("{p}-SINR")]);
-        }
-    }
-    let mut signals = Vec::with_capacity(surveys.len());
-    for survey in surveys {
-        let mut sources = Vec::with_capacity(survey.power_names.len());
-        for (power, quality) in survey.power_names.iter().zip(&survey.quality_names) {
-            let pair = [("RSRP", power), ("SINR", quality)].map(|(metric, name)| {
-                if survey.profile.tech == Technology::Gsm {
-                    return None;
-                }
-                let index = signal_column(&mut fields, first_pair, metric, name)?;
-                if !out.signal_columns.contains(&fields[index]) {
-                    out.signal_columns.push(fields[index].clone());
-                }
-                Some(index)
-            });
-            sources.push(pair);
-        }
-        signals.push(sources);
-    }
-    let normal = fields.len();
-    if extended {
-        fields.extend(EXTENDED.map(str::to_owned));
-    }
-    csv.write_record(&fields)?;
+    let extended = scope.includes(true);
+    let Headers {
+        layout,
+        columns,
+        sources,
+    } = headers(
+        surveys,
+        c.zone_mode == "segments",
+        extended,
+        &mut out.signal_columns,
+    )?;
+    let (main_header, stats_header) = columns.split_at(layout.width as usize);
+    let mut csv = CsvStream::new(&mut files.0[0]);
+    csv.line(main_header.iter().map(String::as_str), false)?;
+    let mut cells = vec![ReportCell::default(); main_header.len()];
     let total: usize = surveys
         .iter()
         .map(|s| s.sites.len() * s.operators.len())
         .sum();
     let mut processed = 0usize;
-    for (&survey, signals) in surveys.iter().zip(signals) {
+    let mut offset = 0;
+    for &survey in surveys {
         let p = survey.profile;
-        let tech = p.tech;
-        let is_gsm = tech == Technology::Gsm;
-        let nsa = tech == Technology::Nsa;
-        let is_nr = matches!(tech, Technology::Nsa | Technology::Sa);
+        let files = survey
+            .paths
+            .iter()
+            .map(|path| {
+                Path::new(path)
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+            })
+            .collect::<Vec<_>>();
+        let mut layers = blood::ReportDisplay::default();
+        blood::report_map(
+            p.tech.wire(),
+            0,
+            (layout.indication != 0).into(),
+            &mut layers,
+        );
+        let mut extra = [f64::NAN; 12];
         for (i, (&zone, site)) in survey.sites.iter().enumerate() {
+            if i.is_multiple_of(512) {
+                progress.step("Export pre QGIS", 85 + 8 * processed / total.max(1))?;
+            }
+            processed += survey.operators.len();
             let id = if c.task() == Mode::Coverage {
                 zone.label(c)
             } else {
                 zone.0.to_string()
             };
-            let Point(x, y) = site.xy;
-            if i.is_multiple_of(512) {
-                progress.step("Export pre QGIS", 85 + 8 * processed / total.max(1))?;
+            let mut location = ReportSite {
+                x: site.xy.0,
+                y: site.xy.1,
+                latitude: site.gps.1,
+                longitude: site.gps.0,
+                ..Default::default()
+            };
+            let mut labels = [""; 5];
+            if let (Some(grid), Some(cell)) = (grid, site.cell) {
+                location.residents = cell.residents;
+                (location.east, location.north) = cell.center;
+                for (to, label) in labels.iter_mut().zip(grid.labels(cell)) {
+                    *to = label;
+                }
             }
-            processed += survey.operators.len();
-            // Write the same row for the chosen PLMN as in operator mode.
-            // Only the counts and Scope identify the additional row. If
-            // the entire segment is empty, do not invent an operator.
+            if layout.route != 0 {
+                let (route, local) = out
+                    .diagnostics
+                    .as_ref()
+                    .and_then(|d| d.route_segment(zone.0 as u64))
+                    .context("Chýba začiatok trasy.")?;
+                location.route = route as u64;
+                location.local = local;
+            }
+            // Combined results retain the chosen operator's entire row.
+            // No operator is fabricated for a segment with zero samples.
             let combined = extended.then(|| {
                 let (counts, best) = survey.selection(zone, false);
                 (best, Some(counts))
@@ -190,221 +186,83 @@ pub(super) fn write(
                 .filter(|_| scope.includes(false))
                 .map(|n| (Some(n), None));
             for (network, union) in combined.into_iter().chain(networks) {
-                let (mcc, mnc) = network
-                    .map(|(a, b)| (a.to_string(), b.to_string()))
-                    .unwrap_or_default();
-                let w = network.and_then(|key| survey.winners.get(&(zone, key)));
-                let missing = w.is_none();
-                let pass = w.map(|v| v.pass).unwrap_or_default();
-                let power =
-                    w.map(|v| v.power)
-                        .unwrap_or(if is_gsm { MISSING_GSM } else { MISSING_POWER });
-                let quality = w.map_or(Some(MISSING_QUALITY), |v| v.quality);
-                let stamp = w.map(|v| &v.stamp).or(site.first.as_ref());
-                let source = stamp.map_or(site.signal_source, |v| v.source);
-                let flags = |v: bool| {
-                    if nsa && network.is_some() {
-                        yes(v).to_owned()
-                    } else {
-                        String::new()
-                    }
+                let mut row = ReportDatum {
+                    network: network.map_or(0, plmn),
+                    ..Default::default()
                 };
-                let nr_flag = if (nsa || tech == Technology::Lte) && network.is_some() {
-                    yes(w.is_some_and(|v| v.nr)).to_owned()
-                } else {
-                    String::new()
-                };
-                let channel = matches!(
-                    token(&survey.frequency_names[source]).as_str(),
-                    "earfcn" | "nrarfcn" | "arfcn"
-                );
-                fields.clear();
-                fields.extend([
-                    id.clone(),
-                    tech.label().into(),
-                    mcc,
-                    mnc,
-                    format!("{x:.3}"),
-                    format!("{y:.3}"),
-                    format!("{:.8}", site.gps.1),
-                    format!("{:.8}", site.gps.0),
-                    w.and_then(|v| v.pci)
-                        .map(|pci| pci.to_string())
-                        .unwrap_or_default(),
-                    w.and_then(|v| v.hz)
-                        .map(|hz| hz.to_string())
-                        .unwrap_or_default(),
-                    w.filter(|_| channel)
-                        .map(|v| v.frequency.to_string())
-                        .unwrap_or_default(),
-                    // Retain normalized averages for measured rows. Synthetic
-                    // values go exclusively in the evaluated columns below.
-                    decimal(w.filter(|_| !is_gsm).map(|v| v.power)),
-                    decimal(w.and_then(|v| v.quality)),
-                    nr_flag,
-                    w.map_or(0, |v| v.count).to_string(),
-                    yes(missing).into(),
-                    yes(pass.outside).into(),
-                    yes(pass.inside).into(),
-                    flags(w.is_some_and(|v| v.anchor.outside)),
-                    flags(w.is_some_and(|v| v.anchor.inside)),
-                    stamp.map(|v| v.date.clone()).unwrap_or_default(),
-                    stamp.map(|v| v.time.clone()).unwrap_or_default(),
-                    stamp
-                        .filter(|_| !missing || c.task() == Mode::Points)
-                        .map(|v| name(&survey.paths[v.source]))
-                        .unwrap_or_default(),
-                    w.map(|v| v.stamp.row.to_string()).unwrap_or_default(),
-                    survey.power_names[source].clone(),
-                    survey.quality_names[source].clone(),
-                    p.power.to_string(),
-                    p.quality.map(|q| q.to_string()).unwrap_or_default(),
-                    c.coverage.antenna_db.to_string(),
-                    c.coverage.building_db.to_string(),
-                    yes(p.quality.is_some()).into(),
-                ]);
-                if let (Some(grid), Some(cell)) = (grid, site.cell) {
-                    fields.extend([
-                        cell.residents.to_string(),
-                        cell.center.0.to_string(),
-                        cell.center.1.to_string(),
-                    ]);
-                    fields.extend(grid.labels(cell).iter().cloned());
-                }
-                if indication {
-                    if tech == Technology::Lte {
-                        let eligible = network
-                            .map(|n| survey.indication((zone, n)))
-                            .unwrap_or_default();
-                        fields.extend([
-                            yes(eligible.outside).to_owned(),
-                            yes(eligible.inside).to_owned(),
-                        ]);
-                    } else {
-                        fields.extend([String::new(), String::new()]);
-                    }
-                }
-                if segments {
-                    let (route, local) = out
-                        .diagnostics
-                        .as_ref()
-                        .and_then(|d| d.route_segment(zone.0 as u64))
-                        .context("Chýba začiatok trasy.")?;
-                    fields.extend([route.to_string(), local.to_string()]);
-                }
-                if gsm {
-                    for i in 0..2 {
-                        fields.push(decimal(if !is_gsm {
-                            None
-                        } else {
-                            w.map_or(Some(MISSING_GSM), |v| v.extra[i])
-                        }));
-                    }
-                    fields.push(decimal(is_gsm.then_some(power)));
-                }
-                if nr {
-                    for i in 0..12 {
-                        fields.push(decimal(if is_nr {
-                            w.and_then(|v| v.extra[i])
-                        } else {
-                            None
-                        }));
-                    }
-                }
-                fields.resize_with(normal, String::new);
-                for (column, value) in signals[source].into_iter().zip([Some(power), quality]) {
-                    if let Some(j) = column
-                        && fields[j].is_empty()
-                    {
-                        fields[j] = decimal(value);
-                    }
-                }
                 if let Some(a) = union {
-                    fields.extend([
-                        a.measured.to_string(),
-                        a.outside.to_string(),
-                        a.inside.to_string(),
-                        "any_network".into(),
-                    ]);
-                } else if extended {
-                    fields.extend([
-                        String::new(),
-                        String::new(),
-                        String::new(),
-                        "operator".into(),
-                    ]);
+                    row.combined = 1;
+                    row.measured = a.measured as u64;
+                    row.outside = a.outside as u64;
+                    row.inside = a.inside as u64;
                 }
-                csv.write_record(&fields)?;
+                let winner = network.and_then(|n| survey.winners.get(&(zone, n)));
+                if let Some(v) = winner {
+                    row.pci = v.pci.map_or(0, |pci| u32::from(pci) + 1);
+                    row.hz = v.hz.unwrap_or(f64::NAN);
+                    row.frequency = v.frequency;
+                    row.power = v.power;
+                    row.quality = v.quality.unwrap_or(f64::NAN);
+                    row.samples = v.count as u64;
+                    row.row = v.stamp.row as u64;
+                    row.nr = v.nr.into();
+                    row.pass = mask(v.pass);
+                    row.anchor = mask(v.anchor);
+                    for (to, from) in extra.iter_mut().zip(&v.extra) {
+                        *to = from.unwrap_or(f64::NAN);
+                    }
+                }
+                if layers.derived != 0
+                    && let Some(n) = network
+                {
+                    row.indication = mask(survey.indication((zone, n)));
+                }
+                let stamp = winner.map(|v| &v.stamp).or(site.first.as_ref());
+                let source = stamp.map_or(site.signal_source, |v| v.source);
+                blood::report_row(
+                    &layout,
+                    &p.limits,
+                    &sources[offset + source],
+                    &location,
+                    &row,
+                    &extra,
+                    &mut cells,
+                );
+                csv.report(
+                    &mut cells,
+                    &[
+                        &id,
+                        p.tech.label(),
+                        stamp.map_or("", |v| &v.date),
+                        stamp.map_or("", |v| &v.time),
+                        stamp.map_or("", |v| &files[v.source]),
+                        &survey.power_names[source],
+                        &survey.quality_names[source],
+                        labels[0],
+                        labels[1],
+                        labels[2],
+                        labels[3],
+                        labels[4],
+                    ],
+                )?;
             }
         }
+        offset += survey.power_names.len();
     }
     (out.exported_rows, out.generated_rows) = out.coverage_csv_counts(c.coverage_export);
     csv.flush()?;
     drop(csv);
-    let mut stats = csv::WriterBuilder::new()
-        .delimiter(b';')
-        .from_writer(&mut files.0[1]);
-    let mut names = vec![
-        "Technology",
-        "MCC",
-        "MNC",
-        "Zones",
-        "Missing",
-        "Outside",
-        "Outside_uncovered",
-        "Outside_percent",
-        "Inside",
-        "Inside_uncovered",
-        "Inside_percent",
-        "Residents",
-        "Residents_outside",
-        "Residents_outside_uncovered",
-        "Residents_outside_percent",
-        "Residents_inside",
-        "Residents_inside_uncovered",
-        "Residents_inside_percent",
-    ];
-    if extended {
-        names.extend(["KOD_OBEC", "Scope"]);
-    }
-    stats.write_record(names)?;
-    let mut write_stats =
-        |s: &CoverageTotals, network: Option<Network>, code: &str, scope: &str| -> Result<()> {
-            let people = |n: u64| if area { n.to_string() } else { String::new() };
-            let mut row = vec![
-                s.technology.clone(),
-                network.map(|n| n.0.to_string()).unwrap_or_default(),
-                network.map(|n| n.1.to_string()).unwrap_or_default(),
-                s.zones.to_string(),
-                s.missing.to_string(),
-                s.outside.to_string(),
-                (s.zones - s.outside).to_string(),
-                decimal(Some(s.outside_percent)),
-                s.inside.to_string(),
-                (s.zones - s.inside).to_string(),
-                decimal(Some(s.inside_percent)),
-                people(s.residents),
-                people(s.residents_outside),
-                people(s.residents - s.residents_outside),
-                decimal(s.residents_outside_percent),
-                people(s.residents_inside),
-                people(s.residents - s.residents_inside),
-                decimal(s.residents_inside_percent),
-            ];
-            if extended {
-                row.extend([code.to_owned(), scope.to_owned()]);
-            }
-            stats.write_record(row)?;
-            Ok(())
-        };
+
+    let mut stats = CsvStream::new(&mut files.0[1]);
+    stats.line(stats_header.iter().map(String::as_str), false)?;
+    cells.resize(stats_header.len(), ReportCell::default());
+    let mut write_stats = |s: &CoverageTotals, network: u32, code: &str, scope: u8| -> Result<()> {
+        blood::report_total(&layout, &blood::Totals::from(s), network, scope, &mut cells);
+        stats.report(&mut cells, &[&s.technology, code])
+    };
     if scope.includes(false) {
         for s in &out.coverage_stats {
-            write_stats(
-                s,
-                Some((s.mcc, s.mnc)),
-                &c.coverage.municipality_code,
-                "operator",
-            )?;
+            write_stats(s, plmn((s.mcc, s.mnc)), &c.coverage.municipality_code, 0)?;
         }
     }
     if extended {
@@ -419,11 +277,11 @@ pub(super) fn write(
             } else {
                 &c.coverage.municipality_code
             };
-            write_stats(s, None, municipality, "any_network")?;
+            write_stats(s, 0, municipality, 1)?;
             if towns.len() > 1 {
                 for town in towns {
                     progress.stop.check()?;
-                    write_stats(&town.totals, None, &town.code, "municipality")?;
+                    write_stats(&town.totals, 0, &town.code, 2)?;
                 }
             }
         }
@@ -431,6 +289,7 @@ pub(super) fn write(
     stats.flush()?;
     Ok(())
 }
+
 /// Collect the same radio decisions for CSV jobs and XLSX-only protocols.
 /// A map exists independently of which columns will be kept on disk.
 pub(super) fn collect_map(
@@ -442,7 +301,14 @@ pub(super) fn collect_map(
 ) -> Result<()> {
     for survey in surveys {
         let tech = survey.profile.tech;
-        let nsa = tech == Technology::Nsa;
+        let mut display = blood::ReportDisplay::default();
+        blood::report_map(
+            tech.wire(),
+            combined.into(),
+            indication.into(),
+            &mut display,
+        );
+        let nsa = display.anchor != 0;
         for (i, (&zone, site)) in survey.sites.iter().enumerate() {
             if i.is_multiple_of(1024) {
                 stop.check()?;
@@ -473,10 +339,10 @@ pub(super) fn collect_map(
                     samples: w.map_or(0, |v| v.count),
                     frequency_hz: w.and_then(|v| v.hz),
                     pci: w.and_then(|v| v.pci),
-                    nr: w.filter(|_| nsa || tech == Technology::Lte).map(|v| v.nr),
+                    nr: w.filter(|_| display.nr != 0).map(|v| v.nr),
                     area,
                 };
-                if indication && tech == Technology::Lte {
+                if display.derived != 0 {
                     // LTE's NR flag may be provided by a different LTE cell
                     // from the winning one. Do not assign it the winner's power.
                     let ok = survey.indication((zone, network));
@@ -499,32 +365,46 @@ pub(super) fn collect_map(
                     point.detail.area = area;
                 }
             }
-            if combined {
-                for via_lte in [false, true] {
-                    if via_lte && !(indication && tech == Technology::Lte) {
-                        continue;
-                    }
-                    let (a, best) = survey.selection(zone, via_lte);
-                    let reading = Reading::Combined {
-                        measured: a.measured,
-                        outside: a.outside,
-                        inside: a.inside,
-                    };
-                    let label = if via_lte {
-                        aggregate::INDICATION
-                    } else {
-                        tech.label()
-                    };
-                    let marker = plot.record(("", ""), Some(label), zone, site.xy, reading);
-                    marker.heading = match best {
-                        Some(network) => survey.winners[&(zone, network)].stamp.heading,
-                        None => site.heading,
-                    };
-                    marker.detail.best_network = best;
-                    marker.detail.area = area;
-                }
+            for i in 0..display.combined {
+                let via_lte = i != 0;
+                let (a, best) = survey.selection(zone, via_lte);
+                let reading = Reading::Combined {
+                    measured: a.measured,
+                    outside: a.outside,
+                    inside: a.inside,
+                };
+                let label = if via_lte {
+                    aggregate::INDICATION
+                } else {
+                    tech.label()
+                };
+                let marker = plot.record(("", ""), Some(label), zone, site.xy, reading);
+                marker.heading = match best {
+                    Some(network) => survey.winners[&(zone, network)].stamp.heading,
+                    None => site.heading,
+                };
+                marker.detail.best_network = best;
+                marker.detail.area = area;
             }
         }
     }
     Ok(())
+}
+
+impl From<&CoverageTotals> for blood::Totals {
+    fn from(s: &CoverageTotals) -> Self {
+        Self {
+            zones: s.zones as u64,
+            missing: s.missing as u64,
+            outside: s.outside as u64,
+            inside: s.inside as u64,
+            people: s.residents,
+            outside_people: s.residents_outside,
+            inside_people: s.residents_inside,
+            pct_out: s.outside_percent,
+            pct_in: s.inside_percent,
+            pct_out_people: s.residents_outside_percent.unwrap_or(f64::NAN),
+            pct_in_people: s.residents_inside_percent.unwrap_or(f64::NAN),
+        }
+    }
 }

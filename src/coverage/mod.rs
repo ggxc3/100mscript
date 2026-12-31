@@ -34,138 +34,22 @@ impl std::fmt::Display for CoverageInput {
     }
 }
 
-pub(super) fn prepare(c: &mut Config, paths: &[String]) -> Result<Vec<String>> {
-    let task = c.task();
-    let opt = &mut c.coverage;
+pub(super) fn check_files(
+    c: &Config,
+    paths: &[String],
+    flow: &blood::Workflow,
+) -> Result<Vec<String>> {
+    let opt = &c.coverage;
     let tech = opt.technology;
-    c.include_empty_zones = true;
-    ensure!(
-        !c.mobile_mode_enabled || tech == Technology::Nsa,
-        "Synchronizácia LTE patrí k 5G NSA."
-    );
-    ensure!(c.mobile_time_tolerance_ms >= 0, "Neplatná tolerancia v ms.");
-    ensure!(
-        opt.antenna_db.is_finite()
-            && opt.building_db.is_finite()
-            && opt.max_speed_kmh.is_none_or(|v| v.is_finite() && v >= 0.),
-        "Skontroluj korekcie a rýchlosť."
-    );
-    ensure!(
-        task != Mode::Points || opt.radius_m.is_finite() && opt.radius_m > 0.,
-        "Polomer musí byť kladné číslo v m."
-    );
-    ensure!(
-        !opt.contiguous_files || task == Mode::Coverage && c.zone_mode == "segments",
-        "Spájať časti jednej jazdy možno iba pri úsekoch trasy."
-    );
-    ensure!(
-        opt.start_segment.is_none() && opt.end_segment.is_none()
-            || task == Mode::Coverage
-                && c.zone_mode == "segments"
-                && opt.start_segment.unwrap_or(0) <= opt.end_segment.unwrap_or(u64::MAX),
-        "Skontroluj rozsah úsekov od začiatku po koniec."
-    );
-    let mut extra = Vec::new();
-    opt.grid_file_path = opt.grid_file_path.trim().into();
-    opt.municipality_code = opt.municipality_code.trim().into();
-    if task == Mode::Area {
-        ensure!(
-            !opt.grid_file_path.is_empty(),
-            "Pridaj definičný súbor mriežky UTM 34N."
-        );
-        extra.push(opt.grid_file_path.clone());
-    } else {
-        ensure!(
-            opt.grid_file_path.is_empty() && opt.municipality_code.is_empty(),
-            "Mriežka UTM patrí k územiu."
-        );
-    }
-    let old_lte = unique(&c.mobile_nsa_lte_file_paths, &c.mobile_nsa_lte_file_path);
-    ensure!(
-        old_lte.is_empty() || opt.lte.input_file_paths.is_empty(),
-        "LTE súbory zadaj len raz."
-    );
-    if !old_lte.is_empty() {
-        opt.lte.input_file_paths = old_lte;
-    }
-    // A ROMES recording contains the anchors for its own NR samples. Preserve
-    // the order of the stations and never guess a pairing for mixed inputs.
-    if opt.lte.input_file_paths.is_empty()
-        && (tech == Technology::Nsa
-            || tech == Technology::Sa && task == Mode::Area && !opt.template_path.trim().is_empty())
-        && paths.iter().all(|p| is_sqc(p))
-    {
-        opt.lte.input_file_paths = paths.to_vec();
-    }
-    for list in [&mut opt.lte.input_file_paths, &mut opt.gsm.input_file_paths] {
-        let cleaned = unique(list, "");
-        ensure!(
-            cleaned.len() == list.len(),
-            "Duplicitný alebo prázdny vstupný súbor."
-        );
-        *list = cleaned;
-    }
     let lte = &opt.lte.input_file_paths;
     let gsm = &opt.gsm.input_file_paths;
-    if task == Mode::Points && tech == Technology::Nsa {
-        ensure!(
-            lte.is_empty() || lte.len() == paths.len(),
-            "Stanovištia NSA potrebujú po jednom LTE súbore ku každému 5G súboru v rovnakom poradí."
-        );
+    let mut extra = Vec::new();
+    if flow.grid != 0 {
+        extra.push(opt.grid_file_path.clone());
     }
-    let xlsx = |path: &str| {
-        Path::new(path)
-            .extension()
-            .is_some_and(|s| s.eq_ignore_ascii_case("xlsx"))
-    };
-    opt.template_path = opt.template_path.trim().into();
-    opt.workbook_path = opt.workbook_path.trim().into();
-    let report = !opt.template_path.is_empty();
-    if report {
-        ensure!(
-            task != Mode::Coverage,
-            "Šablóna patrí k územiu alebo stanovištiam."
-        );
-        ensure!(
-            xlsx(&opt.template_path) && (opt.workbook_path.is_empty() || xlsx(&opt.workbook_path)),
-            "Šablóna a výsledný zošit musia byť .xlsx."
-        );
+    if flow.emit_xlsx != 0 {
         extra.push(opt.template_path.clone());
-        if task == Mode::Area {
-            ensure!(
-                tech != Technology::Gsm && !gsm.is_empty(),
-                "Pre protokol obce vyber LTE alebo 5G a pridaj aj merania GSM."
-            );
-            ensure!(
-                tech == Technology::Lte || !lte.is_empty(),
-                "Pre protokol 5G pridaj merania LTE."
-            );
-            ensure!(
-                !opt.db || tech != Technology::Lte,
-                "Šablóna DB potrebuje priame meranie 5G."
-            );
-        } else {
-            ensure!(
-                !opt.db && tech != Technology::Gsm,
-                "Pre bodovú šablónu vyber LTE alebo 5G."
-            );
-        }
-    } else {
-        ensure!(
-            opt.workbook_path.is_empty() && !opt.db,
-            "Pre výstup Excelu pridaj šablónu .xlsx."
-        );
     }
-    ensure!(
-        gsm.is_empty() || task == Mode::Area && report,
-        "Doplnkové GSM súbory sú určené pre protokol obce."
-    );
-    ensure!(
-        lte.is_empty()
-            || tech == Technology::Nsa
-            || tech == Technology::Sa && task == Mode::Area && report,
-        "Doplnkové LTE súbory patria k NSA alebo protokolu 5G."
-    );
     // Only the two radio streams of the same recording can share a path.
     // The primary already protects the file from output collisions.
     extra.extend(
@@ -190,7 +74,7 @@ pub(super) fn prepare(c: &mut Config, paths: &[String]) -> Result<Vec<String>> {
     for tech in [tech, Technology::Lte, Technology::Gsm] {
         let p = radio::Profile::new(c, tech);
         ensure!(
-            p.inside.is_finite() && p.outside.is_finite() && p.quality.is_none_or(f64::is_finite),
+            blood::review_thresholds(&p.limits, p.quality.is_some().into()) != 0,
             "Neplatné prahy alebo korekcie."
         );
     }
@@ -214,7 +98,7 @@ fn read<'a>(
     plan: &'a Plan,
     progress: &Reporter,
     with_map: bool,
-    review: Option<(&mut Review, &[String])>,
+    mut review: Option<(&mut Review, &[String])>,
 ) -> Result<Prepared<'a>> {
     let Plan {
         config: c,
@@ -229,18 +113,18 @@ fn read<'a>(
         diagnostics: Some(Diagnostics::default()),
         ..Default::default()
     };
-    if plan.target != Target::Protocol {
+    if plan.flow.emit_csv != 0 {
         out.zones_file.clone_from(&dest[0]);
         out.stats_file.clone_from(&dest[1]);
     }
     let opt = &c.coverage;
-    if !opt.template_path.is_empty() {
+    if plan.flow.emit_xlsx != 0 {
         out.workbook_file
             .clone_from(dest.last().context("Chýba cieľ protokolu.")?);
     }
     progress.step("Príprava pokrytia", 0)?;
     let rules = filters::load(filters).context("Pravidlá sietí")?;
-    let grid = if c.task() == Mode::Area {
+    let grid = if plan.flow.grid != 0 {
         progress.step("Mriežka UTM 34N", 1)?;
         progress.file(Some(&opt.grid_file_path))?;
         Some(
@@ -257,7 +141,7 @@ fn read<'a>(
         rules: &rules,
         progress,
     };
-    let reporting = !opt.template_path.is_empty() && c.task() == Mode::Area;
+    let reporting = plan.flow.reporting != 0;
     let auxiliary = |tech, paths: &[String], stage, out: &mut Summary| -> Result<_> {
         let profile = radio::Profile::new(c, tech);
         let mut batch = loader.read(
@@ -286,7 +170,7 @@ fn read<'a>(
         Ok((profile, batch, sites))
     };
     let lte_paths = &opt.lte.input_file_paths;
-    let lte = if !lte_paths.is_empty() && c.task() != Mode::Coverage {
+    let lte = if plan.flow.load_lte != 0 {
         let (p, b, s) =
             auxiliary(Technology::Lte, lte_paths, (3, 20), &mut out).context(CoverageInput::Lte)?;
         Some(Survey::from_batch(c, p, lte_paths, b, s, None, stop)?)
@@ -306,18 +190,12 @@ fn read<'a>(
         .read(
             paths,
             profile,
-            if reporting {
-                (36, 60)
-            } else if lte.is_some() {
-                (21, 60)
-            } else {
-                (3, 40)
-            },
+            (plan.flow.main_from.into(), plan.flow.main_to.into()),
             out.diagnostics.as_mut().unwrap(),
-            review,
+            review.as_mut().map(|(r, paths)| (&mut **r, *paths)),
         )
         .context(CoverageInput::Main)?;
-    let timed_nsa = c.task() == Mode::Coverage && opt.technology == Technology::Nsa;
+    let timed_nsa = plan.flow.sync_lte != 0;
     if timed_nsa {
         geometry::synchronize(
             &loader,
@@ -336,20 +214,14 @@ fn read<'a>(
         with_map,
         stop,
     )?;
-    // Only diagnose operators with a retained 5G measurement. A matching
-    // LTE indication outside the selected route/time range must not hide this.
-    if timed_nsa && !lte_paths.is_empty() {
-        let mut confirmed = BTreeMap::<Network, bool>::new();
-        for (i, s) in batch.ds.samples.iter().enumerate() {
-            if i.is_multiple_of(4096) {
-                stop.check()?;
-            }
-            let d = &batch.data[s.datum];
-            *confirmed.entry(d.network).or_default() |= d.nr;
-        }
+    if review.is_some() || plan.flow.diagnose_nsa != 0 {
         let warnings = &mut out.diagnostics.as_mut().unwrap().warnings;
-        for ((mcc, mnc), ok) in confirmed {
-            if !ok {
+        for group in batch.reviewed(stop)? {
+            let (mcc, mnc) = aggregate::unpack(group.network);
+            if let Some((r, _)) = &mut review {
+                r.networks.insert((mcc, mnc), group.assignments as usize);
+            }
+            if plan.flow.diagnose_nsa != 0 && group.confirmed == 0 {
                 warnings.push(format!(
                     "5G NSA · {mcc}/{mnc} · Ani jedno meranie 5G nemá v okne ±{} ms potvrdenie z LTE tej istej siete. Skontrolujte čas a príznak „5G NR“ v meraní LTE.",
                     c.mobile_time_tolerance_ms
@@ -373,26 +245,32 @@ fn check_sites(plan: &Plan, sites: &geometry::Sites, out: &Summary) -> Result<()
     let c = &plan.config;
     let opt = &c.coverage;
     let paths = &plan.paths;
-    if sites.is_empty() {
-        let d = out.diagnostics.as_ref().unwrap();
-        bail!(
-            "Žiadne použiteľné merania. Chybné riadky {}, mimo mriežky {}, mimo obce {}, mimo polomeru {}. Skontroluj aj čas a rozsah. {}",
-            d.invalid,
-            d.outside_grid,
-            d.outside_municipality,
-            d.outside_radius,
-            d.examples.join(" · ")
-        );
-    }
-    if c.task() == Mode::Points {
-        for (i, path) in paths.iter().enumerate() {
-            ensure!(
-                sites.contains_key(&Zone(i as i64 + 1, 0)),
-                "Stanovište č. {} nemá platné meranie v polomere {} m ({path}).",
-                i + 1,
-                opt.radius_m
+    let mut keys = vec![];
+    let count = if plan.flow.stations != 0 {
+        keys.extend(sites.keys().filter_map(|&Zone(i, b)| (b == 0).then_some(i)));
+        paths.len()
+    } else {
+        0
+    };
+    match blood::review_sites(sites.len() as u64, count as u64, &keys) {
+        -1 => {
+            let d = out.diagnostics.as_ref().unwrap();
+            bail!(
+                "Žiadne použiteľné merania. Chybné riadky {}, mimo mriežky {}, mimo obce {}, mimo polomeru {}. Skontroluj aj čas a rozsah. {}",
+                d.invalid,
+                d.outside_grid,
+                d.outside_municipality,
+                d.outside_radius,
+                d.examples.join(" · ")
             );
         }
+        0 => (),
+        i => bail!(
+            "Stanovište č. {} nemá platné meranie v polomere {} m ({}).",
+            i,
+            opt.radius_m,
+            paths[i as usize - 1]
+        ),
     }
     Ok(())
 }
@@ -405,7 +283,7 @@ pub(super) fn inspect(
 ) -> Result<(Review, Option<Located>)> {
     let mut review = Review::default();
     let template = &plan.config.coverage.template_path;
-    if !template.is_empty() {
+    if plan.flow.emit_xlsx != 0 {
         progress.step("Kontrola šablóny XLSX", 0)?;
         progress.file(Some(template))?;
         workbook::check(&plan.config, plan.paths.len(), progress.stop)
@@ -415,10 +293,7 @@ pub(super) fn inspect(
     }
     // Auxiliary surveys already contain threshold-dependent winners. Never
     // reuse those when a user changes conditions after reviewing the data.
-    let keep = retain
-        && template.is_empty()
-        && (plan.config.task() == Mode::Coverage
-            || plan.config.coverage.lte.input_file_paths.is_empty());
+    let keep = retain && plan.flow.reusable != 0;
     let Prepared { mut main, lte, gsm } =
         read(plan, progress, keep, Some((&mut review, inactive)))?;
     let Located {
@@ -433,19 +308,8 @@ pub(super) fn inspect(
     } else {
         out.diagnostics.take().unwrap()
     };
-    if plan.config.coverage.technology == Technology::Nsa
-        && plan.config.coverage.lte.input_file_paths.is_empty()
-    {
+    if plan.flow.missing_lte != 0 {
         review.diagnostics.warnings.push("Chýba meranie LTE. Bez neho nevyhovie žiadne miesto pre 5G NSA, aj keď má silný signál 5G.".into());
-    }
-    for (i, s) in batch.ds.samples.iter().enumerate() {
-        if i.is_multiple_of(4096) {
-            progress.stop.check()?;
-        }
-        *review
-            .networks
-            .entry(batch.data[s.datum].network)
-            .or_default() += 1;
     }
     review
         .suggestions
@@ -466,8 +330,7 @@ pub(super) fn execute(
     } = plan;
     let opt = &c.coverage;
     let stop = progress.stop;
-    let reporting = !opt.template_path.is_empty() && c.task() == Mode::Area;
-    let lte_paths = &opt.lte.input_file_paths;
+    let reporting = plan.flow.reporting != 0;
     let profile = radio::Profile::new(c, opt.technology);
     let Prepared { main, lte, gsm } = if let Some(mut main) = checked {
         main.out.zones_file.clone_from(&plan.dest[0]);
@@ -494,9 +357,9 @@ pub(super) fn execute(
     out.unique_operators = main.operators.len();
     out.total_zone_rows = main.winners.len();
     let diag = out.diagnostics.as_mut().unwrap();
-    if opt.technology == Technology::Nsa {
+    if plan.flow.count_anchors != 0 {
         diag.missing_anchor = main.winners.values().filter(|w| !w.anchor.outside).count();
-        if lte_paths.is_empty() {
+        if plan.flow.missing_lte != 0 {
             diag.warnings
                 .push("Bez meraní LTE ostáva 5G NSA nepokryté.".into());
         }
@@ -510,7 +373,7 @@ pub(super) fn execute(
     for survey in &surveys {
         survey.stats(false, grid.as_ref(), &mut out, stop)?;
     }
-    if reporting && opt.technology == Technology::Lte {
+    if plan.flow.lte_report != 0 {
         main.stats(true, grid.as_ref(), &mut out, stop)?;
     }
     out.operator_stats = out
@@ -526,17 +389,10 @@ pub(super) fn execute(
         .collect();
     let mut files = plan.files()?;
     if let Some(plot) = map {
-        let combined =
-            plan.target != Target::Direct || c.coverage_export != CoverageExport::Operators;
-        output::collect_map(
-            &surveys,
-            plot,
-            combined,
-            reporting && opt.technology == Technology::Lte,
-            stop,
-        )?;
+        let combined = plan.flow.combined_map != 0;
+        output::collect_map(&surveys, plot, combined, plan.flow.lte_report != 0, stop)?;
     }
-    if plan.target != Target::Protocol {
+    if plan.flow.emit_csv != 0 {
         progress.step("Export pre QGIS", 85)?;
         output::write(
             plan,
@@ -547,7 +403,7 @@ pub(super) fn execute(
             progress,
         )?;
     }
-    if !opt.template_path.is_empty() {
+    if plan.flow.emit_xlsx != 0 {
         progress.step("Vyplnenie Excelu", 94)?;
         progress.file(Some(&c.coverage.template_path))?;
         workbook::write(

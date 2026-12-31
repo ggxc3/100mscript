@@ -1,0 +1,84 @@
+namespace measure
+
+// Device exports can contain a non-breaking space before or after a value.
+// Blood's built-in trim works on ASCII only. Match the Unicode White_Space
+// property at both boundaries without copying or touching the interior.
+fn input_trim(data: [u8]) -> [u8] from { data } {
+    let v = std.bytes.trim_ascii(data)
+    if v.len() == 0 || (v[0] < 128 && v[v.len()-1] < 128) { return v }
+    let a = 0u64
+    let b = v.len()
+    while a < b {
+        let c = std.bytes.decode_utf8_at(v,a) ?? return v
+        if !std.text.is_whitespace(c.c) { break }
+        a = a+c.len
+    }
+    while b > a {
+        let p = b-1
+        while p > a && v[p] >= 128 && v[p] < 192 { p = p-1 }
+        let c = std.bytes.decode_utf8_at(v,p) ?? return v
+        if !std.text.is_whitespace(c.c) { break }
+        b = p
+    }
+    v[a..b]
+}
+
+// Non-finite results and malformed numbers have the same meaning for input
+// validation. Coordinates and radio columns accept either decimal separator.
+fn decimal(raw: [u8]) -> f64 {
+    let input = if raw.len() > 0 && (raw[0] >= 128 || raw[raw.len()-1] >= 128) { input_trim(raw) } else { raw }
+    for ch in input {
+        if ch == 44 {
+            let buf = input.to_vec()
+            for b in mut buf { if b == 44 { b = 46 } }
+            return std.num.parse_f64_bytes(buf) ?? std.f64.NAN
+        }
+    }
+    std.num.parse_f64_bytes(input) ?? std.f64.NAN
+}
+
+@export("measure_number")
+pub fn number(input: [u8]) -> f64 { decimal(input) }
+
+test "decimal comma, fractions and exponents" {
+    assert number("-91,675") == -91.675
+    assert number("4.1e+2") == 410.0
+    assert !std.f64.is_finite(number("1.2.3"))
+    assert !std.f64.is_finite(number(""))
+}
+
+fn copy_text(s: [u8], mut buf: [u8]) -> u64 {
+    let n = std.num.min(s.len(),buf.len())
+    for i in 0..n { buf[i] = s[i] }
+    n
+}
+
+// Rust's str::trim and split_whitespace follow Unicode White_Space. Keep
+// interior text intact when trimming names and Excel cells. Collapse runs
+// only in the fields whose existing display format already does so.
+fn trimmed(text: str) -> str {
+    std.text.from_utf8_slice(input_trim(text)) ?? ""
+}
+
+fn words(text: str) -> Vec<str> {
+    let parts = Vec.new<str>()
+    let start = 0u64
+    let i = 0u64
+    while i < text.len() {
+        let c = std.bytes.decode_utf8_at(text,i) ?? break
+        if std.text.is_whitespace(c.c) {
+            if i > start { parts.push(text[start..i].clone()) }
+            start = i+c.len
+        }
+        i = i+c.len
+    }
+    if i > start { parts.push(text[start..i].clone()) }
+    parts
+}
+
+test "trim Unicode around file suffixes and parse station network labels" {
+    assert trimmed(" Žltý  kôň ") == "Žltý  kôň"
+    assert trimmed(" ").len() == 0
+    assert std.text.join(words(" Úrad \t meraní")," ") == "Úrad meraní"
+    assert (xl_network("231 003") ?? 0) == 231003
+}

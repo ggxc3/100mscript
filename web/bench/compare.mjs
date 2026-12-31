@@ -4,7 +4,7 @@
 import { build as bundle } from 'esbuild'
 import { chromium, firefox, webkit } from 'playwright-core'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, writeFileSync, readFileSync, statSync, copyFileSync } from 'node:fs'
+import { writeFileSync, readFileSync, statSync } from 'node:fs'
 import { cpus } from 'node:os'
 import { join, resolve } from 'node:path'
 import assert from 'node:assert/strict'
@@ -14,13 +14,10 @@ import {
   build,
   generate,
   dispose,
-  config,
-  sample,
-  protocol,
   browserOptions,
-  syntheticRules,
 } from '../tests/fixtures.mjs'
 import { serve } from '../tests/serve.mjs'
+import { cases } from './workloads.mjs'
 import { measureMap } from './map.mjs'
 
 const env = process.env
@@ -41,63 +38,6 @@ function median(values) {
   const v = values.slice().sort((a, b) => a - b)
   return round((v[Math.floor(v.length / 2)] + v[Math.ceil(v.length / 2) - 1]) / 2)
 }
-function generateCsv(nr) {
-  const name = nr ? 'meranie_5g.csv' : 'meranie_lte.csv'
-  const head = readFileSync(join(root, 'examples', name), 'utf8').split(/\r?\n/)[0]
-  const pad = (i) => String(i).padStart(2, '0')
-  const rows = [head]
-  for (let i = 0; i < csvSize; i++) {
-    const sec = Math.floor(i / 5)
-    const time =
-      pad(8 + Math.floor(sec / 3600)) +
-      ':' +
-      pad(Math.floor(sec / 60) % 60) +
-      ':' +
-      pad(sec % 60) +
-      '.' +
-      (i % 5) * 2 +
-      '00'
-    const lon = (17.1 + Math.abs((i % 16000) - 8000) * 0.00005).toFixed(6)
-    const network = [1, 2, 3, 6][Math.floor(i / 4) % 4]
-    const common = '10.9.2026;' + time + ';48.14;' + lon + ';231;' + network + ';' + (i % 71) + ';'
-    const signal = -74 - (i % 48) + ';' + (18 - (i % 26))
-    rows.push(
-      common +
-        (nr
-          ? '424000;2120000000;' + signal
-          : '6300;806000000;' + signal + ';' + (i % 7 ? 'yes' : 'no') + ';231/0' + network),
-    )
-  }
-  writeFileSync(file('examples/' + name), rows.join('\r\n') + '\r\n')
-}
-function cases() {
-  const rules = Object.keys(syntheticRules())
-  const csv = ['examples/meranie_5g.csv', 'examples/meranie_lte.csv']
-  mkdirSync(file('examples'))
-  generateCsv(true)
-  generateCsv(false)
-  const sqc = 'in/drive.sqc'
-  mkdirSync(file('in'))
-  writeFileSync(file(sqc), execFileSync(native, [String(sqcSize)], { cwd: temp, maxBuffer: 160 * 1024 * 1024 }))
-  for (const name of ['area.xlsx', 'station.sqc', 'gsm.csv', 'grid.csv'])
-    copyFileSync(sample(name), file('in/' + name))
-  const nsa = config('pokrytie')
-  const lane = structuredClone(nsa)
-  lane.input_file_paths = [sqc]
-  lane.coverage.lte.input_file_paths = [sqc]
-  const tasks = [
-    ['CSV NSA', nsa, csv],
-    ['CSV LTE + NR', config('frekvencie'), csv],
-    ['SQC NSA', lane, [sqc]],
-    ['XLSX', protocol('area'), ['in/station.sqc', 'in/gsm.csv'], ['in/grid.csv', 'in/area.xlsx']],
-  ]
-  return tasks
-    .filter(([name]) => !env.MEASURE_CASE || name.includes(env.MEASURE_CASE))
-    .map(([name, config, paths, extra = []]) => {
-      config.filter_paths = rules
-      return { name, config, paths, protocol: name === 'XLSX', all: [...paths, ...extra, ...rules] }
-    })
-}
 let browser, server
 try {
   assert.ok(Number.isInteger(csvSize) && csvSize > 0 && csvSize <= 280000)
@@ -108,7 +48,7 @@ try {
     stdio: 'inherit',
   })
   generate()
-  const workloads = cases()
+  const workloads = cases(native, csvSize, sqcSize)
   assert.ok(workloads.length)
   const host = await serve()
   server = host.server

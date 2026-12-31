@@ -4,92 +4,41 @@ use super::*;
 
 pub const PAIRS: [&str; 6] = ["SS_PBCH", "SSS", "SSS_PBCH", "DM_RS", "PBCH", "PSS"];
 
-/// A partial override must never inherit the other half of a different
-/// reference signal from the automatic suggestion.
-fn pair_names(cols: &[String], p: Profile, names: &mut Names) -> Result<()> {
-    let family = |key: &str| {
-        let value = token(p.names.get(key)?);
-        value.strip_suffix(key).map(str::to_string)
-    };
-    for (chosen, other) in [("rsrp", "sinr"), ("sinr", "rsrp")] {
-        if !p.names.contains_key(chosen) || p.names.contains_key(other) {
-            continue;
-        }
-        if p.names[chosen].trim().is_empty() {
-            continue;
-        }
-        names.remove(other);
-        if let Some(prefix) = family(chosen)
-            && let Some(col) = cols.get(find(cols, &[&format!("{prefix}{other}")]))
-        {
-            names.insert(other.to_string(), col.clone());
-        }
-    }
-    if let (Some(a), Some(b)) = (family("rsrp"), family("sinr"))
-        && a != b
-    {
-        let known =
-            |s: &str| PAIRS.iter().any(|k| token(k) == s) || matches!(s, "" | "ss" | "nrss");
-        if known(&a) && known(&b) {
-            ensure!(
-                p.quality.is_none(),
-                "RSRP a SINR patria k rozdielnym signálom 5G. Vyber zhodnú dvojicu stĺpcov."
-            );
-            names.remove("sinr");
-        }
-    }
-    Ok(())
-}
+const RADIO_KEYS: [&str; 10] = [
+    "latitude",
+    "longitude",
+    "frequency",
+    "pci",
+    "mcc",
+    "mnc",
+    "rsrp",
+    "sinr",
+    "nr",
+    "speed",
+];
 
 pub fn suggest_coverage(cols: &[String], technology: Technology) -> Names {
-    let mut names = suggest(cols);
-    let mut choose = |key: &str, options: &[&str]| {
-        names.remove(key);
-        if let Some(col) = cols.get(find(cols, options)) {
-            names.insert(key.to_owned(), col.clone());
-        }
+    let labels = ColumnNames::new(cols);
+    let request = blood::RadioRequest {
+        technology: technology.wire(),
+        ..Default::default()
     };
-    match technology {
-        Technology::Gsm => {
-            choose("frequency", &["Frequency", "ARFCN"]);
-            choose("rsrp", &["TotalPower", "SCHPower"]);
-            choose("sinr", &[]);
-            choose("pci", &[]);
-        }
-        Technology::Lte => {
-            choose("frequency", &["Frequency", "EARFCN"]);
-            choose("rsrp", &["RSRP", "LTE-RSRP"]);
-            choose("sinr", &["SINR", "LTE-SINR"]);
-        }
-        Technology::Nsa | Technology::Sa => {
-            choose("frequency", &["SSRef", "Frequency", "NR-ARFCN"]);
-            let pairs: Vec<_> = PAIRS
-                .iter()
-                .chain(["SS", "NRSS", ""].iter())
-                .map(|p| [format!("{p}RSRP"), format!("{p}SINR")])
-                .collect();
-            let available = |k: &str| find(cols, &[k]) != usize::MAX;
-            if let Some([rsrp, sinr]) = pairs
-                .iter()
-                .find(|[a, b]| available(a) && available(b))
-                .or_else(|| pairs.iter().find(|[a, _]| available(a)))
-            {
-                choose("rsrp", &[rsrp]);
-                choose("sinr", &[sinr]);
-            } else {
-                choose("rsrp", &[]);
-                choose("sinr", &[]);
-            }
-        }
-    }
-    names
+    let mut ids = [u64::MAX; 28];
+    blood::radio_columns(&labels.data, &labels.ends, &request, &mut ids);
+    KEYS.into_iter()
+        .zip(ids)
+        .filter_map(|(name, id)| {
+            cols.get(id as usize)
+                .map(|col| (name.to_owned(), col.clone()))
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy)]
 pub struct Profile<'a> {
+    pub limits: blood::Thresholds,
     pub tech: Technology,
     pub names: &'a Names,
-    pub power: f64,
     pub quality: Option<f64>,
     pub outside: f64,
     pub inside: f64,
@@ -105,33 +54,44 @@ impl<'a> Profile<'a> {
             &options.lte
         });
         let names = extra.map_or(&c.column_mapping_names, |p| &p.column_mapping_names);
-        let power = extra
-            .and_then(|p| p.power_threshold)
-            .unwrap_or(c.rsrp_threshold);
-        let outside = power + options.antenna_db;
-        let inside = outside + options.building_db;
-        let use_sinr =
-            tech != Technology::Gsm && extra.and_then(|p| p.use_sinr).unwrap_or(options.use_sinr);
-        let quality = use_sinr.then(|| {
-            extra
-                .and_then(|p| p.sinr_threshold)
-                .unwrap_or(c.sinr_threshold)
-        });
-        let inferred_limit =
-            c.task() != Mode::Coverage && matches!(tech, Technology::Gsm | Technology::Lte);
-        let speed = options.max_speed_kmh.or(inferred_limit.then_some(150.));
+        let companion = blood::Receiver {
+            power: extra.and_then(|p| p.power_threshold).unwrap_or_default(),
+            quality: extra.and_then(|p| p.sinr_threshold).unwrap_or_default(),
+            own_power: extra.is_some_and(|p| p.power_threshold.is_some()).into(),
+            own_quality: extra.is_some_and(|p| p.sinr_threshold.is_some()).into(),
+            primary_sinr: options.use_sinr.into(),
+            override_sinr: extra.and_then(|p| p.use_sinr).map_or(2, u8::from),
+            speed_set: options.max_speed_kmh.is_some().into(),
+        };
+        let mut limits = blood::Thresholds {
+            power: c.rsrp_threshold,
+            quality: c.sinr_threshold,
+            antenna: options.antenna_db,
+            building: options.building_db,
+            speed: options.max_speed_kmh.unwrap_or(f64::NAN),
+            technology: tech.wire(),
+            mode: match c.task() {
+                Mode::Area => 1,
+                Mode::Points => 2,
+                _ => 0,
+            },
+            prefer: options.point_prefer_passing.into(),
+            ..Default::default()
+        };
+        let use_quality = blood::thresholds(&mut limits, &companion) != 0;
         Self {
             tech,
             names,
-            power,
-            quality,
-            outside,
-            inside,
-            speed,
+            quality: use_quality.then_some(limits.quality),
+            limits,
+            outside: limits.outside,
+            inside: limits.inside,
+            speed: limits.speed.is_finite().then_some(limits.speed),
             both_gsm: options.check_both_gsm_powers,
         }
     }
 }
+
 pub fn validate_coverage_mapping(schema: &Schema, c: &Config) -> Result<()> {
     Columns::resolve(&schema.columns, Profile::new(c, c.coverage.technology)).map(drop)
 }
@@ -144,97 +104,158 @@ pub struct Columns {
     pub time: usize,
     pub speed: usize,
     pub powers: [usize; 2],
-    pub other: [usize; 12],
+    pub extras: [u64; 14],
+    kind: u8,
+    schema: blood::RadioSchema,
 }
+
 impl Columns {
     fn resolve(cols: &[String], p: Profile) -> Result<Self> {
-        let mut names = suggest_coverage(cols, p.tech);
-        names.extend(p.names.clone());
-        if matches!(p.tech, Technology::Sa | Technology::Nsa) {
-            pair_names(cols, p, &mut names)?;
-        }
-        let index = |key: &str, required: bool| -> Result<usize> {
-            let name = names.get(key).map(|s| s.trim()).unwrap_or_default();
-            let i = if name.is_empty() {
-                usize::MAX
+        let mut labels = ColumnNames::new(cols);
+        let mut request = blood::RadioRequest {
+            technology: p.tech.wire(),
+            validate: 1,
+            require_quality: p.quality.is_some().into(),
+            require_both: p.both_gsm.into(),
+            present: 0,
+        };
+        for (i, key) in RADIO_KEYS.into_iter().enumerate() {
+            if let Some(name) = p.names.get(key) {
+                request.present |= 1 << i;
+                labels.push(name);
             } else {
-                find(cols, &[name])
-            };
-            ensure!(
-                i != usize::MAX || (!required && (!p.names.contains_key(key) || name.is_empty())),
-                "{} · chýba stĺpec {key} {name}. Skontroluj mapovanie.",
-                p.tech.label()
-            );
-            Ok(i)
-        };
-        let gsm = p.tech == Technology::Gsm;
-        let map = Mapping {
-            lat: index("latitude", true)?,
-            lon: index("longitude", true)?,
-            mcc: index("mcc", true)?,
-            mnc: index("mnc", true)?,
-            pci: index("pci", !gsm)?,
-            freq: index("frequency", true)?,
-            rsrp: index("rsrp", true)?,
-            sinr: index("sinr", p.quality.is_some())?,
-        };
-        let mut assigned = HashSet::new();
-        for key in KEYS {
-            let i = map.index(key);
-            ensure!(
-                i == usize::MAX || assigned.insert(i),
-                "Rovnaký stĺpec je priradený viacerým údajom pri {key}."
-            );
-        }
-        let powers = ["TotalPower", "SCHPower"].map(|k| find(cols, &[k]));
-        if gsm && p.both_gsm {
-            ensure!(
-                !powers.contains(&usize::MAX),
-                "Pre kontrolu oboch výkonov GSM treba TotalPower aj SCHPower. Kontrolu možno vypnúť."
-            );
-        }
-        let hz = if matches!(
-            token(&cols[map.freq]).as_str(),
-            "earfcn" | "nrarfcn" | "arfcn"
-        ) {
-            find(cols, &["SSRef", "Frequency"])
-        } else {
-            map.freq
-        };
-        let optional = |key: &str, aliases: &[&str]| -> Result<usize> {
-            if p.names.contains_key(key) {
-                index(key, true)
-            } else {
-                Ok(find(cols, aliases))
+                labels.push("");
             }
-        };
-        let other = std::array::from_fn(|i| {
-            let key = format!(
-                "{}-{}",
-                PAIRS[i / 2],
-                if i % 2 == 0 { "RSRP" } else { "SINR" }
-            );
-            find(cols, &[&key])
-        });
-        Ok(Self {
-            map,
+        }
+        let mut ids = [u64::MAX; 28];
+        match blood::radio_columns(&labels.data, &labels.ends, &request, &mut ids) {
+            0 => {}
+            21 => {
+                bail!("RSRP a SINR patria k rozdielnym signálom 5G. Vyber zhodnú dvojicu stĺpcov.")
+            }
+            23 => bail!(
+                "Pre kontrolu oboch výkonov GSM treba TotalPower aj SCHPower. Kontrolu možno vypnúť."
+            ),
+            i @ 1..=10 => {
+                let key = RADIO_KEYS[i as usize - 1];
+                let name = p.names.get(key).map(|s| s.trim()).unwrap_or_default();
+                bail!(
+                    "{} · chýba stĺpec {key} {name}. Skontroluj mapovanie.",
+                    p.tech.label()
+                )
+            }
+            i => bail!(
+                "Rovnaký stĺpec je priradený viacerým údajom pri {}.",
+                KEYS[i as usize - 11]
+            ),
+        }
+        let [
+            lat,
+            lon,
+            freq,
+            pci,
+            mcc,
+            mnc,
+            rsrp,
+            sinr,
+            nr,
+            speed,
+            date,
+            time,
             hz,
-            powers,
-            other,
-            nr: optional("nr", &["5G NR", "NR"])?,
-            speed: optional("speed", &["Speed", "Speed (km/h)"])?,
-            date: find(cols, &["Date"]),
-            time: find(cols, &["Time"]),
+            total,
+            sch,
+            ..,
+        ] = ids.map(|id| id as usize);
+        Ok(Self {
+            map: Mapping {
+                lat,
+                lon,
+                freq,
+                pci,
+                mcc,
+                mnc,
+                rsrp,
+                sinr,
+            },
+            hz,
+            nr,
+            date,
+            time,
+            speed,
+            powers: [total, sch],
+            extras: std::array::from_fn(|i| ids[13 + i]),
+            kind: ids[27] as u8,
+            // Pack once per source. Reuse these exact indices for every row.
+            schema: blood::RadioSchema {
+                lat: ids[0],
+                lon: ids[1],
+                channel: ids[2],
+                pci: ids[3],
+                mcc: ids[4],
+                mnc: ids[5],
+                power: ids[6],
+                quality: ids[7],
+                nr: ids[8],
+                speed: ids[9],
+                hz: ids[12],
+                total: ids[13],
+                sch: ids[14],
+                max_speed: p.speed.unwrap_or(f64::NAN),
+                technology: request.technology,
+                require_quality: request.require_quality,
+                require_both: request.require_both,
+            },
         })
     }
-}
 
-pub fn integer(n: f64) -> Option<u16> {
-    (n.fract() == 0. && (0. ..=65535.).contains(&n)).then_some(n as u16)
-}
-
-fn code(n: f64) -> Option<u16> {
-    integer(n).filter(|n| *n <= 999)
+    fn check_source(
+        &self,
+        c: &Config,
+        p: Profile,
+        previous: u8,
+        has_rules: bool,
+        path: &str,
+        diagnostics: &mut Diagnostics,
+    ) -> Result<()> {
+        let warnings = blood::source_warnings(&blood::RadioSource {
+            technology: p.tech.wire(),
+            primary: c.coverage.technology.wire(),
+            mode: p.limits.mode,
+            report: (!c.coverage.template_path.is_empty()).into(),
+            filter: has_rules.into(),
+            speed_limit: c.coverage.max_speed_kmh.is_some().into(),
+            has_speed: (self.speed != usize::MAX).into(),
+            has_flag: (self.nr != usize::MAX).into(),
+            has_hz: (self.hz != usize::MAX).into(),
+            previous,
+            kind: self.kind,
+        });
+        if warnings & 1 != 0 {
+            diagnostics.warnings.push(format!(
+                "{path} · chýba stĺpec Speed. Zadaný limit rýchlosti sa nedal použiť."
+            ));
+        }
+        if warnings & 2 != 0 {
+            diagnostics.warnings.push(format!(
+                "{path} · chýba príznak NR. Súbor nemôže potvrdiť 5G cez LTE."
+            ));
+        }
+        ensure!(
+            warnings & 4 == 0,
+            "V jednej úlohe nemiešaj čísla kanálov s frekvenciami v Hz."
+        );
+        if warnings & 8 != 0 {
+            diagnostics.warnings.push(format!(
+                "{path} · chýba fyzická frekvencia. Na číslo kanála sa filtre v Hz neuplatnia."
+            ));
+        }
+        ensure!(
+            warnings & 16 == 0,
+            "Pre Excel stanovišťa vyber fyzickú frekvenciu v Hz."
+        );
+        Ok(())
+    }
 }
 
 /// Most rows have one target. The optional sharing switch adds the original
@@ -247,36 +268,58 @@ pub fn networks(
     share: bool,
     out: &mut Vec<Network>,
 ) -> Result<()> {
+    let raw = [map.mcc, map.mnc].map(|i| number(row.get(i)).unwrap_or(f64::NAN));
+    resolve_networks(row, map, rules, hz, share, raw, out)
+}
+fn resolve_networks(
+    row: &Row,
+    map: &Mapping,
+    rules: &filters::Rules,
+    hz: Option<f64>,
+    share: bool,
+    raw: [f64; 2],
+    out: &mut Vec<Network>,
+) -> Result<()> {
     out.clear();
-    let mcc = number(row.get(map.mcc)).and_then(code).filter(|n| *n > 0);
-    let mnc = number(row.get(map.mnc)).and_then(code);
-    let original = mcc.zip(mnc);
     let selected = rules.assignment(row, hz.unwrap_or(f64::NAN));
-    if (share || selected.is_none())
-        && let Some(n) = original
-    {
-        out.push(n);
-    }
-    if let Some(set) = selected {
-        let a = [mcc.map(f64::from).unwrap_or(f64::NAN)];
-        let b = [mnc.map(f64::from).unwrap_or(f64::NAN)];
-        for &x in set.get(&map.mcc).map_or(a.as_slice(), Vec::as_slice) {
-            for &y in set.get(&map.mnc).map_or(b.as_slice(), Vec::as_slice) {
-                if x.is_nan() || y.is_nan() {
-                    continue;
-                }
-                let n = (
-                    code(x)
-                        .filter(|n| *n > 0)
-                        .context("Neplatné MCC vo filtri.")?,
-                    code(y).context("Neplatné MNC vo filtri.")?,
-                );
-                if !out.contains(&n) {
-                    out.push(n);
-                }
-            }
-        }
-    }
+    let values = |k| {
+        selected
+            .and_then(|s| s.get(&k))
+            .map_or(&[][..], Vec::as_slice)
+    };
+    let a = values(map.mcc);
+    let b = values(map.mnc);
+    let required = a
+        .len()
+        .max(1)
+        .checked_mul(b.len().max(1))
+        .and_then(|n| n.checked_add(1))
+        .context("Priveľa kombinácií operátorov vo filtri.")?;
+    let mut small = [0; 8];
+    let mut large = Vec::new();
+    let ids = if required <= small.len() {
+        &mut small[..]
+    } else {
+        large.try_reserve_exact(required)?;
+        large.resize(required, 0);
+        large.as_mut_slice()
+    };
+    let n = blood::networks(
+        raw[0],
+        raw[1],
+        share.into(),
+        selected.is_some().into(),
+        a,
+        b,
+        ids,
+    );
+    ensure!(n != -1, "Neplatné MCC vo filtri.");
+    ensure!(n != -2, "Neplatné MNC vo filtri.");
+    out.extend(
+        ids[..usize::try_from(n)?]
+            .iter()
+            .map(|&id| ((id / 1000) as u16, (id % 1000) as u16)),
+    );
     Ok(())
 }
 
@@ -291,6 +334,31 @@ pub struct Batch {
     pub ds: Dataset,
     pub columns: Vec<Columns>,
     pub data: Vec<Datum>,
+}
+
+impl Batch {
+    /// Count assignments and LTE confirmations in one pass over the
+    /// retained samples. Keep work cancellable at the chunk boundary.
+    pub(super) fn reviewed(&self, stop: &Cancellation) -> Result<Vec<blood::ReviewedNetwork>> {
+        let state = blood::Local::new(blood::review_open(), blood::review_close);
+        let mut rows = Vec::with_capacity(self.ds.samples.len().min(4096));
+        let mut n = 0;
+        for chunk in self.ds.samples.chunks(4096) {
+            stop.check()?;
+            rows.clear();
+            rows.extend(chunk.iter().map(|s| {
+                let d = &self.data[s.datum];
+                blood::ReviewedSignal {
+                    network: aggregate::pack(d.network),
+                    nr: d.nr.into(),
+                }
+            }));
+            n = blood::review_push(state.handle(), &rows);
+        }
+        let mut networks = vec![blood::ReviewedNetwork::default(); n as usize];
+        blood::review_finish(state.handle(), &mut networks);
+        Ok(networks)
+    }
 }
 
 impl Diagnostics {
@@ -318,100 +386,84 @@ struct Valid {
     frequency: u64,
     hz: Option<f64>,
     power: f64,
+    nr: bool,
+    raw: [f64; 2],
     quality: Option<f64>,
 }
 impl Columns {
     fn parse(&self, r: &Row, p: Profile) -> std::result::Result<Valid, Rejection> {
         let invalid = Rejection::new;
         let m = &self.map;
-        let read = |i| number(r.get(i));
-        let lat = read(m.lat).filter(|v| v.abs() <= 90.).ok_or(invalid(
-            m.lat,
-            "neplatná šírka GPS",
-            "Zemepisná šírka musí byť od −90 do 90 stupňov.",
-        ))?;
-        let lon = read(m.lon).filter(|v| v.abs() <= 180.).ok_or(invalid(
-            m.lon,
-            "neplatná dĺžka GPS",
-            "Zemepisná dĺžka musí byť od −180 do 180 stupňov.",
-        ))?;
-        if lat == 0. && lon == 0. {
-            return Err(invalid(
+        let schema = &self.schema;
+        let mut v = blood::RadioData::default();
+        let reason = r
+            .data
+            .fields(|text, ends, wide| blood::radio(text, ends, wide, schema, &mut v));
+        Err(match reason {
+            0 => {
+                return Ok(Valid {
+                    gps: Point(v.lon, v.lat),
+                    pci: (p.tech != Technology::Gsm).then_some(v.pci),
+                    frequency: v.channel,
+                    hz: v.hz.is_finite().then_some(v.hz),
+                    power: v.power,
+                    quality: v.quality.is_finite().then_some(v.quality),
+                    raw: [v.mcc, v.mnc],
+                    nr: v.nr != 0,
+                });
+            }
+            1 => invalid(
+                m.lat,
+                "neplatná šírka GPS",
+                "Zemepisná šírka musí byť od −90 do 90 stupňov.",
+            ),
+            2 => invalid(
+                m.lon,
+                "neplatná dĺžka GPS",
+                "Zemepisná dĺžka musí byť od −180 do 180 stupňov.",
+            ),
+            3 => invalid(
                 m.lat,
                 "nulová poloha GPS",
                 "Obe súradnice majú hodnotu 0. Overte polohu v zdroji.",
-            ));
-        }
-        let power = read(m.rsrp).ok_or(invalid(
-            m.rsrp,
-            "chýba alebo je chybný výkon",
-            "Očakávame číselný výkon v dBm.",
-        ))?;
-        if matches!(p.tech, Technology::Gsm | Technology::Lte) && power >= 40. {
-            return Err(invalid(
+            ),
+            4 => invalid(
+                m.rsrp,
+                "chýba alebo je chybný výkon",
+                "Očakávame číselný výkon v dBm.",
+            ),
+            5 => invalid(
                 m.rsrp,
                 "výkon aspoň 40 dBm",
                 "Výkon pri GSM a LTE musí byť nižší ako 40 dBm.",
-            ));
-        }
-        if p.tech == Technology::Gsm
-            && p.both_gsm
-            && let Some(&i) = self
-                .powers
-                .iter()
-                .find(|&&i| read(i).is_none_or(|v| v >= 40.))
-        {
-            return Err(invalid(
-                i,
+            ),
+            6 | 7 => invalid(
+                self.powers[(reason - 6) as usize],
                 "chybný TotalPower alebo SCHPower",
                 "Oba výkony GSM musia byť čísla nižšie ako 40 dBm.",
-            ));
-        }
-        if let Some(max) = p.speed
-            && !r.get(self.speed).trim().is_empty()
-            && read(self.speed).is_none_or(|v| v < 0. || v > max)
-        {
-            return Err(Rejection::speed(self.speed, max));
-        }
-        let quality = read(m.sinr);
-        if p.quality.is_some() && quality.is_none() {
-            return Err(invalid(
+            ),
+            8 => Rejection::speed(self.speed, schema.max_speed),
+            9 => invalid(
                 m.sinr,
                 "chýba alebo je chybný SINR",
                 "Očakávame číselnú kvalitu signálu v dB.",
-            ));
-        }
-        let pci = if p.tech == Technology::Gsm {
-            None
-        } else {
-            Some(read(m.pci).and_then(integer).ok_or(invalid(
+            ),
+            10 => invalid(
                 m.pci,
                 "neplatné PCI",
                 "Očakávame celé číslo od 0 do 65 535.",
-            ))?)
-        };
-        let frequency = read(m.freq)
-            .filter(|n| n.fract() == 0. && (0. ..=9_007_199_254_740_991.).contains(n))
-            .ok_or(invalid(
+            ),
+            11 => invalid(
                 m.freq,
                 "neplatná frekvencia alebo kanál",
                 "Očakávame nezáporné celé číslo.",
-            ))? as u64;
-        let hz = read(self.hz).filter(|v| *v > 0.);
-        if m.freq == self.hz && hz.is_none() {
-            return Err(invalid(
+            ),
+            12 => invalid(
                 self.hz,
                 "neplatná frekvencia v Hz",
                 "Frekvencia v Hz musí byť väčšia ako nula.",
-            ));
-        }
-        Ok(Valid {
-            gps: Point(lon, lat),
-            pci,
-            frequency,
-            hz,
-            power,
-            quality,
+            ),
+            _ => unreachable!("Unknown Blood rejection"),
         })
     }
 }
@@ -444,56 +496,17 @@ impl Loader<'_> {
             .zip(paths)
             .map(|(s, path)| Columns::resolve(&s.columns, p).with_context(|| path.clone()))
             .collect::<Result<Vec<_>>>()?;
-        let mut hz = None;
-        for (i, col) in columns.iter().enumerate() {
-            if c.coverage.max_speed_kmh.is_some() && col.speed == usize::MAX {
-                diagnostics.warnings.push(format!(
-                    "{} · chýba stĺpec Speed. Zadaný limit rýchlosti sa nedal použiť.",
-                    paths[i]
-                ));
-            }
-            if p.tech == Technology::Lte
-                && col.nr == usize::MAX
-                && (c.coverage.technology == Technology::Nsa
-                    || c.task() == Mode::Area
-                        && c.coverage.technology == Technology::Lte
-                        && !c.coverage.template_path.is_empty())
-            {
-                diagnostics.warnings.push(format!(
-                    "{} · chýba príznak NR. Súbor nemôže potvrdiť 5G cez LTE.",
-                    paths[i]
-                ));
-            }
-            let selected = token(&table.schemas[i].columns[col.map.freq]);
-            let kind = if matches!(selected.as_str(), "arfcn" | "earfcn" | "nrarfcn") {
-                selected.as_str()
-            } else {
-                "hz"
-            };
-            ensure!(
-                hz.as_deref().is_none_or(|v| v == kind),
-                "V jednej úlohe nemiešaj čísla kanálov s frekvenciami v Hz."
-            );
-            hz = Some(kind.to_owned());
-            if col.hz == usize::MAX && !rules.is_empty() {
-                diagnostics.warnings.push(format!(
-                    "{} · chýba fyzická frekvencia. Na číslo kanála sa filtre v Hz neuplatnia.",
-                    paths[i]
-                ));
-            }
-            if c.task() == Mode::Points && !c.coverage.template_path.is_empty() {
-                ensure!(
-                    col.hz != usize::MAX,
-                    "Pre Excel stanovišťa vyber fyzickú frekvenciu v Hz."
-                );
-            }
+        let mut previous = u8::MAX;
+        for (col, path) in columns.iter().zip(paths) {
+            col.check_source(c, p, previous, !rules.is_empty(), path, diagnostics)?;
+            previous = col.kind;
         }
         table.maps = columns.iter().map(|m| m.map.clone()).collect();
         timing::stamp(&mut table, true);
         // Keep the recorded order within each drive, including missing
         // timestamps. The route fitter orders whole drives by start time.
         if paths.len() > 1 && c.task() == Mode::Coverage && c.zone_mode != "segments" {
-            table.rows.sort_by_key(|r| r.time.unwrap_or(i64::MAX));
+            timing::sort(&mut table.rows);
         }
         let compiled = (0..paths.len())
             .map(|i| filters::Rules::new(&table, rules, Some(i)))
@@ -531,12 +544,13 @@ impl Loader<'_> {
                     continue;
                 }
             };
-            networks(
+            resolve_networks(
                 r,
                 &col.map,
                 &compiled[r.source],
                 parsed.hz,
                 c.keep_original_rows,
+                parsed.raw,
                 &mut targets,
             )?;
             if targets.is_empty() {
@@ -553,13 +567,12 @@ impl Loader<'_> {
                 continue;
             }
             for &network in &targets {
-                let nr = p.tech == Technology::Lte && mobile::nr(r.get(col.nr)) == "yes";
                 data.push(Datum {
                     network,
                     pci: parsed.pci,
                     frequency: parsed.frequency,
                     hz: parsed.hz,
-                    nr,
+                    nr: parsed.nr,
                 });
                 samples.push(Sample {
                     index,
@@ -627,17 +640,17 @@ impl Probes {
         };
         let mut matched = None;
         for (path, compiled) in &self.alternatives {
-            if networks(r, m, &compiled[r.source], hz, false, &mut self.targets).is_err()
-                || self.targets.is_empty()
-            {
+            if networks(r, m, &compiled[r.source], hz, false, &mut self.targets).is_err() {
                 continue;
             }
-            // Ambiguous repairs require the user to select rules manually.
-            if self.targets.len() != 1 || matched.is_some() {
-                matched = None;
-                break;
+            match blood::review_candidate(self.targets.len() as u64, matched.is_some().into()) {
+                0 => continue,
+                1 => matched = Some((path, self.targets[0])),
+                _ => {
+                    matched = None;
+                    break;
+                }
             }
-            matched = Some((path, self.targets[0]));
         }
         let Some((path, network)) = matched else {
             if report.examples.len() < 3 {

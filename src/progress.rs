@@ -55,6 +55,37 @@ impl Cancellation {
     }
 }
 
+// A synchronous Blood call can span many route comparisons. Expose only
+// the cancellation status of the current thread. Neither runtime receives
+// an address into the other, and nested jobs restore the previous flag.
+thread_local! {
+    static ACTIVE: std::cell::RefCell<Option<Cancellation>> = const { std::cell::RefCell::new(None) };
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn measurement_poll_stop() -> u8 {
+    ACTIVE
+        .try_with(|active| {
+            active.try_borrow().map_or(1, |flag| {
+                flag.as_ref().is_some_and(Cancellation::is_cancelled).into()
+            })
+        })
+        .unwrap_or(1)
+}
+
+impl Cancellation {
+    pub(super) fn with_poll<T>(&self, run: impl FnOnce() -> T) -> T {
+        struct Reset(Option<Cancellation>);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                ACTIVE.replace(self.0.take());
+            }
+        }
+        let _reset = Reset(ACTIVE.replace(Some(self.clone())));
+        run()
+    }
+}
+
 pub(super) struct Reporter<'a> {
     callback: &'a ActivityListener<'a>,
     pub stop: &'a Cancellation,

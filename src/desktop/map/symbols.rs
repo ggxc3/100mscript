@@ -10,30 +10,21 @@ pub(super) fn raw_radius(over_results: bool) -> f32 {
 
 impl Plot {
     pub(super) fn marker_radius(&self, scale: f64) -> f32 {
-        (scale * self.size_m * 0.32).clamp(2.2, 6.) as f32
+        blood::map_radius(scale * self.size_m)
     }
 
     pub(super) fn fill_percent(&self, scale: f64, alone: bool, active: bool) -> u8 {
-        let span = scale * self.size_m;
-        // Let buildings show through at street scale. A town overview
-        // needs stronger colours so small neighbouring cells stay distinct.
-        if self.task == Mode::Area && alone && span < 135. {
-            if span >= 32. {
-                if active { 34 } else { 21 }
-            } else if active {
-                94
-            } else {
-                74
-            }
-        } else if active {
-            22
-        } else {
-            13
-        }
+        blood::map_opacity(
+            scale * self.size_m,
+            (self.task == Mode::Area).into(),
+            alone.into(),
+            active.into(),
+        )
     }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[repr(u8)]
 pub(super) enum Shape {
     #[default]
     Auto,
@@ -45,6 +36,7 @@ pub(super) enum Shape {
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[repr(u8)]
 pub(super) enum Orientation {
     #[default]
     Fixed,
@@ -90,13 +82,13 @@ pub(super) enum Key {
 
 impl Key {
     pub fn power(dbm: Option<f32>) -> Self {
-        match dbm {
-            Some(n) if n >= -90. => Self::Strong,
-            Some(n) if n >= -105. => Self::Medium,
-            Some(n) if n >= -120. => Self::Weak,
-            Some(_) => Self::VeryWeak,
-            None => Self::Unknown,
-        }
+        [
+            Self::Strong,
+            Self::Medium,
+            Self::Weak,
+            Self::VeryWeak,
+            Self::Unknown,
+        ][blood::map_power(dbm.unwrap_or_default(), dbm.is_some().into()) as usize]
     }
 
     pub fn default_ink(self, p: Palette) -> Hsla {
@@ -199,56 +191,56 @@ impl Symbol {
             && self.orientation == Orientation::Fixed
     }
     pub fn stamp(self, auto_radius: f32, round: bool) -> Stamp {
-        let shape = match self.shape {
-            Shape::Auto if self.orientation != Orientation::Fixed => Shape::Ellipse,
-            Shape::Auto if round => Shape::Circle,
-            Shape::Auto => Shape::Auto,
-            s => s,
+        let mut stamp = blood::MapStamp {
+            border: self.border.into(),
+            shape: self.shape as u8,
+            turn: self.orientation as u8,
+            ..Default::default()
         };
-        let rx = self.width.map_or(
-            if self.shape == Shape::Ellipse {
-                6.
-            } else {
-                auto_radius
-            },
-            |v| f32::from(v) * 0.5,
+        blood::map_stamp(
+            auto_radius,
+            self.width.map_or(f32::NAN, f32::from),
+            self.height.into(),
+            round.into(),
+            &mut stamp,
         );
-        let ry = match self.shape {
-            Shape::Ellipse => f32::from(self.height) * 0.5,
-            Shape::Auto if self.orientation != Orientation::Fixed => (rx * 0.55).max(1.5),
-            _ => rx,
-        };
         Stamp {
-            shape,
-            rx,
-            ry,
-            border: f32::from(self.border),
+            shape: [
+                Shape::Auto,
+                Shape::Circle,
+                Shape::Ellipse,
+                Shape::Square,
+                Shape::Diamond,
+                Shape::Triangle,
+            ][stamp.shape as usize],
+            rx: stamp.rx,
+            ry: stamp.ry,
+            border: stamp.border,
             orientation: self.orientation,
-            axis: (1., 0.),
+            axis: (stamp.c, stamp.s),
         }
     }
 }
 
 impl Stamp {
+    pub(super) fn metric(self) -> blood::MapStamp {
+        blood::MapStamp {
+            rx: self.rx,
+            ry: self.ry,
+            border: self.border,
+            c: self.axis.0,
+            s: self.axis.1,
+            shape: self.shape as u8,
+            turn: self.orientation as u8,
+        }
+    }
     pub fn oriented(mut self, heading: Option<engine::Heading>) -> Self {
         if self.orientation != Orientation::Fixed
             && let Some(h) = heading
         {
-            // Screen y points south. Aim the long axis of an ellipse and
-            // the tip of a triangle along the drive, keeping the GPS centre.
-            let (x, y) = match self.shape {
-                Shape::Circle | Shape::Auto => return self,
-                Shape::Triangle | Shape::Diamond => (h.north, h.east),
-                Shape::Ellipse if self.ry > self.rx => (h.north, h.east),
-                _ => (h.east, -h.north),
-            };
-            // One clockwise quarter-turn in screen coordinates. Drawing,
-            // PDF and hit testing all use this same local coordinate frame.
-            self.axis = if self.orientation == Orientation::Across {
-                (-y, x)
-            } else {
-                (x, y)
-            };
+            let mut stamp = self.metric();
+            blood::map_orient(h.east, h.north, &mut stamp);
+            self.axis = (stamp.c, stamp.s);
         }
         self
     }
@@ -259,36 +251,21 @@ impl Stamp {
     }
 
     pub fn hit_radius(self) -> f32 {
-        let margin = self.border + 1.;
-        let (x, y) = (self.rx + margin, self.ry + margin);
-        match self.shape {
-            Shape::Auto | Shape::Square | Shape::Triangle => x.hypot(y),
-            _ => x.max(y),
-        }
+        blood::map_hit_radius(&self.metric())
     }
 
-    /// Transform a pointer back into local symbol coordinates, including
-    /// corners that may extend past the old circular hit target.
+    #[cfg(test)]
     pub fn contains(self, delta: Screen) -> bool {
-        let (x, y) = (f32::from(delta.x), f32::from(delta.y));
-        let (c, s) = self.axis;
-        let margin = self.border + 1.;
-        let u = (c * x + s * y) / (self.rx + margin);
-        let v = (c * y - s * x) / (self.ry + margin);
-        match self.shape {
-            Shape::Ellipse | Shape::Circle => u * u + v * v <= 1.,
-            Shape::Triangle => v <= 1. && 2. * u.abs() <= 1. + v,
-            Shape::Diamond => u.abs() + v.abs() <= 1.,
-            Shape::Square | Shape::Auto => u.abs() <= 1. && v.abs() <= 1.,
-        }
+        blood::map_hit_symbol(&self.metric(), delta.x.into(), delta.y.into()) != 0
     }
 
     pub fn legend(self) -> Self {
-        let k = 6.5 / self.rx.max(self.ry);
+        let mut stamp = self.metric();
+        blood::map_legend(&mut stamp);
         Self {
-            rx: self.rx * k,
-            ry: self.ry * k,
-            border: 0.,
+            rx: stamp.rx,
+            ry: stamp.ry,
+            border: stamp.border,
             ..self
         }
     }

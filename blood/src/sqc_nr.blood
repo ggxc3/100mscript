@@ -1,0 +1,128 @@
+namespace measure
+
+@derive(Copy)
+struct Beam {
+    id: u32
+    order: u32 = 0
+    ms: u32 = 0
+    pci: u16 = 0
+    ssb: u8 = 0
+    parts: u8 = 0
+    paired: u8 = 0
+    primary: [RadioLevels;6] = [RadioLevels {};6]
+    secondary: [RadioLevels;6] = [RadioLevels {};6]
+}
+
+fn component_id(code: u16) -> u64 fails { RomesError } {
+    match code {
+        5 => 0, // SSS
+        6 => 1, // DM_RS
+        7 => 2, // PBCH
+        4 => 3, // PSS
+        9 => 4, // SSS_PBCH
+        8 => 5, // SS_PBCH
+        _ => fail RomesError { message: "Neznámy signál 5G NR $code. Použite CSV." },
+    }
+}
+
+fn beam_signal(b: [u8], base: u64, point: u64) -> RadioLevels {
+    RadioLevels {
+        sinr: std.bytes.load_i16_le(b,point+14),
+        rsrp: std.bytes.load_i16_le(b,point+16),
+        rsrq: std.bytes.load_i16_le(b,base+28),
+        power: std.bytes.load_i16_le(b,base+12)
+    }
+}
+fn read_nr(mut s: Scanner, b: [u8], at: u64, hz: u64, kind: u16) fails { RomesError } {
+    let n = block_count(b,156)?
+    if (kind == 0x48ab || kind == 0x68ab) && n == 0 { return }
+    if (kind != 0x48eb && kind != 0x68eb) || n > 8192 {
+        fail RomesError { message: "Nepodporovaný typ merania 5G NR ${hex_code(kind)}. Použite CSV." }
+    }
+    // A block spans 240 subcarriers. The measured center precedes SSRef
+    // by one subcarrier.
+    if !(std.f64.abs(real(b,32)? + real(b,40)? / 240.0 - hz.to_f64()) < 0.5) {
+        fail RomesError { message: "SSRef v meraní nesúhlasí s frekvenciou skenera 5G." }
+    }
+    block_array(b,160,n,128)?
+    let pilots = 160+n*128
+    let table = pilots + align8(block_count(b,pilots)?)
+    let length = block_count(b,table)?
+    block_array(b,table+4,length,32)?
+    let start = real(b,80)?
+    let keys = Map.new<u32,u64>()
+    let beams = Vec.new<Beam>()
+    for i in 0..n {
+        let x = 160+i*128
+        let id = dword(b,x)?
+        let index = keys.get(id) ?? beams.len()
+        if index == beams.len() {
+            keys.insert(id,index)
+            beams.push(Beam { id })
+        }
+        let part = component_id(word(b,x+6)?)?
+        let bit = 1u8 << part.to_u8()
+        // Duplicate descriptors describe the first beam in this snapshot.
+        if beams[index].parts & bit != 0 { continue }
+        if part == 0 {
+            let elapsed = (real(b,x+16)? - start)*1000.0
+            if !(elapsed >= 0.0 && elapsed < 1000.0) { fail RomesError { message: "Neplatný čas lúča 5G." } }
+            let ms = (at >> 32) + std.f64.trunc(elapsed).to_u64()
+            if ms > 4294967295 { fail RomesError { message: "Čas lúča 5G je mimo rozsahu." } }
+            let pci = word(b,x+4)?
+            let ssb = b[x+44]
+            if pci > 1007 || ssb >= 64 { fail RomesError { message: "Neplatné PCI alebo SSB v 5G." } }
+            beams[index].order = i.to_u32()
+            beams[index].ms = ms.to_u32()
+            beams[index].pci = pci
+            beams[index].ssb = ssb
+        }
+        let j = block_count(b,x+36)?
+        let next = if i+1 == n {length} else {block_count(b,x+164)?}
+        if next > length || next <= j || (next-j != 1 && next-j != 3) {
+            fail RomesError { message: "Neplatný rozsah čiastkových meraní 5G." }
+        }
+        let base = table+4+32*j
+        beams[index].parts = beams[index].parts | bit
+        if next-j == 3 && i+1 < n {
+            // ROMES exports the last component as one aggregate, even if
+            // the source block has two additional individual samples.
+            beams[index].paired = beams[index].paired | bit
+            beams[index].primary[part] = beam_signal(b,base,base+32)
+            beams[index].secondary[part] = beam_signal(b,base,base+64)
+        } else {
+            beams[index].primary[part] = beam_signal(b,base,base)
+        }
+    }
+    beams.sort_unstable_by { a,c =>
+        let left = scanner_bucket(a.id)
+        let right = scanner_bucket(c.id)
+        if left == right { c.order.cmp(a.order) } else { left.cmp(right) }
+    }
+    let first = s.nr.len()
+    for b0 in beams {
+        if b0.parts & 1 == 0 { fail RomesError { message: "Lúč 5G nemá meranie SSS." } }
+        let count = if b0.paired & 1 != 0 {2u64} else {1u64}
+        for step in 0..count {
+            let ms = b0.ms.to_u64()+step*20
+            if ms > 4294967295 { fail RomesError { message: "Čas 5G je mimo rozsahu." } }
+            if s.nr.len() >= 5000000 {
+                fail RomesError { message: "Príliš veľa meraní 5G. Rozdeľte jazdu na kratšie časti." }
+            }
+            s.nr.push(BeamRow {
+                ms: ms.to_u32(), id: b0.id/64, pci: b0.pci, ssb: b0.ssb,
+                levels: if step == 0 { b0.primary } else { b0.secondary }
+            })
+        }
+    }
+    if s.nr.len() != first {
+        s.scans.push(ScanRange {
+            at, hz, first: first.to_u32(), count: (s.nr.len()-first).to_u32(), full: false
+        })
+    }
+}
+test "NR components remain individually selectable" {
+    let codes = [5u16,6,7,4,9,8]
+    for i in 0..6 { assert component_id(codes[i])? == i }
+    assert (component_id(15) ?? 99) == 99
+}

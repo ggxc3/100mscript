@@ -5,27 +5,44 @@ use std::sync::LazyLock;
 
 pub(super) type Labels = Vec<(Frame, &'static Tunnel)>;
 
-#[derive(serde::Deserialize)]
 pub(super) struct Tunnel {
     pub name: String,
-    path: Vec<XY>,
-    #[serde(skip)]
+    path: Vec<blood::MapXY>,
     extent: Extent,
+}
+fn xy(p: blood::MapXY) -> XY {
+    (p.x, p.y)
 }
 
 static TUNNELS: LazyLock<Vec<Tunnel>> = LazyLock::new(|| {
     #[derive(serde::Deserialize)]
     struct Data {
-        tunnels: Vec<Tunnel>,
+        tunnels: Vec<ArchivePath>,
     }
-    let Data { mut tunnels } =
-        serde_json::from_slice(include_bytes!("../../../assets/tunely.json"))
-            .expect("validated tunnel layer");
-    for tunnel in &mut tunnels {
-        for &xy in &tunnel.path {
-            tunnel.extent.add(xy);
-        }
+    #[derive(serde::Deserialize)]
+    struct ArchivePath {
+        name: String,
+        path: Vec<XY>,
     }
+    let data: Data = serde_json::from_slice(include_bytes!("../../../assets/tunely.json"))
+        .expect("validated tunnel layer");
+    let mut tunnels: Vec<_> = data
+        .tunnels
+        .into_iter()
+        .filter_map(|t| {
+            let path: Vec<_> = t
+                .path
+                .into_iter()
+                .map(|(x, y)| blood::MapXY { x, y })
+                .collect();
+            let mut area = Extent::default().metric();
+            (blood::map_tunnel_bounds(&path, &mut area) != 0).then(|| Tunnel {
+                name: t.name,
+                path,
+                extent: area.into(),
+            })
+        })
+        .collect();
     tunnels.sort_by(|a, b| b.extent.span().total_cmp(&a.extent.span()));
     tunnels
 });
@@ -43,15 +60,8 @@ pub(super) fn hit(view: View, pt: Screen) -> Option<&'static Tunnel> {
     let mut distance = 8. / view.scale;
     let mut found = None;
     for tunnel in visible(view) {
-        for pair in tunnel.path.windows(2) {
-            let (a, b) = (pair[0], pair[1]);
-            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-            let f = (((xy.0 - a.0) * dx + (xy.1 - a.1) * dy) / (dx * dx + dy * dy)).clamp(0., 1.);
-            let d = (xy.0 - a.0 - f * dx).hypot(xy.1 - a.1 - f * dy);
-            if d < distance {
-                distance = d;
-                found = Some(tunnel);
-            }
+        if blood::map_tunnel_hit(&tunnel.path, xy.0, xy.1, &mut distance) != 0 {
+            found = Some(tunnel);
         }
     }
     found
@@ -62,7 +72,7 @@ pub(super) fn hit(view: View, pt: Screen) -> Option<&'static Tunnel> {
 pub(super) fn reserve(view: View, symbols: &mut basemap::Symbols) {
     for tunnel in visible(view) {
         for pair in tunnel.path.windows(2) {
-            if let Some((a, b)) = segment(view.extent(), pair[0], pair[1]) {
+            if let Some((a, b)) = segment(view.extent(), xy(pair[0]), xy(pair[1])) {
                 let (a, b) = (view.screen(a), view.screen(b));
                 let steps = (screen_distance(a, b) / 9.).ceil().max(1.) as usize;
                 for i in 0..=steps {
@@ -89,7 +99,7 @@ pub(super) fn paint(
         let mut best = None;
         let mut distance = f32::INFINITY;
         for pair in tunnel.path.windows(2) {
-            let Some((a, b)) = segment(clip, pair[0], pair[1]) else {
+            let Some((a, b)) = segment(clip, xy(pair[0]), xy(pair[1])) else {
                 continue;
             };
             let (a, b) = (view.screen(a), view.screen(b));
@@ -114,8 +124,8 @@ pub(super) fn paint(
         if let Some(path) = stroke.build() {
             w.paint_path(path, ink);
         }
-        for xy in [tunnel.path[0], tunnel.path[tunnel.path.len() - 1]] {
-            let at = view.screen(xy);
+        for portal in [tunnel.path[0], tunnel.path[tunnel.path.len() - 1]] {
+            let at = view.screen(xy(portal));
             if view.frame.contains(&at) {
                 w.dot(at, 4.7, p.bg, false);
                 w.dot(at, 3.4, ink, false);
@@ -170,63 +180,70 @@ pub(super) fn paint(
 // A display aid only. Never infer a missing GPS fix or a time from speed.
 // Two original neighbouring fixes have to bracket opposite portals.
 impl Tunnel {
-    // Search radius for a suggestion, not a coverage/filter threshold.
-    const NEAR: f64 = 250.;
-
     fn same_tunnel(&self, other: &Self) -> bool {
-        if self.name != other.name {
-            return false;
-        }
-        // Parallel bores often run in opposite directions and their mouths
-        // are offset. Match both ends, never the common name alone.
-        let tolerance = Self::NEAR.min(self.extent.span().min(other.extent.span()) / 2.);
-        let near = |a: XY, b: XY| (a.0 - b.0).hypot(a.1 - b.1) <= tolerance;
-        let (a, b) = (self.path[0], self.path[self.path.len() - 1]);
-        let (c, d) = (other.path[0], other.path[other.path.len() - 1]);
-        (near(a, c) && near(b, d)) || (near(a, d) && near(b, c))
+        blood::map_same_tunnel(
+            self.name.as_bytes(),
+            other.name.as_bytes(),
+            &self.path,
+            &other.path,
+            self.extent.span().min(other.extent.span()),
+        ) != 0
     }
 
     pub fn passes(&self, raw: &Raw) -> Vec<[(i64, usize); 2]> {
-        let mut passes = vec![];
+        let mut pairs = Vec::new();
         for tube in TUNNELS.iter().filter(|t| self.same_tunnel(t)) {
-            tube.collect_passes(raw, &mut passes);
+            tube.collect_passes(raw, &mut pairs);
         }
-        passes.sort_unstable();
-        passes.dedup_by_key(|[a, b]| (a.0, b.0));
-        passes
+        let n = blood::map_unique_passes(&mut pairs) as usize;
+        pairs[..n]
+            .iter()
+            .map(|p| [(p.start, p.a as usize), (p.end, p.b as usize)])
+            .collect()
     }
-
-    fn collect_passes(&self, raw: &Raw, passes: &mut Vec<[(i64, usize); 2]>) {
-        let mut previous = HashMap::new();
-        let last = self.path.len() - 1;
-        let portals = [
-            (self.path[0], self.path[1]),
-            (self.path[last], self.path[last - 1]),
-        ];
-        raw.visit(self.extent.pad(Self::NEAR), |i, p| {
-            let Some(ms) = p.time else { return };
-            let Some(side) = portals.iter().position(|&(door, inside)| {
-                let (dx, dy) = (p.east - door.0, p.north - door.1);
-                let axis = (inside.0 - door.0, inside.1 - door.1);
-                // Allow a metre for coordinate rounding right at the portal.
-                dx.hypot(dy) <= Self::NEAR && dx * axis.0 + dy * axis.1 <= axis.0.hypot(axis.1)
-            }) else {
-                return;
-            };
-            let Some((source, _)) = raw.at(i) else { return };
-            let Some((other, t, j)) = previous.insert((source, p.network), (side, ms, i)) else {
-                return;
-            };
-            if side == other || ms <= t {
-                return;
+    fn collect_passes(&self, raw: &Raw, pairs: &mut Vec<blood::MapPass>) {
+        let mut area = self.extent.metric();
+        blood::map_tunnel_search(&mut area);
+        let mut points = Vec::new();
+        raw.visit(area.into(), |i, p| {
+            if let Some(time) = p.time
+                && let Some((source, _)) = raw.at(i)
+            {
+                points.push(blood::MapPortal {
+                    x: p.east,
+                    y: p.north,
+                    time,
+                    source: source as u64,
+                    row: i as u64,
+                    network: measurements::network_id(p.network),
+                });
             }
-            // Even a GPS record outside the portal search must break a pair.
-            // Other networks can be interleaved in the same CSV.
-            if (j + 1..i).any(|k| raw.at(k).is_some_and(|(_, fix)| fix.network == p.network)) {
-                return;
-            }
-            passes.push([(t, j), (ms, i)]);
         });
+        let start = pairs.len();
+        pairs.resize(start + points.len(), Default::default());
+        let n = blood::map_passes(&points, &self.path, &mut pairs[start..]) as usize;
+        pairs.truncate(start + n);
+        // The small candidate list only covered the two portals. Check the
+        // intervening rows against the entire track in bounded batches.
+        let mut nets = [0u64; 256];
+        for pair in &mut pairs[start..] {
+            let mut rows = (pair.a as usize + 1..pair.b as usize)
+                .filter_map(|i| raw.at(i).map(|(_, p)| measurements::network_id(p.network)));
+            loop {
+                let mut n = 0;
+                for network in rows.by_ref().take(nets.len()) {
+                    nets[n] = network;
+                    n += 1;
+                }
+                if n == 0 {
+                    break;
+                }
+                pair.interrupted = blood::map_pass_interrupted(&nets[..n], pair.network);
+                if pair.interrupted != 0 || n < nets.len() {
+                    break;
+                }
+            }
+        }
     }
 }
 

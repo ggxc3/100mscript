@@ -11,21 +11,12 @@ enum Range {
 }
 impl Range {
     fn issue(self, field: &Field, cx: &App) -> Option<&'static str> {
-        let text = value(field, cx);
-        if matches!(self, Self::Milliseconds) {
-            return (!text.parse::<i64>().is_ok_and(|v| v >= 0))
-                .then_some("Zadajte celé číslo v milisekundách od nuly vyššie.");
-        }
-        if text.is_empty() && matches!(self, Self::OptionalLimit) {
-            return None;
-        }
-        let Ok(n) = parse_number(field, "", cx) else {
-            return Some("Zadajte číslo. Môžete použiť čiarku alebo bodku.");
-        };
-        match self {
-            Self::Positive if n <= 0. => Some("Hodnota musí byť väčšia ako nula."),
-            Self::OptionalLimit if n < 0. => Some("Zadajte nulu alebo kladné číslo."),
-            _ => None,
+        match engine::blood::editor_issue(value(field, cx).as_bytes(), self as u8) {
+            0 => None,
+            1 => Some("Zadajte číslo. Môžete použiť čiarku alebo bodku."),
+            2 => Some("Hodnota musí byť väčšia ako nula."),
+            3 => Some("Zadajte nulu alebo kladné číslo."),
+            _ => Some("Zadajte celé číslo v milisekundách od nuly vyššie."),
         }
     }
 }

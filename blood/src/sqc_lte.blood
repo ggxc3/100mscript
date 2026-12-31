@@ -1,0 +1,136 @@
+namespace measure
+
+fn pilot_average(b: [u8], p: u64, n: u64) -> i16 needs { GeoMath } {
+    if n == 0 { return 32767 }
+    let sum = 0.0
+    for i in 0..n {
+        let v = std.bytes.load_i16_le(b,p+i*8)
+        if v == 32767 || n == 1 { return v }
+        // Each stored unit is 0.01 dB. Average linear power before
+        // converting it back to integer centi-dB.
+        sum = sum + GeoMath.pow(10.0, v.to_f64()/1000.0)
+    }
+    std.f64.round(GeoMath.log10(sum/n.to_f64()) * 1000.0).to_i16()
+}
+fn lte_reference(v: i16) -> i16 { if v == 0 {32767} else {v} }
+fn read_lte_cells(b: [u8], mut rows: Vec<LteEntry>) needs { GeoMath } fails { RomesError } {
+    if dword(b,12)? != 0x30021 || dword(b,16)? != 0x4000111 {
+        fail RomesError { message: "Neznáma verzia záznamu LTE." }
+    }
+    let head = 32 + align8(block_count(b,32)?)
+    let count = block_count(b,head+8)?
+    if count > 504 { fail RomesError { message: "Neplatný počet LTE buniek." } }
+    block_array(b,head+16,count,96)?
+    let pilots = head+16+96*count
+    let length = block_count(b,pilots)?
+    block_array(b,pilots+8,length,8)?
+    for i in 0..count {
+        let x = head+16+i*96
+        let pci = dword(b,x)?
+        if pci > 503 { fail RomesError { message: "Neplatné LTE PCI $pci." } }
+        let id = dword(b,x+20)?
+        let index = block_count(b,x+12)?
+        let n = block_count(b,x+16)?
+        if index+n > length || n > 1024 {
+            fail RomesError { message: "Neplatný rozsah pilotov LTE." }
+        }
+        let signal = RadioLevels {
+            rsrp: lte_reference(std.bytes.load_i16_le(b,x+44)),
+            rsrq: lte_reference(std.bytes.load_i16_le(b,x+46)),
+            power: pilot_average(b,pilots+12+index*8,n),
+            sinr: pilot_average(b,pilots+14+index*8,n)
+        }
+        rows.push(LteEntry { id, pci: pci.to_u16(), signal })
+    }
+}
+fn read_ports(b: [u8], kind: u16, mut rows: Vec<LteEntry>) fails { RomesError } {
+    let p = 40u64
+    for mask in [0x1000u16,0x2000u16] {
+        if kind & mask != 0 { p = p+8+block_count(b,p)?*24 }
+    }
+    p = p+8+block_count(b,p)?*48
+    let count = block_count(b,p)?
+    block_array(b,p+8,count,64)?
+    let trailer = b.len() - (p+8+64*count)
+    if count > 4096 || (trailer != 8 && trailer != 28) {
+        fail RomesError { message: "Neznámy formát anténnych portov LTE." }
+    }
+    let seen = Set.new<u64>()
+    for i in 0..count {
+        let x = p+8+i*64
+        let pci = word(b,x+48)?
+        let id = dword(b,x)?
+        if pci > 503 { fail RomesError { message: "Neplatné LTE PCI $pci." } }
+        if seen.insert((id.to_u64()<<16) | pci.to_u64()) {
+            rows.push(LteEntry { id, pci, bw: word(b,x+6)? })
+        }
+    }
+}
+
+fn read_lte(mut s: Scanner, b: [u8], at: u64, hz: u64, kind: u16) needs { GeoMath } fails { RomesError } {
+    let rows = Vec.new<LteEntry>()
+    let full = match kind & 0xcfff {
+        0x43db => { read_lte_cells(b,mut rows)?
+            true
+        },
+        0x004b => { read_ports(b,kind,mut rows)?
+            false
+        },
+        _ => fail RomesError { message: "Nepodporovaný typ merania LTE ${hex_code(kind)}. Použite CSV." },
+    }
+    if rows.len()+s.lte.len() > 5000000 || s.scans.len() >= 2000000 {
+        fail RomesError { message: "Záznam LTE je príliš veľký. Rozdeľte jazdu na kratšie časti." }
+    }
+    // A full empty observation still deactivates every previous pilot.
+    s.scans.push(ScanRange { at, hz, first: s.lte.len().to_u32(), count: rows.len().to_u32(), full })
+    rows.reverse()
+    rows.sort_by_key { r => scanner_bucket(r.id) }
+    s.lte.append_move(move rows)
+}
+
+fn latest_flag(events: [Indication], at: u64) -> u8 {
+    let lo = 0u64
+    let hi = events.len()
+    while lo < hi {
+        let i = (hi+lo)/2
+        if events[i].at <= at { lo = i+1 } else { hi = i }
+    }
+    // A sample before the first SIB uses the last available indication.
+    if lo > 0 { events[lo-1].flag } else { events[events.len()-1].flag }
+}
+
+fn lte_update(mut s: Scanner, scan: ScanRange, row: LteEntry) -> Option<LteFrame> {
+    let cell = CellId { hz: scan.hz, id: row.id, pci: row.pci }
+    let state = s.known.get(cell) ?? LteState {}
+    if scan.full {
+        state.signal = row.signal
+        state.last = scan.at
+    } else { state.bw = row.bw }
+    let signal = state.signal
+    let flag = 3u8 // no SIB indication available
+    if state.last == 0 || state.last != (s.latest.get(scan.hz) ?? 0) {
+        signal.power = 32767
+        signal.sinr = 32767
+        state.bw = 0
+        flag = 0
+    } else if s.indications.get_view(cell) is .Some(events) {
+        flag = latest_flag(events.view_of(),scan.at)
+    }
+    s.known.insert(cell,state)
+    let frame = LteFrame { ms: (scan.at >> 32).to_u32(), cell, signal, bw: state.bw, flag }
+    if s.previous is .Some(prev) && prev == frame { return .None }
+    s.previous = .Some(frame)
+    .Some(frame)
+}
+test "SIB history and linear centi-dB mean" {
+    let events = [Indication { at: 300,flag: 1 },Indication { at: 400,flag: 2 }]
+    assert latest_flag(events,200) == 2
+    assert latest_flag(events,300) == 1
+    assert latest_flag(events,399) == 1
+    assert latest_flag(events,400) == 2
+    provide { GeoMath } {
+        let b = [0u8,0,0,0,0,0,0,0,232,3]
+        assert pilot_average(b,0,2) == 740
+        assert pilot_average(b,0,0) == 32767
+    }
+}

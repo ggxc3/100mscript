@@ -1,0 +1,157 @@
+namespace panel
+
+// Select recordings by their index in the caller's arrays. File handles,
+// binary measurement data and the user's column dictionaries stay in JS.
+@derive(std.Json)
+struct Track {
+    group: u8, index: u64, tech: str, mapping: str, physical: bool
+}
+fn tracks(j: Form) -> str {
+    let list = Vec.new<Track>()
+    for i in 0..j.main.len() {
+        let s = j.main[i]
+        if j.task == "frequencies" {
+            for radio in s.scanners {
+                let key = if s.sqc { radio.clone() } else { s.tech.clone() }
+                if s.sqc && s.tech != "both" && s.tech != key { continue }
+                let tech = if key == "lte" { "lte" } else if key == "5g" { "5g_sa" } else { "" }
+                list.push(Track { group:0,index:i,tech,mapping:key,physical:!s.sqc && s.hz.len() > 0 })
+            }
+        } else {
+            let legacy = j.task == "zones"
+            let tech = if !legacy { j.p.tech.clone() } else if !s.sqc { "" }
+                       else if stream(j.p) == "lte" { "lte" } else { "5g_sa" }
+            let key = if legacy { "legacy" } else { j.p.tech.clone() }
+            list.push(Track { group:0,index:i,tech,mapping:key,physical:false })
+        }
+    }
+    if uses_anchor(j.task,j.p.tech,j.p.mobile) {
+        let same = embedded(j)
+        let n = if same { j.main.len() } else { j.lte.len() }
+        for i in 0..n {
+            list.push(Track { group:if same { 0 } else { 1 },index:i,tech:"lte",mapping:"anchor",physical:false })
+        }
+    }
+    if j.task == "areaReport" {
+        for i in 0..j.gsm.len() {
+            list.push(Track { group:2,index:i,tech:"gsm",mapping:if j.p.gsmSch { "SCHPower" } else { "" },physical:false })
+        }
+    }
+    std.json.encode(list)
+}
+
+fn infer(j: Form) -> str {
+    let tech = j.p.tech.clone()
+    let scan = j.p.stream.clone()
+    if !protocol(j.task) && !j.p.explicitTech && j.task != "zones" && j.task != "frequencies" &&
+       j.main.len() > 0 && j.main[0].scanners.len() > 0 {
+        let first = j.main[0].scanners[0]
+        if first == "lte" || first == "gsm" { tech = first.clone() }
+        else if first == "5g" { tech = "5g_sa" }
+    }
+    if j.task == "zones" {
+        let lte = true
+        let nr = true
+        for s in j.main {
+            if !s.sqc { continue }
+            lte = lte && includes_lte(s)
+            nr = nr && s.scanners.contains("5g")
+        }
+        if !(scan == "lte" && lte) && !(scan == "5g" && nr) {
+            scan = if lte || !nr { "lte" } else { "5g" }
+        }
+    }
+    let pair: Vec<str> = [tech,scan]
+    std.json.encode(pair)
+}
+
+@derive(std.Json)
+struct PairField { field: str, selected: str, keys: Vec<str> }
+fn paired(r: PairField) -> i64 {
+    if !r.selected.ends_with(r.field) || r.selected.len() < 4 { return -2 }
+    let base = std.text.strip_suffix(r.selected,r.field) ?? return -2
+    let target = if r.field == "rsrp" { "sinr" } else { "rsrp" }
+    let key = "${base}${target}"
+    for i in 0..r.keys.len() { if r.keys[i] == key { return i.to_i64() } }
+    -1
+}
+
+@derive(std.Json)
+struct MapLayer { name: str, mcc: str, mnc: str, combined: bool }
+@derive(std.Json)
+struct Book {
+    scope: str, choice: str, stage: str, current: i64, coverage: bool,
+    layers: Vec<MapLayer>, totals: Vec<str>, stats: Vec<MapLayer>
+}
+@derive(std.Json)
+struct Page { index:i64, stage:str, series:bool }
+
+fn pages(b: Book) -> str {
+    let plan = Vec.new<Page>()
+    if b.choice == "off" || b.layers.len() == 0 { return "[]" }
+    if b.choice == "current" {
+        plan.push(Page { index:if b.stage == "raw" { -1 } else { b.current },stage:b.stage.clone(),series:false })
+        return std.json.encode(plan)
+    }
+    let stage = if b.stage == "both" { "both" } else { "results" }
+    if b.coverage {
+        for name in b.totals {
+            if b.scope != "any_network" {
+                for network in b.stats {
+                    if network.name != name { continue }
+                    for i in 0..b.layers.len() {
+                        let l = b.layers[i]
+                        if l.name == name && l.mcc == network.mcc && l.mnc == network.mnc {
+                            plan.push(Page { index:i.to_i64(),stage:stage.clone(),series:true })
+                            break
+                        }
+                    }
+                }
+            }
+            if b.scope != "operators" {
+                for i in 0..b.layers.len() {
+                    if b.layers[i].name == name && b.layers[i].combined {
+                        plan.push(Page { index:i.to_i64(),stage:stage.clone(),series:true })
+                        break
+                    }
+                }
+            }
+        }
+    } else {
+        for i in 0..b.layers.len() {
+            plan.push(Page { index:i.to_i64(),stage:stage.clone(),series:true })
+        }
+    }
+    if b.stage == "raw" { plan.push(Page { index:-1,stage:"raw",series:false }) }
+    std.json.encode(plan)
+}
+
+@derive(std.Json)
+struct OutputFilename { clean: str, extension: str, given: bool, inputs: Vec<str>, normalized: str }
+fn output_name(r: OutputFilename) -> str fails { Invalid } {
+    let valid = r.clean.len() > 0 && r.clean.byte(0) != 46
+    for i in 0..r.clean.len() {
+        let c = r.clean.byte(i)
+        if c < 32 || c == 92 || c == 47 || c == 63 || c == 60 || c == 62 ||
+           c == 58 || c == 42 || c == 124 || c == 34 { valid = false }
+    }
+    required(valid,"Zvoľte platný názov bez cesty a špeciálnych znakov.")?
+    let name = if r.given { r.clean.clone() } else { "${r.clean}.${r.extension}" }
+    required(name.len() <= 255,"Zvoľte kratší názov súboru.")?
+    required(!r.inputs.contains(r.normalized),"Názov „$name“ patrí vstupu. Zvoľte iný názov kópie.")?
+    std.json.encode(name)
+}
+
+fn basic(keys: [str]) -> str {
+    let ids = Vec.new<u64>()
+    for i in 0..keys.len() {
+        for item in ["id","technology","mcc","mnc","latitude","longitude","xsjtsk","ysjtsk","rsrp",
+                     "sinr","frequency","ssref","pci","zones","inside","outside","scope","kodobec"] {
+            if item == keys[i] {
+                ids.push(i)
+                break
+            }
+        }
+    }
+    std.json.encode(ids)
+}

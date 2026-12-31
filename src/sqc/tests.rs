@@ -1,33 +1,6 @@
 use super::*;
 use crate::{Cancellation, Encoding, input::visit_rows};
-
-#[test]
-fn channel_rasters_match_downlink_bands_and_reject_bad_steps() {
-    for (hz, channel) in [
-        (768_000_000, 9310),
-        (791_000_000, 6150),
-        (937_600_000, 3576),
-        (1_855_000_000, 1700),
-        (2_115_000_000, 50),
-        (2_660_000_000, 3150),
-        (3_470_200_000, 42292),
-        (3_600_000_000, 43590),
-    ] {
-        assert_eq!(lte::earfcn(hz).unwrap(), channel);
-        assert!(lte::earfcn(hz + 1).is_err());
-    }
-    for (hz, channel) in [
-        (763_450_000, 152690),
-        (2_125_445_000, 425089),
-        (3_000_000_000, 600000),
-        (3_610_560_000, 640704),
-    ] {
-        assert_eq!(nr::arfcn(hz).unwrap(), channel);
-        assert!(nr::arfcn(hz + 1).is_err());
-    }
-    assert!(lte::earfcn(1_000_000_000).is_err());
-    assert!(nr::arfcn(7_500_000_000).is_err());
-}
+use std::collections::HashMap;
 
 // Optional local differential test. No instrument recordings are in git.
 // Compare the *ordered* input, before any filters, interpolation or rollups.

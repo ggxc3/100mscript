@@ -1,0 +1,166 @@
+namespace measure
+
+// RSCMD is little endian. Do not trust lengths, table counts or offset chains
+// from the decompressed recording. All indexing below uses checked u64 offsets.
+struct RomesError { message: str }
+const LTE_DEVICE: u16 = 8013
+const NR_DEVICE: u16 = 8025
+const RECEIVER: u16 = 1000
+
+fn block_check(b: [u8], p: u64, n: u64) fails { RomesError } {
+    if p > b.len() || n > b.len() - p { fail RomesError { message: "Neúplný blok ROMES." } }
+}
+fn word(b: [u8], p: u64) -> u16 fails { RomesError } {
+    block_check(b,p,2)?
+    std.bytes.load_u16_le(b,p)
+}
+fn dword(b: [u8], p: u64) -> u32 fails { RomesError } {
+    block_check(b,p,4)?
+    std.bytes.load_u32_le(b,p)
+}
+fn real(b: [u8], p: u64) -> f64 fails { RomesError } {
+    block_check(b,p,8)?
+    std.f64.from_bits(std.bytes.load_u64_le(b,p))
+}
+fn block_count(b: [u8], p: u64) -> u64 fails { RomesError } {
+    let n = dword(b,p)?.to_u64()
+    if n > b.len() { fail RomesError { message: "Neplatná dĺžka v zázname ROMES." } }
+    n
+}
+fn block_array(b: [u8], p: u64, n: u64, stride: u64) fails { RomesError } {
+    if p > b.len() || n > (b.len()-p)/stride {
+        fail RomesError { message: "Neúplná tabuľka v zázname ROMES." }
+    }
+}
+fn align8(n: u64) -> u64 { (n+7)/8*8 }
+fn hex_code(n: u16) -> str {
+    let s = std.text.Builder.from_str("0x")
+    s.push_hex(n.to_u64(),0,.Lower)
+    s.finish()
+}
+
+@export("measure_scanner_prefix")
+pub fn scanner_prefix(b: [u8], available: u64) -> u64 {
+    if b.len() < 8 || std.bytes.load_u16_le(b,0) != 0xaffe { return 0 }
+    let n = std.bytes.load_u32_le(b,4).to_u64()
+    if n < 16 || n > 16777216 || n % 4 != 0 || n > available { return 0 }
+    n
+}
+
+@repr(C) @derive(Copy)
+pub struct ScannerInfo {
+    year: u16, month: u16, day: u16, hour: u16, minute: u16, second: u16, ms: u16,
+    gps: u16, lte: u16, nr: u16
+}
+fn read_header(b: [u8], mut devices: Vec<u16>, mut info: ScannerInfo) fails { RomesError } {
+    if dword(b,0)? != 0xaffe || dword(b,8)? != 0x900f0514 || dword(b,12)? != 0x9655c121 {
+        fail RomesError { message: "Nepodporovaná verzia záznamu ROMES. Použite export CSV." }
+    }
+    let count = block_count(b,24)?
+    if count > 256 || block_count(b,16)? != count*48 {
+        fail RomesError { message: "Neznáma tabuľka zariadení ROMES." }
+    }
+    devices.clear()
+    info.gps = 0
+    info.lte = 0
+    info.nr = 0
+    for i in 0..count {
+        let p = 28+i*48
+        if dword(b,p)? != 48 { fail RomesError { message: "Neznámy formát zariadenia ROMES." } }
+        let device = word(b,p+8)?
+        devices.push(device)
+        if device == RECEIVER { info.gps = info.gps + 1 }
+        if device == LTE_DEVICE { info.lte = info.lte + 1 }
+        if device == NR_DEVICE { info.nr = info.nr + 1 }
+    }
+    if b.len() < 184 { fail RomesError { message: "Chýba čas začiatku SQC." } }
+    let t = b.len()-184
+    if t < 28+count*48 { fail RomesError { message: "Neúplná hlavička zariadení ROMES." } }
+    info.year = word(b,t)?
+    info.month = word(b,t+2)?
+    info.day = word(b,t+6)?
+    info.hour = word(b,t+8)?
+    info.minute = word(b,t+10)?
+    info.second = word(b,t+12)?
+    info.ms = word(b,t+14)?
+    if info.ms >= 1000 { fail RomesError { message: "Neplatné milisekundy v hlavičke SQC." } }
+}
+@export("measure_scanner_check")
+pub fn scanner_check(info: ScannerInfo, device: u16, mut err: [u8]) -> u64 {
+    let count = if device == LTE_DEVICE { info.lte } else { info.nr }
+    let label = if device == LTE_DEVICE { "LTE" } else { "5G NR" }
+    if count == 0 { return copy_text("V SQC chýba skener $label. Vyberte inú technológiu alebo meranie.",mut err) }
+    if info.gps != 1 || count != 1 {
+        return copy_text("SQC musí obsahovať jeden GPS prijímač a jeden skener $label. Pri inej zostave použite CSV.",mut err)
+    }
+    0
+}
+
+// TS 36.101 §5.7.3. Keep the old band boundaries, including the B28 / B20
+// overlap and the 3.6 GHz transition between B42 and B43.
+fn lte_channel(hz: u64) -> u64 fails { RomesError } {
+    let mhz = hz/1000000
+    let pair: (u64,u64) =
+        if mhz >= 758 && mhz < 791 { (758,9210) }
+        else if mhz >= 791 && mhz < 821 { (791,6150) }
+        else if mhz >= 925 && mhz < 960 { (925,3450) }
+        else if mhz >= 1805 && mhz < 1880 { (1805,1200) }
+        else if mhz >= 2110 && mhz < 2170 { (2110,0) }
+        else if mhz >= 2620 && mhz < 2690 { (2620,2750) }
+        else if mhz >= 3400 && mhz < 3600 { (3400,41590) }
+        else if mhz >= 3600 && mhz < 3800 { (3600,43590) }
+        else { fail RomesError { message: "Nerozpoznané pásmo LTE pri $hz Hz. Použite CSV s EARFCN." } }
+    if hz%100000 != 0 { fail RomesError { message: "Frekvencia LTE $hz Hz neleží na rastri EARFCN." } }
+    pair.1 + (hz - pair.0*1000000)/100000
+}
+// TS 38.104 §5.4.2.1, FR1.
+fn nr_channel(hz: u64) -> u64 fails { RomesError } {
+    if hz < 3000000000 && hz%5000 == 0 { return hz/5000 }
+    if hz >= 3000000000 && hz < 7125000000 && (hz - 3000000000)%15000 == 0 {
+        return 600000 + (hz - 3000000000)/15000
+    }
+    fail RomesError { message: "Nepodporovaná frekvencia 5G NR $hz Hz. Použite CSV s NR-ARFCN." }
+}
+fn scanner_channel(hz: u64, nr: u8) -> u64 {
+    if nr == 1 { nr_channel(hz) ?? std.u64.MAX } else { lte_channel(hz) ?? std.u64.MAX }
+}
+
+fn read_channels(b: [u8], mut channels: Vec<u64>) fails { RomesError } {
+    let n = block_count(b,40)?
+    block_array(b,72,n,256)?
+    channels.clear()
+    for i in 0..n {
+        let hz = real(b,72+i*256)?
+        let rounded = std.f64.round(hz)
+        if !(hz >= 1.0 && hz <= 100000000000.0 && std.f64.abs(hz - rounded) < 0.001) {
+            fail RomesError { message: "Neplatná frekvencia skenera ROMES." }
+        }
+        channels.push(rounded.to_u64())
+    }
+}
+test "frame sizes and scanner raster edges" {
+    assert scanner_prefix("",0) == 0
+    assert hex_code(7) == "0x7"
+    assert hex_code(0x43db) == "0x43db"
+    assert scanner_channel(791000000,0) == 6150
+    assert scanner_channel(791000001,0) == std.u64.MAX
+    assert scanner_channel(3000000000,1) == 600000
+    assert scanner_channel(7125000000,1) == std.u64.MAX
+}
+
+test "LTE and 5G downlink channel bands reject off-raster input" {
+    let lte = [768000000u64,791000000,937600000,1855000000,2115000000,2660000000,3470200000,3600000000]
+    let channels = [9310u64,6150,3576,1700,50,3150,42292,43590]
+    for i in 0..8 {
+        assert scanner_channel(lte[i],0) == channels[i]
+        assert scanner_channel(lte[i]+1,0) == std.u64.MAX
+    }
+    let nr = [763450000u64,2125445000,3000000000,3610560000]
+    let nr_codes = [152690u64,425089,600000,640704]
+    for i in 0..4 {
+        assert scanner_channel(nr[i],1) == nr_codes[i]
+        assert scanner_channel(nr[i]+1,1) == std.u64.MAX
+    }
+    assert scanner_channel(1000000000,0) == std.u64.MAX
+    assert scanner_channel(7500000000,1) == std.u64.MAX
+}

@@ -18,51 +18,51 @@ impl CsvHeader {
         }
     }
 
-    fn from_record(row: &StringRecord, extended: bool, file: usize) -> Result<Self> {
+    fn from_record(row: &csv::StringRecord, extended: bool, file: usize) -> Result<Self> {
         let names = row.iter().map(str::to_owned).collect::<Vec<_>>();
-        let mut normal = names.len();
-        if extended {
-            let suffix: &[&str] = if file == 0 {
-                &[
-                    "Networks_measured",
-                    "Networks_outside",
-                    "Networks_inside",
-                    "Scope",
-                ]
-            } else {
-                &["KOD_OBEC", "Scope"]
-            };
-            normal = normal
-                .checked_sub(suffix.len())
-                .context("Neúplná hlavička pokrytia.")?;
-            ensure!(names[normal..] == *suffix, "Neznáma hlavička pokrytia.");
-        }
+        let normal = if extended {
+            let labels = ColumnNames::new(&names);
+            match blood::output_header(&labels.data, &labels.ends, (file != 0) as u8) {
+                -1 => bail!("Neúplná hlavička pokrytia."),
+                -2 => bail!("Neznáma hlavička pokrytia."),
+                n => n as usize,
+            }
+        } else {
+            names.len()
+        };
         Ok(Self { names, normal })
     }
 
-    fn selection(&self, c: &Config, i: usize) -> Result<Vec<usize>> {
+    fn selection(&self, c: &Config, i: usize) -> Result<Vec<u64>> {
         let labels = self.columns(c.coverage_export);
-        let Some(chosen) = c.output_columns.for_task(c.task())[i] else {
-            return Ok((0..labels.len()).collect());
-        };
-        ensure!(
-            !chosen.is_empty(),
-            "Pre súbor č. {} vyberte aspoň jeden stĺpec.",
-            i + 1
-        );
-        let mut names = HashSet::new();
-        for name in chosen {
-            ensure!(names.insert(name), "Stĺpec „{name}“ je vybraný dvakrát.");
-            ensure!(
-                labels.contains(name),
-                "Výstup č. {} neobsahuje stĺpec „{name}“.",
-                i + 1
-            );
+        let chosen = c.output_columns.for_task(c.task())[i].as_deref();
+        let mut table = ColumnNames::new(labels);
+        for name in chosen.unwrap_or_default() {
+            table.push(name);
         }
-        Ok(labels
+        let mut keep = vec![0; labels.len()];
+        let status = blood::output_selection(
+            &table.data,
+            &table.ends,
+            labels.len() as u64,
+            chosen.is_some() as u8,
+            &mut keep,
+        );
+        match status {
+            0 => {}
+            1 => bail!("Pre súbor č. {} vyberte aspoň jeden stĺpec.", i + 1),
+            n => {
+                let name = &chosen.expect("explicit output columns")[((n - 2) / 2) as usize];
+                if n % 2 == 0 {
+                    bail!("Stĺpec „{name}“ je vybraný dvakrát.")
+                }
+                bail!("Výstup č. {} neobsahuje stĺpec „{name}“.", i + 1)
+            }
+        }
+        Ok(keep
             .iter()
             .enumerate()
-            .filter_map(|(j, name)| names.contains(name).then_some(j))
+            .filter_map(|(j, &k)| (k != 0).then_some(j as u64))
             .collect())
     }
 }
@@ -111,10 +111,34 @@ pub(super) fn project(
         // Preserve the initial empty line expected by existing ROMES workflows.
         target.write_all(b"\n")?;
     }
-    let mut writer = csv::WriterBuilder::new()
-        .delimiter(b';')
-        .from_writer(target);
-    writer.write_record(selection.iter().map(|&i| hdr.names[i].as_bytes()))?;
+    let mode = if draft && coverage {
+        match scope {
+            CoverageExport::Operators => 1,
+            CoverageExport::AnyNetwork => 2,
+            CoverageExport::Both => 0,
+        }
+    } else {
+        0
+    };
+    let mut writer = std::io::BufWriter::new(target);
+    let mut ends = vec![0; hdr.names.len()];
+    let mut bytes = vec![];
+    let mut write = |row: &csv::ByteRecord, mode: u8| -> Result<()> {
+        // csv::Reader checks the column count against its header. Each
+        // selected byte can be quoted at most twice, plus delimiters.
+        for (i, end) in ends.iter_mut().enumerate() {
+            *end = row.range(i).context("Chýba rozsah pokrytia.")?.end as u64;
+        }
+        let capacity = 2 * row.as_slice().len() + 3 * selection.len() + 3;
+        if bytes.len() < capacity {
+            bytes.resize(capacity, 0);
+        }
+        let n = blood::output_row(row.as_slice(), &ends, &selection, mode, &mut bytes);
+        ensure!(n != u64::MAX, "Chýba rozsah pokrytia.");
+        writer.write_all(&bytes[..n as usize])?;
+        Ok(())
+    };
+    write(reader.byte_headers()?, 0)?;
     let mut row = csv::ByteRecord::new();
     let mut n = 0usize;
     while reader.read_byte_record(&mut row)? {
@@ -122,15 +146,7 @@ pub(super) fn project(
             stop.check()?;
         }
         n += 1;
-        if draft && coverage {
-            let kind = row
-                .get(hdr.names.len() - 1)
-                .context("Chýba rozsah pokrytia.")?;
-            if !scope.includes(kind != b"operator") {
-                continue;
-            }
-        }
-        writer.write_record(selection.iter().map(|&i| &row[i]))?;
+        write(&row, mode)?;
     }
     writer.flush()?;
     Ok(())
@@ -167,5 +183,28 @@ impl Files {
             }
         }
         Ok(())
+    }
+}
+#[test]
+fn projected_cells_are_byte_identical_to_the_original_csv_writer() {
+    for values in [
+        vec![""],
+        vec!["", ""],
+        vec!["", "entry", "ž;ž", "quoted\"value", "\n", "\r", "\r\n", ""],
+        vec!["\",", "\t\n", "  padded  ", " ; "],
+    ] {
+        let row = ColumnNames::from_iter(values.iter().copied());
+        let indices: Vec<_> = (0..values.len() as u64).collect();
+        let mut bytes = vec![0; 2 * row.data.len() + 3 * values.len() + 3];
+        let n = blood::output_row(&row.data, &row.ends, &indices, 0, &mut bytes);
+        let mut csv = csv::WriterBuilder::new()
+            .delimiter(b';')
+            .from_writer(Vec::new());
+        csv.write_record(&values).unwrap();
+        assert_eq!(
+            &bytes[..n as usize],
+            csv.into_inner().unwrap(),
+            "{values:?}"
+        );
     }
 }

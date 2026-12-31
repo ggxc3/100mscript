@@ -4,6 +4,7 @@ import argparse
 import csv
 import json
 import mmap
+import os
 from pathlib import Path
 import platform
 import shutil
@@ -45,7 +46,7 @@ def embedded_freemap(desktop):
         require(tunnels and app.find(tunnels) >= 0, "Missing tunnel overlay")
 
 
-def examples(exe, root, version):
+def examples(exe, root, version, wine=None):
     # Legacy installation folders must not change a new job.
     work = root / "clean"
     work.mkdir()
@@ -55,7 +56,8 @@ def examples(exe, root, version):
     shutil.copytree(root / "examples", work / "examples")
 
     def execute(*args):
-        p = subprocess.run([exe, *args], cwd=work, capture_output=True, timeout=30)
+        cmd = [wine, exe, *args] if wine else [exe, *args]
+        p = subprocess.run(cmd, cwd=work, capture_output=True, timeout=30)
         require(p.returncode == 0, p.stderr.decode("utf-8", errors="replace"))
         return p.stdout
 
@@ -67,7 +69,11 @@ def examples(exe, root, version):
     require([(r["mcc"], r["mnc"]) for r in stats] == [(231, i) for i in (1, 2, 3, 6)], stats)
     require((stats[0]["technology"], stats[0]["outside_percent"], stats[0]["inside_percent"]) ==
             ("5G NSA", 40, 20), stats[0])
-    with (work / coverage["zones_file"]).open(newline="", encoding="utf-8") as f:
+
+    def output(name):
+        return work / (name.replace("\\", "/") if wine else name)
+
+    with output(coverage["zones_file"]).open(newline="", encoding="utf-8") as f:
         rows = [r for r in csv.DictReader(f, delimiter=";") if r["MNC"] == "1"]
         require([r["5G NR"] for r in rows] == ["yes", "no", "no", "no", "yes"], rows)
         require([(r["SSS-RSRP"], r["SSS-SINR"], r["RSRP"], r["SINR"])
@@ -92,7 +98,7 @@ def examples(exe, root, version):
     freq = json.loads(execute("examples/frekvencie.json"))
     require(freq["corrected_mnc"] == 1 and freq["exported_rows"] == 6, freq)
     for name in ("frequency_lte_file", "frequency_5g_file"):
-        with (work / freq[name]).open(newline="", encoding="utf-8") as f:
+        with output(freq[name]).open(newline="", encoding="utf-8") as f:
             require(next(f) == "\n", name)
             rows = list(csv.DictReader(f, delimiter=";"))
             require(len(rows) == 3 and all(r["Operator_sedi_BW"] == "yes" for r in rows), rows)
@@ -115,6 +121,8 @@ def check(windows):
         root = Path(tmp)
         with zipfile.ZipFile(path) as z:
             require(z.testzip() is None, "Damaged archive")
+            require(z.read("Blood-LICENSE.txt") == (ROOT / "assets/Blood-LICENSE.txt").read_bytes(),
+                    "Blood notices missing from package")
             csv_files = {name for name in z.namelist() if name.lower().endswith(".csv")}
             require(csv_files == {"examples/meranie_lte.csv", "examples/meranie_5g.csv"},
                     "Only the two synthetic CSVs belong in a release")
@@ -140,10 +148,11 @@ def check(windows):
         expected = {"AKO_ZACAT.txt", "meranie_5g.csv", "meranie_lte.csv",
                     "pokrytie.json", "zony.json", "frekvencie.json"}
         require({f.name for f in (root / "examples").iterdir()} == expected, "Unexpected example set")
-        if windows and sys.platform != "win32":
+        wine = os.environ.get("MEASURE_WINE") if windows and sys.platform != "win32" else None
+        if windows and sys.platform != "win32" and not wine:
             print(f"{path.name}: ZIP, PE, offline Freemap and resources passed. Windows execution skipped on this host.")
         else:
-            examples(exe, root, version)
+            examples(exe, root, version, wine)
             print(f"{path.name}: archive, offline Freemap, resources, CLI, three example exports and explicit filters passed.")
 
 

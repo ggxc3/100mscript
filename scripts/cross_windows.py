@@ -171,9 +171,9 @@ def main():
             patch = f'\n[patch.crates-io]\n{RENDERER} = {{ path = "{RENDERER}" }}\n'
         else:
             env["GPUI_SHADERS_DIR"] = str(Path(env["GPUI_SHADERS_DIR"]).resolve(strict=True))
-        for folder in ("src", "assets"):
+        for folder in ("src", "assets", "blood", "web"):
             (work / folder).symlink_to(ROOT / folder, target_is_directory=True)
-        for file in ("Cargo.lock", "build.rs"):
+        for file in ("Cargo.lock", "build.rs", "workspace.blood"):
             shutil.copyfile(ROOT / file, work / file)
         (work / "Cargo.toml").write_text((ROOT / "Cargo.toml").read_text() + patch)
         subprocess.run(["cargo", "build", "--release", "--offline", "--bins", "--target", TARGET],

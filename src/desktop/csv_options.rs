@@ -62,9 +62,18 @@ impl Selection {
     // A map view suggests a preset when opening Export. Keep an explicit
     // export choice for this calculation, even when exploring other layers.
     pub fn prepare_export(&mut self) {
-        if !self.manual {
-            self.change_scope(self.suggested.unwrap_or_default());
-        }
+        let scope = engine::blood::editor_scope(
+            self.scope as u8,
+            self.manual.into(),
+            self.suggested.unwrap_or_default() as u8,
+        );
+        self.change_scope(
+            [
+                CoverageExport::Operators,
+                CoverageExport::AnyNetwork,
+                CoverageExport::Both,
+            ][scope as usize],
+        );
     }
 
     pub fn save_label(&self) -> &'static str {
@@ -91,61 +100,20 @@ impl Selection {
         let cols = self.columns(i);
         let essential = |name: &str| {
             let key = engine::token(&searchable(name));
-            if i == 0 && !self.signals.is_empty() {
-                if self.signals.iter().any(|k| k == name) {
-                    return true;
-                }
-                if key.ends_with("rsrp") || key.ends_with("sinr") {
-                    return false;
-                }
-            }
-            if i == 1
-                && self.scope == CoverageExport::AnyNetwork
-                && matches!(key.as_str(), "mcc" | "mnc")
-            {
-                return false;
-            }
-            matches!(
-                key.as_str(),
-                "id" | "zona"
-                    | "usek"
-                    | "technology"
-                    | "mcc"
-                    | "mnc"
-                    | "scope"
-                    | "latitude"
-                    | "longitude"
-                    | "lat"
-                    | "lon"
-                    | "pocetobyv"
-                    | "kodobec"
-                    | "frequency"
-                    | "pci"
-                    | "gsmdbm"
-                    | "generated"
-                    | "frekvenciahz"
-                    | "technologia"
-                    | "zonalatitude"
-                    | "zonalongitude"
-                    | "useklatitude"
-                    | "useklongitude"
-                    | "networksmeasured"
-                    | "operatorsedi"
-                    | "operatorsedibw"
-                    | "outside"
-                    | "inside"
-                    | "zones"
-                    | "missing"
-                    | "outsidepercent"
-                    | "insidepercent"
-                    | "residents"
-                    | "residentsoutsidepercent"
-                    | "residentsinsidepercent"
-                    | "networksoutside"
-                    | "networksinside"
-            ) || name.starts_with("RSRP ")
-                || key.ends_with("rsrp")
-                || key.ends_with("sinr") && key != "usesinr"
+            let signal = if self.signals.is_empty() {
+                0
+            } else if self.signals.iter().any(|k| k == name) {
+                2
+            } else {
+                1
+            };
+            engine::blood::editor_basic(
+                name.as_bytes(),
+                key.as_bytes(),
+                i as u8,
+                signal,
+                (self.scope == CoverageExport::AnyNetwork).into(),
+            ) != 0
         };
         let hide = cols
             .iter()

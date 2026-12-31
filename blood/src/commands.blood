@@ -1,0 +1,112 @@
+namespace measure
+
+fn slug(t: u8) -> str {
+    if t == GSM { "gsm" } else if t == LTE { "lte" } else if t == SA { "5g_sa" } else { "5g_nsa" }
+}
+
+// The host handles platform-specific paths, extension replacement, following
+// symbolic links, file dialogs and atomic renames. Names are identical in
+// WASI, desktop preview, the eventual destination and the CLI.
+@repr(C) @derive(Copy)
+pub struct Filename {
+    task: u8, tech: u8, mobile: u8, sqc: u8, db: u8
+}
+fn named_suffix(c: Filename, raw: str, index: u8) -> str {
+    if index == 2 {
+        let kind = if c.task == JOB_POINTS { "stanovistia" } else if c.db != 0 { "obec_db" } else { "obec" }
+        return "_protokol_${kind}_${slug(c.tech)}.xlsx"
+    }
+    let ext = if c.task == JOB_FREQUENCIES {
+        if index == 0 { "frequencies_5g" } else { "frequencies_lte" }
+    } else if index == 0 { "zones" } else { "stats" }
+    let tail = trimmed(raw)
+    if tail.len() > 0 && !tail.starts_with("_") { tail = "_$tail" }
+    if c.task >= JOB_COVERAGE {
+        let kind = if c.task == JOB_AREA { "area" } else if c.task == JOB_POINTS { "points" } else { "coverage" }
+        tail = "${tail}_${kind}_${slug(c.tech)}"
+    } else if c.mobile != 0 {
+        if !tail.ends_with("_mobile") { tail = "${tail}_mobile" }
+    } else if c.task == JOB_ZONES && c.sqc != 0 {
+        tail = if c.sqc == 1 { "${tail}_lte" } else { "${tail}_5g" }
+    }
+    "${tail}_${ext}.csv"
+}
+
+@export("measure_filename")
+pub fn filename(c: Filename, raw: [u8], index: u8, mut out: [u8]) -> u64 {
+    let name = named_suffix(c,std.text.from_utf8_slice(raw) ?? "",index)
+    assert name.len() <= out.len()
+    copy_text(name,mut out)
+}
+
+@export("measure_confirmation")
+pub fn confirmation(unassigned: u64, invalid: u64, outside: u64, warnings: u64) -> u8 {
+    yes(unassigned > 0 || invalid > 0 || outside > 0 || warnings > 0)
+}
+
+// 0: reject, 1: render response, 2: inspect sources, 3: read a JSON file,
+// 4: read stdin. A literal empty file name is distinct from no argument.
+@export("measure_cli")
+pub fn cli(arg: [u8], n: u64, version: [u8], mut action: u8, mut out: [u8]) -> u64 {
+    let first = std.text.from_utf8_slice(arg) ?? ""
+    action = 0
+    if first == "--preview" {
+        if n < 2 { return copy_text("Vyber aspoň jedno meranie CSV alebo SQC na náhľad.",mut out) }
+        action = 2
+    } else if first == "--version" || first == "-V" {
+        let v = std.text.from_utf8_slice(version) ?? ""
+        action = 1
+        return copy_text("100mscript $v",mut out)
+    } else if first == "--help" || first == "-h" {
+        action = 1
+        return copy_text(r#"measure [config.json | -]
+measure --preview FILE.csv FILE.sqc ...
+Pre SQC vypíše jednu schému pre každý skener. V zónach určuje sqc_technology hodnotu lte alebo 5g.
+Bez argumentov alebo s - číta konfiguráciu JSON zo stdin.
+Pokrytie: mode = coverage (trasa, štvorce), area (územie) alebo points (stanovištia).
+coverage.technology = gsm, lte, 5g_sa alebo 5g_nsa. Príklady sú v docs/pokrytie.md.
+Pri pôvodných režimoch zones a frequencies funguje aj starý JSON bez mode.
+Výsledok JSON zapisuje na stdout, priebeh a chyby na stderr.
+Po úspešnom spracovaní nahradí existujúce exporty."#,mut out)
+    } else if n == 0 || first == "-" {
+        if n > 1 { return copy_text("Za - už nezadávaj ďalšie argumenty.",mut out) }
+        action = 4
+    } else {
+        if n > 1 { return copy_text("Zadaj jeden konfiguračný súbor.",mut out) }
+        action = 3
+    }
+    0
+}
+
+test "export names distinguish the primary radio from the protocol scope" {
+    let c = Filename {task:JOB_AREA,tech:NSA,mobile:0,sqc:0,db:1}
+    assert named_suffix(c," deň ",0) == "_deň_area_5g_nsa_zones.csv"
+    assert named_suffix(c,"_name",2) == "_protokol_obec_db_5g_nsa.xlsx"
+    c.task = JOB_ZONES
+    c.sqc = 1
+    assert named_suffix(c,"",1) == "_lte_stats.csv"
+    c.mobile = 1
+    assert named_suffix(c,"_mobile",0) == "_mobile_zones.csv"
+    c.task = JOB_FREQUENCIES
+    c.mobile = 0
+    assert named_suffix(c,"",0) == "_frequencies_5g.csv"
+    assert named_suffix(c,"",1) == "_frequencies_lte.csv"
+}
+
+// Desktop fields allow exponents like f64::from_str. The browser has an
+// independently tested, stricter decimal-only grammar.
+fn editor_number(data: [u8]) -> f64 {
+    let v = std.text.from_utf8_slice(data) ?? return std.f64.NAN
+    let normalized = v.replace("−","-").replace(",",".")
+    let x = std.num.parse_f64_bytes(normalized) ?? std.f64.NAN
+    if std.f64.is_finite(x) { x } else { std.f64.NAN }
+}
+
+@export("measure_editor_number")
+pub fn parse_editor(data: [u8]) -> f64 { editor_number(data) }
+
+test "desktop edited thresholds accept an exponent and a Unicode minus" {
+    assert editor_number("−12,45e+1") == -124.5
+    assert !std.f64.is_finite(editor_number("NaN"))
+    assert !std.f64.is_finite(editor_number("inf"))
+}

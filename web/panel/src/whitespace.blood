@@ -1,0 +1,48 @@
+namespace panel
+
+// ECMAScript WhiteSpace + LineTerminator. A paste from Excel or a PDF
+// often includes NBSP. The browser also trims U+FEFF but preserves U+0085.
+fn js_space(c: std.text.Char) -> bool {
+    c == 65279 || (c != 133 && std.text.is_whitespace(c))
+}
+
+fn js_trim(text: str) -> str {
+    let a = 0u64
+    let b = text.len()
+    while a < b {
+        let c = std.bytes.decode_utf8_at(text,a) ?? break
+        if !js_space(c.c) { break }
+        a = a+c.len
+    }
+    while b > a {
+        let p = b-1
+        while p > a && text.byte(p) >= 128 && text.byte(p) < 192 { p = p-1 }
+        let c = std.bytes.decode_utf8_at(text,p) ?? break
+        if !js_space(c.c) { break }
+        b = p
+    }
+    text[a..b].clone()
+}
+
+fn js_words(text: str) -> Vec<str> {
+    let result = Vec.new<str>()
+    let start = 0u64
+    let i = 0u64
+    while i < text.len() {
+        let c = std.bytes.decode_utf8_at(text,i) ?? break
+        if js_space(c.c) {
+            if i > start { result.push(text[start..i].clone()) }
+            start = i+c.len
+        }
+        i = i+c.len
+    }
+    if i > start { result.push(text[start..i].clone()) }
+    result
+}
+
+test "trim only ECMAScript separators at field boundaries" {
+    assert js_trim("  Bratislava – Dúbravka ") == "Bratislava – Dúbravka"
+    assert js_trim("   ") == ""
+    let parts = js_words(" 231:3 231:6 \t231:1")
+    assert parts.len() == 3 && parts[1] == "231:6"
+}

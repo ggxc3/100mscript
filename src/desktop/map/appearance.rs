@@ -39,10 +39,8 @@ fn hex(color: Hsla) -> String {
     format!("#{:02X}{:02X}{:02X}", byte(c.r), byte(c.g), byte(c.b))
 }
 fn parse_color(text: &str) -> Option<u32> {
-    let s = text.strip_prefix('#').unwrap_or(text);
-    (s.len() == 6 && s.bytes().all(|c| c.is_ascii_hexdigit()))
-        .then(|| u32::from_str_radix(s, 16).ok())
-        .flatten()
+    let value = blood::map_color(text.as_bytes());
+    (value != u32::MAX).then_some(value)
 }
 
 impl Desktop {
@@ -57,21 +55,17 @@ impl Desktop {
         let opacity = self.plot().map_or(13, |p| {
             p.fill_percent(scale, map.stage == Stage::Results, false)
         });
-        let (name, unit, min, max, step, initial) = match setting {
-            Setting::Width => ("Šírka", "px", 3, 40, 1, (radius * 2.).round() as u8),
-            Setting::Height => ("Výška", "px", 3, 40, 1, 7),
-            Setting::Border => ("Lem bodu", "px", 0, 5, 1, 1),
-            Setting::Edge => ("Hranica zóny", "px", 1, 6, 1, 1),
-            Setting::Opacity => ("Krytie výplne", "%", 0, 100, 5, opacity),
+        let (name, unit, initial) = match setting {
+            Setting::Width => ("Šírka", "px", (radius * 2.).round() as u8),
+            Setting::Height => ("Výška", "px", 7),
+            Setting::Border => ("Lem bodu", "px", 1),
+            Setting::Edge => ("Hranica zóny", "px", 1),
+            Setting::Opacity => ("Krytie výplne", "%", opacity),
         };
         let i = setting as usize;
         let button = |plus: bool| {
             let previous = shown.unwrap_or(initial);
-            let next = if plus {
-                previous.saturating_add(step).min(max)
-            } else {
-                previous.saturating_sub(step).max(min)
-            };
+            let next = blood::map_style_step(i as u8, previous, u8::from(plus));
             let title = if plus { "Zväčšiť" } else { "Zmenšiť" };
             Button::new((if plus { "style-more" } else { "style-less" }, i))
                 .outline()

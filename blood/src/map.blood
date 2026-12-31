@@ -1,0 +1,209 @@
+namespace measure
+
+// Metric world coordinates stay double precision through clipping. Point
+// positions are rounded once into the same f32 pixels used by GPUI and PDF.
+@repr(C) @derive(Copy)
+pub struct MapXY { x: f64, y: f64 }
+@repr(C) @derive(Copy)
+pub struct MapBox { x0: f64, y0: f64, x1: f64, y1: f64 }
+@repr(C) @derive(Copy)
+pub struct MapView {
+    x: f64, y: f64, scale: f64, ox: f32, oy: f32,
+    left: f32, top: f32, right: f32, bottom: f32
+}
+shareable extern service MapMath {
+    fn hypotf(x: f32, y: f32) -> f32 = "hypotf"
+    fn fmod(x: f64, y: f64) -> f64 = "fmod"
+}
+
+fn map_valid(a: MapBox) -> bool { a.x0 <= a.x1 && a.y0 <= a.y1 }
+fn map_in(a: MapBox, x: f64, y: f64) -> bool {
+    x >= a.x0 && x <= a.x1 && y >= a.y0 && y <= a.y1
+}
+fn map_overlap(a: MapBox, b: MapBox) -> bool {
+    a.x0 <= b.x1 && a.x1 >= b.x0 && a.y0 <= b.y1 && a.y1 >= b.y0
+}
+fn map_include(mut a: MapBox, x: f64, y: f64) {
+    a.x0 = std.f64.min(a.x0,x)
+    a.x1 = std.f64.max(a.x1,x)
+    a.y0 = std.f64.min(a.y0,y)
+    a.y1 = std.f64.max(a.y1,y)
+}
+fn map_pad(mut a: MapBox, margin: f64) {
+    a.x0 = a.x0 - margin
+    a.y0 = a.y0 - margin
+    a.x1 = a.x1 + margin
+    a.y1 = a.y1 + margin
+}
+fn map_span(a: MapBox) -> f64 { std.f64.max(a.x1-a.x0,a.y1-a.y0) }
+
+@export("measure_map_fit")
+pub fn map_fit(mut a: MapBox, reference: MapBox, square: f64, raw: u8) {
+    if map_valid(a) {
+        let span = if raw != 0 { 100.0 } else { 30.0 }
+        let pad = std.f64.max(0.0,span-map_span(a))*0.5
+        map_pad(mut a,pad)
+        if std.f64.is_finite(square) {
+            map_pad(mut a,square)
+            return
+        }
+    }
+    if !map_valid(reference) { return }
+    // Never lose a short recording inside a nationwide reference.
+    if !map_valid(a) {
+        a = reference
+        return
+    }
+    map_pad(mut a,100.0)
+    let all = a
+    map_include(mut all,reference.x0,reference.y0)
+    map_include(mut all,reference.x1,reference.y1)
+    if map_span(all) <= map_span(a)*1.75 { a = all }
+}
+
+@export("measure_map_scale")
+pub fn map_scale(bounds: MapBox, width: f64, height: f64, zoom: f64) -> f64 {
+    map_view_scale(bounds,width,height,zoom)
+}
+fn map_view_scale(bounds: MapBox, width: f64, height: f64, zoom: f64) -> f64 {
+    let sx = std.f64.max(width-54.0,1.0)/std.f64.max(bounds.x1-bounds.x0,6.0)
+    let sy = std.f64.max(height-54.0,1.0)/std.f64.max(bounds.y1-bounds.y0,6.0)
+    std.f64.min(sx,sy)*zoom
+}
+fn map_min_zoom(bounds: MapBox, country: MapBox, width: f64, height: f64, zoom: f64) -> f64 {
+    let base = map_view_scale(country,width,height,1.0)
+    std.f64.min(1.0,base*zoom/map_view_scale(bounds,width,height,zoom))
+}
+
+@export("measure_map_can_zoom")
+pub fn map_can_zoom(bounds: MapBox, country: MapBox, width: f64, height: f64, zoom: f64) -> u8 {
+    if zoom > map_min_zoom(bounds,country,width,height,zoom)*(1.0+1e-10) { 1 } else { 0 }
+}
+
+@export("measure_map_zoom")
+pub fn map_zoom(bounds: MapBox, country: MapBox, width: f64, height: f64, dx: f64, dy: f64,
+                factor: f64, mut x: f64, mut y: f64, mut zoom: f64) {
+    let before = map_view_scale(bounds,width,height,zoom)
+    let lo = map_min_zoom(bounds,country,width,height,zoom)
+    let hi = std.f64.max(1.0,zoom*500.0/before)
+    zoom = std.f64.clamp(zoom*factor,lo,hi)
+    let after = map_view_scale(bounds,width,height,zoom)
+    // Keep the point under the cursor fixed even when zoom is clamped.
+    x = x + ((x+dx/before)-(x+dx/after))
+    y = y + ((y-dy/before)-(y-dy/after))
+}
+
+@export("measure_map_pan")
+pub fn map_pan(scale: f64, dx: f64, dy: f64, mut x: f64, mut y: f64) {
+    x = x-dx/scale
+    y = y+dy/scale
+}
+fn map_pixel(v: MapView, x: f64, y: f64) -> (f32,f32) {
+    (v.ox+((x-v.x)*v.scale).to_f32(),v.oy-((y-v.y)*v.scale).to_f32())
+}
+fn map_on_screen(v: MapView, x: f32, y: f32) -> bool {
+    x >= v.left && x < v.right && y >= v.top && y < v.bottom
+}
+
+@export("measure_map_screen")
+pub fn map_screen(v: MapView, x: f64, y: f64, mut sx: f32, mut sy: f32) {
+    let (a,b) = map_pixel(v,x,y)
+    sx = a
+    sy = b
+}
+@export("measure_map_world")
+pub fn map_world(v: MapView, sx: f32, sy: f32, mut x: f64, mut y: f64) {
+    x = v.x+(sx-v.ox).to_f64()/v.scale
+    y = v.y-(sy-v.oy).to_f64()/v.scale
+}
+
+// Convex projected cells. The first reading can be off-centre.
+@export("measure_map_contains")
+pub fn map_contains(x: f64, y: f64, corners: [MapXY]) -> u8 {
+    if corners.len() != 4 { return 0 }
+    for i in 0..4 {
+        let a = corners[i]
+        let b = corners[(i+1)%4]
+        if !((b.x-a.x)*(y-a.y)-(b.y-a.y)*(x-a.x) >= 0.0) { return 0 }
+    }
+    1
+}
+
+@export("measure_map_clip_segment")
+pub fn map_clip_segment(clip: MapBox, mut line: MapBox) -> u8 {
+    let dx = line.x1-line.x0
+    let dy = line.y1-line.y0
+    let lo = 0.0
+    let hi = 1.0
+    let slope = [-dx,dx,-dy,dy]
+    let offset = [line.x0-clip.x0,clip.x1-line.x0,line.y0-clip.y0,clip.y1-line.y0]
+    for i in 0..4 {
+        let p = slope[i]
+        let q = offset[i]
+        if p == 0.0 {
+            if q < 0.0 { return 0 }
+        } else if p < 0.0 { lo = std.f64.max(lo,q/p) }
+        else { hi = std.f64.min(hi,q/p) }
+        if lo > hi { return 0 }
+    }
+    line.x1 = line.x0 + dx*hi
+    line.y1 = line.y0 + dy*hi
+    line.x0 = line.x0 + dx*lo
+    line.y0 = line.y0 + dy*lo
+    1
+}
+fn map_side(p: MapXY, edge: u64, clip: MapBox) -> f64 {
+    if edge == 0 { return p.x-clip.x0 }
+    if edge == 1 { return clip.x1-p.x }
+    if edge == 2 { return p.y-clip.y0 }
+    clip.y1-p.y
+}
+
+// Sutherland-Hodgman. The input and result share caller storage. Report
+// the exact required capacity if a highly concave path gains many points.
+@export("measure_map_clip_polygon")
+pub fn map_clip_polygon(clip: MapBox, mut points: [MapXY], count: u64) -> u64 {
+    if count < 3 { return 0 }
+    let data = Vec.with_capacity<MapXY>(count+4)
+    for i in 0..count { data.push(points[i]) }
+    for side in 0..4 {
+        if data.len() < 3 { return 0 }
+        let need = false
+        for p in data {
+            if map_side(p,side,clip) < 0.0 { need = true; break }
+        }
+        if !need { continue }
+        let last = data.len()-1
+        let a = data[last]
+        let next = Vec.with_capacity<MapXY>(data.len()+2)
+        for b in data {
+            let da = map_side(a,side,clip)
+            let db = map_side(b,side,clip)
+            if (da >= 0.0) != (db >= 0.0) {
+                let t = da/(da-db)
+                next.push(MapXY { x: a.x+(b.x-a.x)*t, y: a.y+(b.y-a.y)*t })
+            }
+            if db >= 0.0 { next.push(b) }
+            a = b
+        }
+        data = next
+    }
+    if data.len() < 3 { return 0 }
+    if points.len() >= data.len() {
+        for i in 0..data.len() { points[i] = data[i] }
+    }
+    data.len()
+}
+
+@export("measure_map_scale_bar")
+pub fn map_scale_bar(scale: f64) -> f64 {
+    let target = 52.0/scale
+    let base = provide { GeoMath } { GeoMath.pow(10.0,std.f64.floor(GeoMath.log10(target))) }
+    for n in [1.0f64,2.0,5.0,10.0] { if n*base >= target { return n*base } }
+    base
+}
+@export("measure_map_axis_start")
+pub fn map_axis_start(length: f64, offset: f64, interval: f64) -> f64 {
+    let first = provide { MapMath } { MapMath.fmod(length/2.0+offset,interval) }
+    if first < 0.0 { first + interval } else { first }
+}

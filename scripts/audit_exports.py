@@ -39,9 +39,10 @@ def frequencies(paths, **kwargs):
                 frequency_column_mappings={key: mapping(key) for key in ("lte", "5g")}, **kwargs)
 
 
-def run(cfg, dest, expected_measurements=None):
+def run(cfg, dest, expected_measurements=None, *, binary=None):
     """Invoke the release CLI with both output paths confined to the audit."""
-    binary = ROOT / "target/release" / ("measure.exe" if sys.platform == "win32" else "measure")
+    if binary is None:
+        binary = ROOT / "target/release" / ("measure.exe" if sys.platform == "win32" else "measure")
     dest.mkdir(parents=True, exist_ok=True)
     if cfg.get("frequency_mode_enabled"):
         paths = [dest / f"2100_frequencies_{tech}.csv" for tech in ("5g", "lte")]
@@ -376,17 +377,19 @@ def audit_bandwidth(dest):
     print({k: v for k, v in report.items() if isinstance(v, int)})
 
 
-# (exported areas, exported rows) for the private, unmodified recordings.
+# (exported areas, exported rows) for private, unmodified recordings.
+# Recorded with the last Rust CLI (23f5d11) after bundled TXT removal.
+# The opt-in differential suite also compares each entire CSV and summary.
 REAL_COUNTS = {
     "2100-segments": (769, 3072), "2100-center": (940, 3754), "2100-original": (940, 3754),
-    "D1-segments": (967, 3810), "D1-center": (1115, 4346), "D1-original": (1115, 4346),
-    "empty_problem": (769, 3076), "yes_test": (985, 3342),
+    "D1-segments": (967, 3660), "D1-center": (1115, 4185), "D1-original": (1115, 4185),
+    "empty_problem": (769, 2307), "yes_test": (958, 1865),
     "merge-LTE": (1847, 1852), "merge-5G NR": (1877, 7387),
     "ROMES-gap-lte": (23, 23), "ROMES-gap-5g": (763, 2289),
     "multi-issue_multiple_files": (725, 2175), "freq-issue_multiple_files": (598, 2543),
     "multi-zeleznice": (769, 3076), "freq-zeleznice": (769, 3916),
     "multi-test_february": (4088, 36792), "freq-test_february": (1390, 4498),
-    "mobile-rail": (766, 2776),
+    "mobile-rail": (760, 1398),
 }
 
 

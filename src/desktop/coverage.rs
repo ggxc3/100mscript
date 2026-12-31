@@ -241,103 +241,93 @@ impl Desktop {
         c.column_mapping_names = h.column_mapping_names;
         let f = &self.coverage;
         let opt = &mut c.coverage;
-        let tech = opt.technology;
+        let t = opt.technology as usize;
+        let fields = engine::ColumnNames::new(
+            &[
+                &f.power[t],
+                &f.quality[t],
+                &f.antenna,
+                &f.building,
+                &f.speed,
+                &f.radius,
+                &f.power[Technology::Gsm as usize],
+                &f.power[Technology::Lte as usize],
+                &f.quality[Technology::Lte as usize],
+                &self.form.tolerance,
+            ]
+            .map(|field| value(field, cx)),
+        );
+        let grid = value(&f.grid, cx);
+        let template = value(&f.template, cx);
+        let companions = if self.needs_lte() {
+            self.lte_inputs()
+        } else {
+            vec![]
+        };
+        let spec = engine::blood::EditSurvey {
+            task: self.task.wire(),
+            tech: opt.technology.wire(),
+            report: self.reporting().into(),
+            sinr: opt.use_sinr.into(),
+            lte_sinr: f.lte_quality.into(),
+            db: f.db.into(),
+            segments: (self.zone == 0).into(),
+            continuous: f.contiguous.into(),
+            prefer: f.point_prefer.into(),
+            grid: (!grid.is_empty()).into(),
+            sheet: (!template.is_empty()).into(),
+            gsm: (!f.gsm.is_empty()).into(),
+            count: self.sources.len() as u64,
+            companions: companions.len() as u64,
+        };
+        let mut settings = engine::blood::SurveySettings::default();
+        engine::blood::validate(|error| {
+            engine::blood::editor_survey(&spec, &fields.data, &fields.ends, &mut settings, error)
+        })?;
         c.include_empty_zones = true;
         c.keep_original_rows = f.share;
-        c.rsrp_threshold = parse_number(&f.power[tech as usize], "Minimálna sila signálu", cx)?;
-        if opt.use_sinr {
-            c.sinr_threshold = parse_number(&f.quality[tech as usize], "Minimálna kvalita", cx)?;
-        }
-        opt.antenna_db = parse_number(&f.antenna, "Korekcia antény", cx)?;
-        opt.building_db = parse_number(&f.building, "Útlm budovy", cx)?;
-        if !value(&f.speed, cx).is_empty() {
-            let speed = parse_number(&f.speed, "Rýchlosť", cx)?;
-            ensure!(speed >= 0., "Rýchlosť musí byť nezáporná.");
-            opt.max_speed_kmh = Some(speed);
-        }
-        if self.task == Mode::Area {
-            opt.grid_file_path = value(&f.grid, cx);
-            ensure!(
-                !opt.grid_file_path.is_empty(),
-                "Vyberte definičný súbor mriežky UTM."
-            );
-            opt.municipality_code = value(&f.code, cx);
-        }
-        if self.task == Mode::Points {
-            opt.radius_m = parse_number(&f.radius, "Polomer", cx)?;
-            ensure!(opt.radius_m > 0., "Polomer musí byť kladný.");
-            opt.point_prefer_passing = f.point_prefer;
-        }
-        if self.task == Mode::Coverage && self.zone == 0 {
-            opt.contiguous_files = f.contiguous && self.sources.len() > 1;
+        c.rsrp_threshold = settings.rsrp;
+        c.sinr_threshold = settings.sinr;
+        c.mobile_time_tolerance_ms = settings.tolerance;
+        opt.antenna_db = settings.antenna;
+        opt.building_db = settings.building;
+        opt.max_speed_kmh = settings.speed.is_finite().then_some(settings.speed);
+        opt.radius_m = settings.radius;
+        opt.point_prefer_passing = settings.prefer != 0;
+        opt.contiguous_files = settings.continuous != 0;
+        if settings.route != 0 {
             [opt.start_segment, opt.end_segment] = self.selected_range(cx);
         }
-        if self.reporting() {
-            ensure!(
-                tech != Technology::Gsm,
-                "Pre protokol zvoľte ako hlavné meranie LTE alebo 5G."
-            );
-            opt.template_path = value(self.coverage_field(File::Template), cx);
-            ensure!(
-                !opt.template_path.is_empty(),
-                "Vyberte šablónu protokolu XLSX."
-            );
-            if self.task == Mode::Area {
-                opt.municipality = value(&f.place, cx);
-                opt.db = f.db && tech != Technology::Lte;
-                opt.gsm.input_file_paths = f.gsm.clone();
-                if f.gsm_sch {
-                    opt.gsm
-                        .column_mapping_names
-                        .insert("rsrp".into(), "SCHPower".into());
-                }
-                ensure!(!f.gsm.is_empty(), "Pre protokol obce pridajte GSM CSV.");
-                opt.gsm.power_threshold = Some(parse_number(
-                    &f.power[Technology::Gsm as usize],
-                    "Prah GSM",
-                    cx,
-                )?);
-            }
+        if self.task == Mode::Area {
+            opt.grid_file_path = grid;
+            opt.municipality_code = value(&f.code, cx);
         }
-        if self.needs_lte() {
-            opt.lte.input_file_paths = self.lte_inputs();
+        if self.reporting() {
+            opt.template_path = template;
+        }
+        if settings.town != 0 {
+            opt.municipality = value(&f.place, cx);
+            opt.db = settings.db != 0;
+            opt.gsm.input_file_paths = f.gsm.clone();
+            if f.gsm_sch {
+                opt.gsm
+                    .column_mapping_names
+                    .insert("rsrp".into(), "SCHPower".into());
+            }
+            opt.gsm.power_threshold = Some(settings.gsm_power);
+        }
+        if settings.anchor != 0 {
+            opt.lte.input_file_paths = companions;
             let nr = value(&f.nr_column, cx);
             if !nr.is_empty() {
                 opt.lte.column_mapping_names.insert("nr".into(), nr);
             }
-            if self.task == Mode::Points {
-                ensure!(
-                    opt.lte.input_file_paths.len() == self.sources.len()
-                        || !self.reporting() && f.lte.is_empty(),
-                    "Ku každému 5G súboru pridajte jeden LTE súbor."
-                );
-            }
-            if self.task == Mode::Area {
-                ensure!(
-                    !self.reporting() || !opt.lte.input_file_paths.is_empty(),
-                    "Pre protokol 5G pridajte meranie LTE v CSV alebo SQC."
-                );
-                opt.lte.power_threshold = Some(parse_number(
-                    &f.power[Technology::Lte as usize],
-                    "Prah LTE",
-                    cx,
-                )?);
-                if f.lte_quality {
-                    opt.lte.sinr_threshold = Some(parse_number(
-                        &f.quality[Technology::Lte as usize],
-                        "SINR LTE",
-                        cx,
-                    )?);
-                }
-            }
+            opt.lte.power_threshold = settings.lte_power.is_finite().then_some(settings.lte_power);
+            opt.lte.sinr_threshold = settings
+                .lte_quality
+                .is_finite()
+                .then_some(settings.lte_quality);
             opt.lte.use_sinr = Some(f.lte_quality);
-            if self.task == Mode::Coverage {
-                c.mobile_time_tolerance_ms = value(&self.form.tolerance, cx)
-                    .parse::<i64>()
-                    .ok()
-                    .filter(|v| *v >= 0)
-                    .context("Tolerancia musí byť celé nezáporné číslo v ms.")?;
-            }
         }
         Ok(())
     }
@@ -435,10 +425,11 @@ impl Desktop {
     }
 
     pub(super) fn needs_lte(&self) -> bool {
-        self.coverage.technology == Technology::Nsa
-            || self.task == Mode::Area
-                && self.reporting()
-                && self.coverage.technology == Technology::Sa
+        engine::blood::editor_lte(
+            self.task.wire(),
+            self.coverage.technology.wire(),
+            self.reporting().into(),
+        ) != 0
     }
     pub(super) fn coverage_inputs(&self, cx: &Cx) -> Div {
         let p = Palette::new(cx);

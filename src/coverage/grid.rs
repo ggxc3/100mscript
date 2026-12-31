@@ -5,84 +5,26 @@ use std::io::{BufRead, BufReader};
 
 pub type Center = (i32, i32);
 
-// Krüger's transverse Mercator series to fourth order in the third
-// flattening. Only the central meridian of zone 34N is used.
-struct Utm {
-    e: f64,
-    scale: f64,
-    alpha: [f64; 4],
-    beta: [f64; 4],
+fn transform(Point(x, y): Point, inverse: bool) -> Point {
+    let mut p = Point::default();
+    blood::utm(x, y, inverse.into(), &mut p.0, &mut p.1);
+    p
 }
-static UTM: LazyLock<Utm> = LazyLock::new(|| {
-    let f = 1. / 298.257223563_f64;
-    let n = f / (2. - f);
-    let (a, b, c) = (n * n, n.powi(3), n.powi(4));
-    Utm {
-        e: (f * (2. - f)).sqrt(),
-        scale: 0.9996 * 6378137. / (1. + n) * (1. + a / 4. + c / 64.),
-        alpha: [
-            n / 2. - 2. * a / 3. + 5. * b / 16. + 41. * c / 180.,
-            13. * a / 48. - 3. * b / 5. + 557. * c / 1440.,
-            61. * b / 240. - 103. * c / 140.,
-            49561. * c / 161280.,
-        ],
-        beta: [
-            n / 2. - 2. * a / 3. + 37. * b / 96. - c / 360.,
-            a / 48. + b / 15. - 437. * c / 1440.,
-            17. * b / 480. - 37. * c / 840.,
-            4397. * c / 161280.,
-        ],
-    }
-});
-
-fn series(xi: f64, eta: f64, coefficients: &[f64; 4]) -> (f64, f64) {
-    let (mut x, mut y) = (0., 0.);
-    for (j, k) in coefficients.iter().enumerate() {
-        let v = 2. * (j + 1) as f64;
-        let (s, c) = (v * xi).sin_cos();
-        x += k * s * (v * eta).cosh();
-        y += k * c * (v * eta).sinh();
-    }
-    (x, y)
+#[cfg(test)]
+fn forward(p: Point) -> Point {
+    transform(p, false)
+}
+fn inverse(p: Point) -> Point {
+    transform(p, true)
 }
 
-fn forward(Point(lon, lat): Point) -> Point {
-    let p = &*UTM;
-    let phi = lat.to_radians();
-    let (s, c) = (lon - 21.).to_radians().sin_cos();
-    let t = (phi.tan().asinh() - p.e * (p.e * phi.sin()).atanh()).sinh();
-    let xi = t.atan2(c);
-    let eta = (s / t.hypot(c)).asinh();
-    let (dx, dy) = series(xi, eta, &p.alpha);
-    Point(500_000. + p.scale * (eta + dy), p.scale * (xi + dx))
+fn corners(values: [f64; 8]) -> [(f64, f64); 4] {
+    std::array::from_fn(|i| (values[2 * i], values[2 * i + 1]))
 }
-
-fn inverse(Point(east, north): Point) -> Point {
-    let p = &*UTM;
-    let (x, y) = (north / p.scale, (east - 500_000.) / p.scale);
-    let (dx, dy) = series(x, y, &p.beta);
-    let (xi, eta) = (x - dx, y - dy);
-    let lon = eta.sinh().atan2(xi.cos());
-    let q = (xi.sin() / eta.cosh()).atanh();
-    let mut phi = q.sinh().atan();
-    for _ in 0..6 {
-        phi = (q + p.e * (p.e * phi.sin()).atanh()).sinh().atan();
-    }
-    Point(21. + lon.to_degrees(), phi.to_degrees())
-}
-
-/// Transform each corner separately. A square in UTM is rotated relative
-/// to the metric S-JTSK coordinate system used by the desktop map.
 pub(crate) fn outline((east, north): Center) -> [(f64, f64); 4] {
-    [(-50., -50.), (50., -50.), (50., 50.), (-50., 50.)].map(|(x, y)| {
-        let Point(e, n) = projection::forward(inverse(Point(east as f64 + x, north as f64 + y)));
-        (e, n)
-    })
-}
-
-fn snap(Point(e, n): Point) -> Center {
-    let rounded = |v: f64| ((v / 100.).round() * 100.) as i32;
-    (rounded(e), rounded(n))
+    let mut xy = [0.; 8];
+    blood::grid_outline(east, north, &mut xy);
+    corners(xy)
 }
 
 pub const LABELS: [&str; 5] = ["POKRYTI", "KOD_OBEC", "KOD_OKRES", "SILNICE", "ZELEZNICE"];
@@ -111,23 +53,46 @@ impl Cell {
     }
 }
 
+impl From<blood::GridCell> for Cell {
+    fn from(row: blood::GridCell) -> Self {
+        Self {
+            id: row.id,
+            residents: row.residents,
+            center: (row.east, row.north),
+            metadata: row.metadata,
+        }
+    }
+}
+
+/// Dense cells and one-based center slots are immutable once loaded.
+/// The membership mask keeps "wrong municipality" distinct from "not in
+/// the definition", even when the map shows a single municipality.
+#[derive(Default)]
 pub struct Grid {
-    // Keep the coordinates only in the key. A grid for a whole country can
-    // contain several million cells, only a fraction of which are visited.
-    cells: HashMap<Center, [u32; 3]>,
-    // Most cells in a national definition file share the same few attributes.
+    cells: Vec<blood::GridCell>,
+    slots: Vec<u32>,
     labels: Vec<[String; 5]>,
+    members: Vec<u8>,
 }
 impl Grid {
-    pub fn lookup(&self, gps: Point) -> Option<Cell> {
-        let center = snap(forward(gps));
-        let &[id, residents, metadata] = self.cells.get(&center)?;
-        Some(Cell {
-            center,
-            id,
-            residents,
-            metadata,
-        })
+    pub(super) fn match_samples(&self, points: &mut [blood::GridSample], last: &mut u64) {
+        blood::grid_match(&self.cells, &self.slots, &self.members, points, last);
+    }
+    pub(super) fn cell(&self, point: blood::GridSample) -> Option<Cell> {
+        point
+            .index
+            .checked_sub(1)
+            .map(|i| self.cells[i as usize].into())
+    }
+    fn lookup(&self, Point(lon, lat): Point) -> Option<Cell> {
+        let mut sample = [blood::GridSample {
+            lon,
+            lat,
+            ..Default::default()
+        }];
+        let mut last = u64::MAX;
+        self.match_samples(&mut sample, &mut last);
+        self.cell(sample[0])
     }
     pub fn labels(&self, cell: Cell) -> &[String; 5] {
         &self.labels[cell.metadata as usize]
@@ -141,9 +106,9 @@ impl Grid {
         let indices = LABELS.map(|key| find(&columns, &[key]));
         let mut metadata = HashMap::<[String; 5], u32>::new();
         let mut keys = [const { String::new() }; 5];
-        let mut labels = Vec::new();
-        let mut cells = HashMap::new();
-        let mut ids = HashSet::new();
+        let mut grid = Grid::default();
+        let municipality = c.coverage.municipality_code.trim().as_bytes();
+        let mut ids = Vec::new();
         let mut record = csv::ByteRecord::new();
         let encoding = c.encoding_overrides.get(path).copied().unwrap_or_default();
         let mut row = 1;
@@ -153,42 +118,57 @@ impl Grid {
                 stop.check()?;
             }
             let field = |idx| encoding.decode(record.get(idx).unwrap_or_default());
-            let integer = |i: usize| -> Result<u32> {
-                field(i)?.trim().parse::<u32>().with_context(|| {
-                    format!("Mriežka, riadok {row} · neplatné pole {}", columns[i])
-                })
-            };
-            let id = integer(id)?;
-            let residents = integer(pop)?;
-            let (e, n) = (integer(east)?, integer(north)?);
-            ensure!(
-                e > 0 && e <= 1_000_000 && n > 0 && n <= 10_000_000 && e % 100 == 0 && n % 100 == 0,
-                "Mriežka, riadok {row} · očakávam stredy UTM 34N v násobkoch 100 m."
+            // The input can contain millions of rows. Extend the index
+            // geometrically and release the temporary ID table after parsing.
+            if grid.cells.len() >= grid.slots.len() / 4 * 3 {
+                let size = grid.slots.len().max(512) * 2;
+                grid.slots.resize(size, 0);
+                ids.resize(size, 0);
+                blood::grid_rebuild(&grid.cells, &mut ids, &mut grid.slots);
+            }
+            grid.cells.push(blood::GridCell::default());
+            let status = blood::grid_insert(
+                field(id)?.trim().as_bytes(),
+                field(pop)?.trim().as_bytes(),
+                field(east)?.trim().as_bytes(),
+                field(north)?.trim().as_bytes(),
+                &mut grid.cells,
+                &mut ids,
+                &mut grid.slots,
             );
-            let center = (e as i32, n as i32);
-            ensure!(
-                ids.insert(id),
-                "Mriežka, riadok {row} · duplicitné ID {id}."
-            );
+            let item = grid.cells.last_mut().unwrap();
+            match status {
+                0 => {}
+                1..=4 => {
+                    let i = [id, pop, east, north][status as usize - 1];
+                    bail!("Mriežka, riadok {row} · neplatné pole {}", columns[i]);
+                }
+                5 => bail!("Mriežka, riadok {row} · očakávam stredy UTM 34N v násobkoch 100 m."),
+                6 => bail!("Mriežka, riadok {row} · duplicitné ID {}.", item.id),
+                7 => bail!(
+                    "Mriežka, riadok {row} · duplicitný stred {}, {}.",
+                    item.east,
+                    item.north
+                ),
+                _ => unreachable!(),
+            }
             for (key, index) in keys.iter_mut().zip(indices) {
                 key.clear();
                 key.push_str(field(index)?.trim());
             }
-            let label = if let Some(&v) = metadata.get(&keys) {
+            item.metadata = if let Some(&v) = metadata.get(&keys) {
                 v
             } else {
-                let v = u32::try_from(labels.len())?;
-                labels.push(keys.clone());
+                let v = u32::try_from(grid.labels.len())?;
+                grid.members
+                    .push(blood::grid_member(municipality, keys[1].as_bytes()));
+                grid.labels.push(keys.clone());
                 metadata.insert(keys.clone(), v);
                 v
             };
-            ensure!(
-                cells.insert(center, [id, residents, label]).is_none(),
-                "Mriežka, riadok {row} · duplicitný stred {e}, {n}."
-            );
         }
-        ensure!(!cells.is_empty(), "Prázdna definičná mriežka.");
-        Ok(Self { cells, labels })
+        ensure!(!grid.cells.is_empty(), "Prázdna definičná mriežka.");
+        Ok(grid)
     }
 }
 
@@ -196,6 +176,7 @@ impl Grid {
 /// from the set of visited zones and never enters coverage denominators.
 pub struct ReferenceGrid {
     grid: Grid,
+    count: usize,
     bounds: [(f64, f64); 4],
 }
 
@@ -206,35 +187,26 @@ impl ReferenceGrid {
         let mut cfg = Config::default();
         cfg.coverage.grid_file_path = path.to_owned();
         cfg.coverage.municipality_code = municipality.to_owned();
-        let mut grid = Grid::read(&cfg, stop)?;
-        let mut min = (i32::MAX, i32::MAX);
-        let mut max = (i32::MIN, i32::MIN);
-        grid.cells.retain(|&(x, y), row| {
-            if !municipality.is_empty() && grid.labels[row[2] as usize][1] != municipality {
-                return false;
-            }
-            min.0 = min.0.min(x);
-            min.1 = min.1.min(y);
-            max.0 = max.0.max(x);
-            max.1 = max.1.max(y);
-            true
-        });
-        stop.check()?;
-        ensure!(
-            !grid.cells.is_empty(),
-            "V mriežke chýbajú zóny pre túto obec."
-        );
-        let bounds = [min, (min.0, max.1), max, (max.0, min.1)].map(|(x, y)| {
-            let Point(e, n) = projection::forward(inverse(Point(x as f64, y as f64)));
-            (e, n)
-        });
-        Ok(Self { grid, bounds })
+        let grid = Grid::read(&cfg, stop)?;
+        let mut extent = blood::GridExtent::default();
+        for cells in grid.cells.chunks(16384) {
+            stop.check()?;
+            blood::grid_bounds(cells, &grid.members, &mut extent);
+        }
+        ensure!(extent.count > 0, "V mriežke chýbajú zóny pre túto obec.");
+        let mut xy = [0.; 8];
+        blood::grid_frame(&extent, &mut xy);
+        Ok(Self {
+            grid,
+            count: extent.count as usize,
+            bounds: corners(xy),
+        })
     }
     pub fn corners(&self) -> [(f64, f64); 4] {
         self.bounds
     }
     pub fn count(&self) -> usize {
-        self.grid.cells.len()
+        self.count
     }
     pub fn at(&self, (e, n): (f64, f64)) -> Option<Cell> {
         self.grid.lookup(projection::inverse(Point(e, n)))
@@ -248,35 +220,31 @@ impl ReferenceGrid {
             .get(cell.metadata as usize)
             .map_or("", |labels| labels[1].as_str())
     }
-    /// Only probe centres near the visible S-JTSK rectangle. In particular
-    /// never project millions of national grid cells for a single pan.
+    fn visible(&self, min: (f64, f64), max: (f64, f64)) -> Vec<u32> {
+        let mut hits = vec![0; self.count.min(25_000)];
+        let n = blood::grid_visible(
+            &self.grid.cells,
+            &self.grid.slots,
+            &self.grid.members,
+            &[min.0, min.1, max.0, max.1],
+            &mut hits,
+        );
+        hits.truncate(n as usize);
+        hits
+    }
     pub fn visit(&self, min: (f64, f64), max: (f64, f64), mut callback: impl FnMut(Cell)) {
-        let corners = [min, (min.0, max.1), max, (max.0, min.1)]
-            .map(|(e, n)| snap(forward(projection::inverse(Point(e, n)))));
-        let span = |axis: fn(&Center) -> i32| {
-            let lo = corners.iter().map(axis).min().unwrap().saturating_sub(100);
-            let hi = corners.iter().map(axis).max().unwrap().saturating_add(100);
-            (lo, hi)
-        };
-        let (x0, x1) = span(|v| v.0);
-        let (y0, y1) = span(|v| v.1);
-        let count = |a: i32, b: i32| u64::from(a.abs_diff(b) / 100 + 1);
-        if count(x0, x1) * count(y0, y1) > 25_000 {
-            return;
+        for index in self.visible(min, max) {
+            callback(self.grid.cells[index as usize].into());
         }
-        for x in (x0..=x1).step_by(100) {
-            for y in (y0..=y1).step_by(100) {
-                let center = (x, y);
-                if let Some(&[id, residents, metadata]) = self.grid.cells.get(&center) {
-                    callback(Cell {
-                        id,
-                        residents,
-                        center,
-                        metadata,
-                    });
-                }
-            }
+    }
+    /// Browser map buffer with ID, residents and the four projected corners.
+    pub fn packed(&self, min: (f64, f64), max: (f64, f64)) -> Vec<f64> {
+        let hits = self.visible(min, max);
+        let mut data = vec![0.; 10 * hits.len()];
+        if !data.is_empty() {
+            blood::grid_pack(&self.grid.cells, &hits, &mut data);
         }
+        data
     }
 }
 
@@ -366,7 +334,82 @@ mod tests {
             assert!(forward(gps).distance(utm) < 0.0001);
             assert!(inverse(utm).distance(gps) < 1e-8);
         }
-        assert_eq!(snap(Point(209950., 5339250.)), (210000, 5339300));
-        assert_eq!(snap(Point(209949.999, 5339249.999)), (209900, 5339200));
+    }
+
+    #[test]
+    fn large_grid_reindexes_and_browser_map_matches_visible_desktop_cells() {
+        use std::{fmt::Write as _, io::Write as _};
+        let stop = Cancellation::default();
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        let mut csv = String::from("ID,POCET_OBYV,X_UTM,Y_UTM,KOD_OBEC\n");
+        for i in 0u32..18_432 {
+            let code = if i % 3 == 0 { "0012" } else { "12" };
+            let e = 200000 + i % 128 * 100;
+            let n = 5339200 + i / 128 * 100;
+            let id = if i == 1 { u32::MAX } else { i };
+            writeln!(csv, "{id},+{i},{e},{n},{code}").unwrap();
+        }
+        file.write_all(csv.as_bytes()).unwrap();
+        let path = file.path().to_owned();
+        let path = path.to_str().unwrap();
+        let all = ReferenceGrid::read(path, "", &stop).unwrap();
+        let town = ReferenceGrid::read(path, "0012", &stop).unwrap();
+        assert_eq!((all.count(), town.count()), (18432, 6144));
+        for i in [0u32, 1, 766, 767, 768, 1536, 10000, 18431] {
+            let east = 200000 + i % 128 * 100;
+            let north = 5339200 + i / 128 * 100;
+            let gps = inverse(Point(east.into(), north.into()));
+            let cell = all.grid.lookup(gps).unwrap();
+            assert_eq!(cell.id, if i == 1 { u32::MAX } else { i });
+            assert_eq!(cell.residents, i);
+            assert_eq!(town.grid.lookup(gps).is_some(), i % 3 == 0);
+        }
+        let fix = |east, row| {
+            let Point(lon, lat) = inverse(Point(east, 5339200.));
+            blood::GridSample {
+                lon,
+                lat,
+                row,
+                ..Default::default()
+            }
+        };
+        let mut points = [
+            fix(199900., 0),
+            fix(199900., 0),
+            fix(200100., 1),
+            fix(200100., 1),
+            fix(200000., 2),
+        ];
+        let mut previous = u64::MAX;
+        town.grid.match_samples(&mut points[..1], &mut previous);
+        town.grid.match_samples(&mut points[1..3], &mut previous);
+        town.grid.match_samples(&mut points[3..], &mut previous);
+        assert_eq!(points.map(|p| p.reject), [1, 0, 2, 0, 0]);
+        assert_eq!(points.map(|p| p.index), [0, 0, 0, 0, 1]);
+        let Point(x, y) = projection::forward(inverse(Point(200000., 5339200.)));
+        let lo = (x - 300., y - 300.);
+        let hi = (x + 900., y + 900.);
+        let mut expected = Vec::new();
+        town.visit(lo, hi, |cell| {
+            expected.extend([cell.id as f64, cell.residents as f64]);
+            for (x, y) in cell.outline() {
+                expected.extend([x, y])
+            }
+        });
+        assert!(!expected.is_empty());
+        assert_eq!(town.packed(lo, hi), expected);
+        assert!(
+            all.packed((x - 25000., y - 25000.), (x + 25000., y + 25000.))
+                .is_empty()
+        );
+        file.write_all(b"0,0,500000,5400000,0012\n").unwrap();
+        let message = ReferenceGrid::read(path, "", &stop)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            message.contains("18434") && message.contains("duplicitné ID 0"),
+            "{message}"
+        );
     }
 }

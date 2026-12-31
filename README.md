@@ -4,7 +4,7 @@
 
 **[Otvoriť 100mscript v prehliadači](https://app-100mscript.jakubvysocan.chatgpt.site/)** · [Práca bez internetu, súkromie, vývoj a meranie výkonu](docs/web.md)
 
-100mscript načíta **LTE a 5G NR priamo zo [záznamu ROMES SQC](docs/sqc.md)**. Prijíma aj pôvodné exporty GSM, LTE a 5G NR v CSV. Pracuje lokálne. Rovnaké výpočty a exporty v Ruste používajú desktop s GPUI, web s WebAssembly a nástroj `measure` na dávkové spracovanie.
+100mscript načíta **LTE a 5G NR priamo zo [záznamu ROMES SQC](docs/sqc.md)**. Prijíma aj pôvodné exporty GSM, LTE a 5G NR v CSV. Pracuje lokálne. Desktop s GPUI, web s WebAssembly a nástroj `measure` na dávkové spracovanie používajú [spoločné výpočty v Bloode a Ruste](docs/blood.md). Na používanie hotovej aplikácie netreba inštalovať vývojové nástroje.
 
 ## Čo chcete vytvoriť?
 
@@ -78,9 +78,10 @@ Podrobnosti o [mapovaní a výpočtoch](docs/spracovanie.md) vrátane synchroniz
 
 ## Spustenie zo zdrojového kódu
 
-Použi stabilný Rust s Cargo a natívne vývojové nástroje systému. Na macOS treba nástroje Xcode, vo Windows MSVC a Windows SDK s kompilátorom shaderov `fxc.exe`.
+Potrebuješ stabilný Rust podľa `rust-toolchain`, Python 3.9 alebo novší a [Blood 0.0.28](docs/blood.md#zostavenie). Na Macu s Apple Silicon treba nástroje Xcode. Vo Windows x64 treba MSVC, Windows SDK s `fxc.exe` a LLVM s nástrojmi Clang, LLD, llvm-ar a llvm-nm. Inštalačný skript overí kontrolný súčet kompilátora a uloží ho do `target/toolchain/local`. Po `cargo clean` ho spusti znovu.
 
 ```sh
+python3 scripts/setup_blood.py
 cargo run --release --locked
 cargo run --release --locked -- --compact examples/meranie_5g.csv
 ```
@@ -90,6 +91,8 @@ Na Macu môžeš aplikáciu vyvíjať a testovať lokálne. Voliteľný príkaz 
 Vo Windows zostav obe binárky a vytvor ZIP pomocou Pythonu 3.
 
 ```powershell
+python scripts/setup_blood.py
+$env:LLVM_BIN = "$env:ProgramFiles\LLVM\bin"
 cargo build --release --locked --bins
 python scripts/distribution.py windows
 ```
@@ -120,12 +123,12 @@ cargo test --locked --all-targets --all-features
 cargo test --locked --no-default-features
 ```
 
-[Vývoj v Ruste a GPUI](docs/rust-gpui.md) opisuje štruktúru projektu, kontroly CSV, zostavovanie pre Windows z Macu a postup vydania. Python sa používa iba na pomocné kontroly a balenie. Na spustenie aplikácie aj CLI stačí rozbaliť príslušný balík.
+[Vývoj desktopu](docs/rust-gpui.md) opisuje štruktúru projektu, kontroly CSV, zostavovanie pre Windows z Macu a postup vydania. [Kontrola zhody s pôvodnou verziou](docs/blood.md#kontrola-funkcií) porovná rozhranie, chyby aj obsah exportov. Na spustenie aplikácie aj CLI stačí rozbaliť príslušný balík.
 
 Autor · Jakub Vysocan
 
 ## Vydania
 
-GitHub Actions automaticky testuje desktop a samostatne pripravuje aj [statickú zostavu webu](docs/web.md#nasadenie). Desktopové vydanie pre Windows x64 obsahuje prenosný ZIP a samostatný EXE. Používa sa stabilný Rust od 1.100.1, GPUI 0.3 a GPUI Kit 1.0.
+GitHub Actions automaticky testuje desktop a samostatne pripravuje aj [statickú zostavu webu](docs/web.md#nasadenie). Desktopové vydanie pre Windows x64 obsahuje prenosný ZIP a samostatný EXE. Zostava používa Blood 0.0.28, stabilný Rust od 1.100.1, GPUI 0.3 a GPUI Kit 1.0.
 
 Ku každému balíku patrí súbor `.sig` s podpisom Ed25519 nad výstupom `shasum -a 256` pre samotný názov súboru (bez cesty). Vydanie vyžaduje súkromný kľúč vo formáte PEM v GitHub Actions secret `COLLECTOR_SIGNING_KEY`. Podpis balíka je nezávislý od systémového podpisu aplikácie.

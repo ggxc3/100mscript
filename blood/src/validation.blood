@@ -1,0 +1,216 @@
+namespace measure
+
+// First eight slots follow the shared KEYS ordering. Optional inputs are
+// resolved per recording; the extra 12 signal slots preserve all six NR
+// pairs for export even if the user evaluated a different one.
+const RR_LAT: u64 = 0
+const RR_LON: u64 = 1
+const RR_FREQ: u64 = 2
+const RR_PCI: u64 = 3
+const RR_MCC: u64 = 4
+const RR_MNC: u64 = 5
+const RR_POWER: u64 = 6
+const RR_QUALITY: u64 = 7
+const RR_FLAG: u64 = 8
+const RR_SPEED: u64 = 9
+const RR_DATE: u64 = 10
+const RR_TIME: u64 = 11
+const RR_HZ: u64 = 12
+const RR_TOTAL: u64 = 13
+const RR_SCH: u64 = 14
+const RR_PAIRS: u64 = 15
+const RR_CHANNEL_KIND: u64 = 27
+
+@repr(C) @derive(Copy)
+pub struct RadioRequest {
+    present: u16, technology: u8, validate: u8, require_quality: u8, require_both: u8
+}
+
+fn rr_first(keys: [str], names: [str]) -> u64 {
+    for name in names {
+        let i = col_index(keys,name)
+        if i != NO_COLUMN { return i }
+    }
+    NO_COLUMN
+}
+fn rr_pairs() -> Vec<str> {
+    ["sspbch","sss","ssspbch","dmrs","pbch","pss","ss","nrss",""]
+}
+fn rr_defaults(keys: [str], tech: u8, mut out: [u64]) {
+    for id in 0..FIELD_COUNT { out[id] = col_default(keys,id,false) }
+    out[RR_FLAG] = rr_first(keys,["5gnr","nr"])
+    out[RR_SPEED] = rr_first(keys,["speed","speedkmh"])
+    out[RR_DATE] = col_index(keys,"date")
+    out[RR_TIME] = col_index(keys,"time")
+    out[RR_TOTAL] = col_index(keys,"totalpower")
+    out[RR_SCH] = col_index(keys,"schpower")
+    let fallback = NO_COLUMN
+    let pair = NO_COLUMN
+    let pair_quality = NO_COLUMN
+    let names = rr_pairs()
+    for i in 0..names.len() {
+        let power = col_index(keys,"${names[i]}rsrp")
+        let quality = col_index(keys,"${names[i]}sinr")
+        if i < 6 {
+            out[RR_PAIRS+i*2] = power
+            out[RR_PAIRS+i*2+1] = quality
+        }
+        if power == NO_COLUMN { continue }
+        if fallback == NO_COLUMN { fallback = power }
+        if pair == NO_COLUMN && quality != NO_COLUMN {
+            pair = power
+            pair_quality = quality
+        }
+    }
+    if tech == GSM {
+        out[RR_FREQ] = rr_first(keys,["frequency","arfcn"])
+        out[RR_POWER] = rr_first(keys,["totalpower","schpower"])
+        out[RR_PCI] = NO_COLUMN
+        out[RR_QUALITY] = NO_COLUMN
+    } else if tech == LTE {
+        out[RR_FREQ] = rr_first(keys,["frequency","earfcn"])
+        out[RR_POWER] = rr_first(keys,["rsrp","ltersrp"])
+        out[RR_QUALITY] = rr_first(keys,["sinr","ltesinr"])
+    } else {
+        out[RR_FREQ] = rr_first(keys,["ssref","frequency","nrarfcn"])
+        out[RR_POWER] = if pair != NO_COLUMN { pair } else { fallback }
+        out[RR_QUALITY] = pair_quality
+    }
+}
+fn rr_present(request: RadioRequest, id: u64) -> bool {
+    request.present & (1u16 << id.to_u16()) != 0
+}
+fn rr_known_pair(prefix: str) -> bool {
+    for name in rr_pairs() { if prefix == name { return true } }
+    false
+}
+
+// A partial override may select its own matching pair, never the default
+// partner from another family. Explicit incompatible known pairs either
+// fail validation or omit the unused SINR, just as in the original UI.
+fn rr_override_pair(keys: [str], selected: [str], request: RadioRequest, mut out: [u64]) -> u64 {
+    let a = rr_present(request,RR_POWER)
+    let b = rr_present(request,RR_QUALITY)
+    let power = col_key(selected[RR_POWER])
+    let quality = col_key(selected[RR_QUALITY])
+    if a && !b && selected[RR_POWER].len() != 0 {
+        out[RR_QUALITY] = NO_COLUMN
+        if power.ends_with("rsrp") {
+            let prefix = power.strip_suffix("rsrp") ?? ""
+            out[RR_QUALITY] = col_index(keys,"${prefix}sinr")
+        }
+    } else if b && !a && selected[RR_QUALITY].len() != 0 {
+        out[RR_POWER] = NO_COLUMN
+        if quality.ends_with("sinr") {
+            let prefix = quality.strip_suffix("sinr") ?? ""
+            out[RR_POWER] = col_index(keys,"${prefix}rsrp")
+        }
+    } else if a && b && power.ends_with("rsrp") && quality.ends_with("sinr") {
+        let left = power.strip_suffix("rsrp") ?? ""
+        let right = quality.strip_suffix("sinr") ?? ""
+        if left != right && rr_known_pair(left) && rr_known_pair(right) {
+            if request.require_quality != 0 { return 21 }
+            out[RR_QUALITY] = NO_COLUMN
+            return 22
+        }
+    }
+    0
+}
+
+// Return 1..10 for a missing field, 11..18 for a duplicate mapping,
+// 21 for incompatible NR families and 23 for incomplete GSM powers.
+@export("measure_radio_columns")
+pub fn radio_columns(data: [u8], ends: [u64], request: RadioRequest, mut out: [u64]) -> u64 {
+    let width = if request.validate != 0 { ends.len()-10 } else { ends.len() }
+    let keys = col_keys(data,ends[..width])
+    rr_defaults(keys,request.technology,mut out)
+    if request.validate == 0 { return 0 }
+    let selected = Vec.new<str>()
+    for i in 0..10 {
+        let name = col_trimmed(data,ends,width+i)
+        if rr_present(request,i) {
+            out[i] = if name.len() == 0 { NO_COLUMN } else { col_index(keys,col_key(name)) }
+        }
+        selected.push(name)
+    }
+    let omit_quality = false
+    if request.technology == SA || request.technology == NSA {
+        let status = rr_override_pair(keys,selected,request,mut out)
+        if status == 21 { return status }
+        omit_quality = status == 22
+    }
+    let order: [u64;8] = [RR_LAT,RR_LON,RR_MCC,RR_MNC,RR_PCI,RR_FREQ,RR_POWER,RR_QUALITY]
+    for id in order {
+        if out[id] != NO_COLUMN { continue }
+        if id == RR_QUALITY && omit_quality { continue }
+        let optional = (id == RR_PCI && request.technology == GSM) ||
+                       (id == RR_QUALITY && request.require_quality == 0)
+        if !optional || (rr_present(request,id) && selected[id].len() > 0) { return id+1 }
+    }
+    for i in 0..FIELD_COUNT {
+        if out[i] == NO_COLUMN { continue }
+        for j in 0..i {
+            if out[j] == out[i] { return 11+i }
+        }
+    }
+    if request.technology == GSM && request.require_both != 0 &&
+       (out[RR_TOTAL] == NO_COLUMN || out[RR_SCH] == NO_COLUMN) { return 23 }
+    let channel = keys[out[RR_FREQ]]
+    out[RR_CHANNEL_KIND] = match channel { "arfcn" => 1, "earfcn" => 2, "nrarfcn" => 3, _ => 0 }
+    out[RR_HZ] = if out[RR_CHANNEL_KIND] == 0 { out[RR_FREQ] } else { rr_first(keys,["ssref","frequency"]) }
+    for id in RR_FLAG..=RR_SPEED {
+        if rr_present(request,id) && out[id] == NO_COLUMN { return id+1 }
+    }
+    0
+}
+
+@repr(C) @derive(Copy)
+pub struct RadioSource {
+    technology: u8, primary: u8, mode: u8, report: u8, filter: u8, speed_limit: u8,
+    has_speed: u8, has_flag: u8, has_hz: u8, previous: u8, kind: u8
+}
+@export("measure_source_warnings")
+pub fn source_warnings(s: RadioSource) -> u8 {
+    let flags = 0u8
+    if s.speed_limit != 0 && s.has_speed == 0 { flags = flags | 1 }
+    let need_flag = s.primary == NSA || (s.mode == AREA && s.primary == LTE && s.report != 0)
+    if s.technology == LTE && need_flag && s.has_flag == 0 { flags = flags | 2 }
+    if s.previous != 255 && s.kind != s.previous { flags = flags | 4 }
+    if s.filter != 0 && s.has_hz == 0 { flags = flags | 8 }
+    if s.mode == POINTS && s.report != 0 && s.has_hz == 0 { flags = flags | 16 }
+    flags
+}
+
+test "5G defaults choose one complete pair before the first orphan" {
+    let keys: Vec<str> = ["latitude","longitude","mcc","mnc","pci","nrarfcn","ssref",
+                          "sspbchrsrp","sssrsrp","ssssinr","pssrsrp","psssinr"]
+    let out = Vec.filled(28,NO_COLUMN)
+    rr_defaults(keys,NSA,mut out)
+    assert out[RR_FREQ] == 6 && out[RR_POWER] == 8 && out[RR_QUALITY] == 9
+    let req = RadioRequest { present: 64, technology: SA, validate: 1, require_quality: 1, require_both: 0 }
+    let user: Vec<str> = ["","","","","","","PSS-RSRP","","",""]
+    assert rr_override_pair(keys,user,req,mut out) == 0
+    assert out[RR_QUALITY] == 11
+}
+
+
+test "known 5G pairs reject conflicting explicit quality only when enabled" {
+    let keys: Vec<str> = ["latitude","longitude","mcc","mnc","pci","nrarfcn","ssrsrp","psssinr"]
+    let ids = Vec.filled(28,NO_COLUMN)
+    let request = RadioRequest { present:192, technology:NSA, validate:1, require_quality:1, require_both:0 }
+    let chosen: Vec<str> = ["","","","","","","SS-RSRP","PSS SINR","",""]
+    assert rr_override_pair(keys,chosen,request,mut ids) == 21
+    request.require_quality = 0
+    assert rr_override_pair(keys,chosen,request,mut ids) == 22 && ids[RR_QUALITY] == NO_COLUMN
+}
+
+test "source warnings preserve separate LTE and NR validation requirements" {
+    let s = RadioSource { technology:LTE, primary:NSA, mode:AREA, report:1, filter:1, speed_limit:1,
+                          has_speed:0, has_flag:0, has_hz:0, previous:255, kind:2 }
+    assert source_warnings(s) == 11
+    s.technology = NSA
+    assert source_warnings(s) == 9
+    s.mode = POINTS
+    s.previous = 0
+    assert source_warnings(s) == 29
+}

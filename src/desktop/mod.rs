@@ -52,22 +52,23 @@ type Field = Entity<InputState>;
 type Choice = Entity<SelectState<SearchableVec<String>>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
 enum Page {
-    Welcome,
-    Review,
-    Settings,
-    Reset,
-    Help,
-    Files,
-    Mapping,
-    Filters,
-    Time,
-    Results,
-    Log,
-    About,
-    Output,
-    Pdf,
-    Map,
+    Welcome = 0,
+    Files = 1,
+    Review = 2,
+    Settings = 3,
+    Results = 4,
+    Mapping = 5,
+    Time = 6,
+    Filters = 7,
+    Map = 8,
+    Output = 9,
+    Pdf = 10,
+    Help = 11,
+    Log = 12,
+    Reset = 13,
+    About = 14,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -207,9 +208,12 @@ impl Flow {
     }
 
     fn from_config(c: &Config) -> Self {
-        match c.task() {
-            Mode::Area if !c.coverage.template_path.is_empty() => Self::AreaReport,
-            Mode::Points if !c.coverage.template_path.is_empty() => Self::StationReport,
+        match engine::blood::editor_task(
+            c.task().wire(),
+            (!c.coverage.template_path.is_empty()).into(),
+        ) {
+            5 => Self::AreaReport,
+            6 => Self::StationReport,
             _ => Self::Measurements,
         }
     }
@@ -455,16 +459,16 @@ impl Desktop {
     }
     fn navigate(&mut self, page: Page, cx: &mut Cx) {
         let from = self.page;
-        if page == from {
+        let stack: Vec<u8> = self.parents.iter().map(|p| *p as u8).collect();
+        let length = engine::blood::editor_history(from as u8, page as u8, &stack);
+        if length < 0 {
             cx.notify();
             return;
         }
-        if page.step().is_some() {
-            self.parents.clear();
-        } else if let Some(i) = self.parents.iter().rposition(|v| *v == page) {
-            self.parents.truncate(i);
-        } else if from != Page::Map {
+        if length as usize > self.parents.len() {
             self.parents.push(from);
+        } else {
+            self.parents.truncate(length as usize);
         }
         self.calendar = None;
         self.error = None;
@@ -498,15 +502,10 @@ impl Desktop {
             self.close_map(cx);
             return;
         }
-        let to = self.parents.last().copied().unwrap_or(match self.page {
-            Page::Files | Page::Welcome => Page::Welcome,
-            Page::Settings => Page::Review,
-            Page::Results if self.result.as_ref().is_some_and(|r| r.task() != self.task) => {
-                Page::Files
-            }
-            Page::Results => Page::Settings,
-            Page::Pdf => Page::Results,
-            _ => Page::Files,
+        let to = self.parents.last().copied().unwrap_or_else(|| {
+            let stale = self.result.as_ref().is_some_and(|r| r.task() != self.task);
+            let page = engine::blood::editor_back(self.page as u8, stale.into());
+            Page::STEPS[page as usize]
         });
         self.navigate(to, cx);
     }
@@ -773,6 +772,7 @@ impl Page {
         Self::Results,
     ];
     fn step(self) -> Option<usize> {
-        Self::STEPS.iter().position(|v| *v == self).map(|i| i + 1)
+        let step = engine::blood::editor_step(self as u8);
+        (step > 0).then_some(step as usize)
     }
 }

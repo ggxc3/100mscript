@@ -1,3 +1,5 @@
+import { panel } from '../panel'
+import { timeOptions, zoomed } from './geo'
 import type { TargetedPointerEvent, TargetedWheelEvent } from 'preact'
 import { ui } from '../state'
 import { reader } from '../compute'
@@ -199,9 +201,7 @@ export class MapController {
     const v = this.view
     if (!v) return
     const [a, b] = anchor || [v.width / 2, v.height / 2]
-    const [x, y] = world(v, a, b)
-    const scale = Math.min(30, Math.max(0.00015, by * v.scale))
-    this.set({ ...v, scale, x: x - (a - v.width / 2) / scale, y: y + (b - v.height / 2) / scale }, true)
+    this.set(zoomed(v, a - v.width / 2, b - v.height / 2, by), true)
   }
   country = () =>
     this.set({
@@ -322,31 +322,18 @@ export class MapController {
     return this.view ? visible(this.tubes, this.view) : []
   }
   addEnd(list: Pick[]) {
-    const times = new Set<number>(),
-      candidates: FixedPick[] = []
-    for (const p of list) {
-      if (!p.raw) continue
-      const pick = { raw: p.raw, index: p.index }
-      const ms = pickedTime(pick)
-      if (!Number.isFinite(ms) || times.has(ms)) continue
-      times.add(ms)
-      candidates.push(pick)
-    }
+    const restart = this.ends.length >= 2 && this.replaceEnd === undefined
+    const at = restart ? 0 : (this.replaceEnd ?? this.ends.length)
+    const other = !restart ? this.ends[1 - at] : undefined
+    const previous = other && pickedTime(other)
+    const candidates = timeOptions(list, previous)
     if (!candidates.length)
       return this.fail('Na tomto mieste nie je bod s dátumom a časom. Priblížte mapu a vyberte iný bod.')
-    if (this.ends.length >= 2 && this.replaceEnd === undefined) {
+    if (restart) {
       this.ends = []
       this.candidates = []
     }
     this.tunnel = undefined
-    const at = this.replaceEnd ?? this.ends.length
-    const other = this.ends[1 - at]
-    const previous = other && pickedTime(other)
-    candidates.sort((a, b) =>
-      previous == null
-        ? pickedTime(a) - pickedTime(b)
-        : Math.abs(pickedTime(a) - previous) - Math.abs(pickedTime(b) - previous),
-    )
     this.ends[at] = candidates.find((c) => pickedTime(c) !== previous) || candidates[0]
     this.candidates[at] = candidates
     this.replaceEnd = undefined
@@ -402,8 +389,7 @@ export class MapController {
   }
   wheel = (e: TargetedWheelEvent<HTMLCanvasElement>) => {
     e.preventDefault()
-    const delta = e.deltaMode ? e.deltaY * 20 : e.deltaY
-    this.zoom(Math.exp(-Math.max(-180, Math.min(180, delta)) * 0.0038), this.pos(e))
+    this.zoom(panel().panel_wheel(e.deltaY, e.deltaMode), this.pos(e))
   }
   down = (e: TargetedPointerEvent<HTMLCanvasElement>) => {
     if (e.button !== 0) return

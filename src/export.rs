@@ -4,28 +4,27 @@ use tempfile::NamedTempFile;
 mod columns;
 pub use columns::CsvHeader;
 
+fn suffix(c: &Config, source: &str, index: u8) -> String {
+    let params = blood::Filename {
+        task: c.task().wire(),
+        tech: c.coverage.technology.wire(),
+        mobile: c.mobile_mode_enabled.into(),
+        sqc: if !is_sqc(source) {
+            0
+        } else if c.sqc_technology == SqcStream::Lte {
+            1
+        } else {
+            2
+        },
+        db: c.coverage.db.into(),
+    };
+    let mut buffer = vec![0; c.output_suffix.len() + 64];
+    let len = blood::filename(&params, c.output_suffix.as_bytes(), index, &mut buffer);
+    buffer.truncate(len as usize);
+    String::from_utf8(buffer).expect("valid UTF-8 output name")
+}
+
 pub fn outputs(c: &Config) -> [String; 2] {
-    let mut suffix = c.output_suffix.trim().to_owned();
-    if !suffix.is_empty() && !suffix.starts_with('_') {
-        suffix.insert(0, '_')
-    }
-    if c.task().is_coverage() {
-        suffix.push_str(match c.task() {
-            Mode::Area => "_area",
-            Mode::Points => "_points",
-            _ => "_coverage",
-        });
-        suffix.push('_');
-        suffix.push_str(
-            &c.coverage
-                .technology
-                .label()
-                .to_lowercase()
-                .replace(' ', "_"),
-        );
-    } else if c.mobile_mode_enabled && !suffix.ends_with("_mobile") {
-        suffix.push_str("_mobile")
-    }
     let first = if c.task() == Mode::Frequencies && !c.frequency_inputs.is_empty() {
         c.frequency_inputs.first().map(|f| f.file_path.as_str())
     } else {
@@ -35,32 +34,19 @@ pub fn outputs(c: &Config) -> [String; 2] {
             .find(|p| !p.is_empty())
     };
     let first = first.unwrap_or(c.file_path.trim());
-    if c.task() == Mode::Zones && !c.mobile_mode_enabled && is_sqc(first) {
-        suffix.push_str(if c.sqc_technology == SqcStream::Lte {
-            "_lte"
-        } else {
-            "_5g"
-        });
-    }
     let mut path = PathBuf::from(first);
     path.set_extension("");
-    let base = format!("{}{suffix}", path.display());
     let values = if c.task() == Mode::Frequencies {
-        [
-            (&c.frequency_5g_output_path, "frequencies_5g"),
-            (&c.frequency_lte_output_path, "frequencies_lte"),
-        ]
+        [&c.frequency_5g_output_path, &c.frequency_lte_output_path]
     } else {
-        [
-            (&c.output_zones_file_path, "zones"),
-            (&c.output_stats_file_path, "stats"),
-        ]
+        [&c.output_zones_file_path, &c.output_stats_file_path]
     };
-    values.map(|(v, s)| {
-        if v.trim().is_empty() {
-            format!("{base}_{s}.csv")
+    std::array::from_fn(|i| {
+        let v = values[i].trim();
+        if v.is_empty() {
+            format!("{}{}", path.display(), suffix(c, first, i as u8))
         } else {
-            v.trim().to_owned()
+            v.to_owned()
         }
     })
 }
@@ -93,21 +79,8 @@ pub(super) fn protocol_path(c: &Config) -> String {
         .unwrap_or(c.file_path.trim());
     let source = Path::new(first);
     let stem = source.file_stem().unwrap_or_default().to_string_lossy();
-    let kind = if c.task() == Mode::Points {
-        "stanovistia"
-    } else if c.coverage.db {
-        "obec_db"
-    } else {
-        "obec"
-    };
-    let technology = c
-        .coverage
-        .technology
-        .label()
-        .to_lowercase()
-        .replace(' ', "_");
     source
-        .with_file_name(format!("{stem}_protokol_{kind}_{technology}.xlsx"))
+        .with_file_name(format!("{stem}{}", suffix(c, first, 2)))
         .to_string_lossy()
         .into_owned()
 }

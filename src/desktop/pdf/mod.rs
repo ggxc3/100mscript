@@ -2,11 +2,12 @@
 //! capturing any window chrome, other applications, or local file paths.
 mod paper;
 use super::*;
-use engine::{CoverageExport, CoverageTotals};
+use engine::{CoverageExport, blood};
 use layout::*;
 #[cfg(not(target_os = "wasi"))]
 pub(super) use paper::swatch;
 pub(super) use paper::{Fonts, fill, rounded};
+use results::Plan;
 #[cfg(not(target_os = "wasi"))]
 mod form;
 #[cfg(not(target_os = "wasi"))]
@@ -62,41 +63,5 @@ impl Report {
         progress(engine::Activity::Phase("Pripravujem výsledky pre PDF", 5));
         let book = self.layout()?;
         book.finish(self.maps.as_ref(), progress, stop)
-    }
-
-    fn layout(&self) -> Result<Book<'_>> {
-        let mut book = Book::new(&self.info)?;
-        self.results(&mut book);
-        if self.info.sources {
-            self.sources(&mut book);
-        }
-        Ok(book)
-    }
-    fn segmented(&self) -> bool {
-        self.config.zone_mode == "segments"
-            && !matches!(self.config.task(), Mode::Area | Mode::Points)
-    }
-    fn unit(&self) -> &'static str {
-        match self.config.task() {
-            Mode::Points => "Stanovištia",
-            _ if self.segmented() => "Úseky",
-            _ => "Zóny",
-        }
-    }
-    fn filters(&self) -> bool {
-        self.config
-            .filter_paths
-            .as_ref()
-            .is_some_and(|s| !s.is_empty())
-    }
-    fn title(&self) -> &'static str {
-        match self.config.task() {
-            Mode::Area => "Pokrytie obce alebo územia",
-            Mode::Points => "Pokrytie stanovíšť",
-            Mode::Coverage if self.segmented() => "Pokrytie trasy",
-            Mode::Coverage => "Pokrytie v štvorcovej sieti",
-            Mode::Zones => "Vyhodnotenie signálu podľa operátora",
-            Mode::Frequencies => "Kontrola frekvencií LTE a 5G",
-        }
     }
 }

@@ -1,0 +1,276 @@
+namespace panel
+
+// Files never cross this boundary. Only device metadata, chosen field names
+// and settings are needed to construct the JSON accepted by the worker.
+@derive(std.Json)
+struct Source {
+    path: str, encoding: str, tech: str, sqc: bool, scanners: Vec<str>,
+    hz: str, plmn: str, name: str, error: str, identity: str, primary: bool
+}
+@derive(std.Json)
+struct Params {
+    tech: str, explicitTech: bool, geometry: str, size: str, radius: str, share: bool,
+    checkQuality: bool, lteQuality: bool, bothGsm: bool, preferPassing: bool,
+    thresholds: std.json.Value, building: str, antenna: str, speed: str, nrColumn: str,
+    contiguous: bool, tolerance: str, bandwidth: Vec<str>, power: str, quality: str,
+    stream: str, mobile: bool, empty: bool, custom: bool, operators: str, shareLegacy: bool,
+    db: bool, gsmSch: bool
+}
+@derive(std.Json)
+struct Form {
+    task: str, p: Params, main: Vec<Source>, lte: Vec<Source>, gsm: Vec<Source>,
+    grid: Option<Source>, template: Option<Source>, code: str, place: str,
+    rules: Vec<str>, columns: std.json.Value, anchor: std.json.Value,
+    frequency: std.json.Value, cuts: std.json.Value, paused: bool, span: Vec<Option<u64>>
+}
+
+fn mode(task: str) -> str {
+    let modes = ["zones","frequencies","coverage","area","points"]
+    modes[workflow.mode(task_id(task)).to_u64()].clone()
+}
+fn protocol(task: str) -> bool { workflow.protocol(task_id(task)) }
+fn uses_anchor(task: str, tech: str, mobile: bool) -> bool {
+    workflow.needs_lte(task_id(task),tech_id(tech),mobile)
+}
+fn includes_lte(s: Source) -> bool {
+    if !s.sqc { return false }
+    for radio in s.scanners { if radio == "lte" { return true } }
+    false
+}
+fn embedded(j: Form) -> bool {
+    let n = 0u64
+    for s in j.main { if includes_lte(s) { n = n+1 } }
+    workflow.use_lte_scanner(uses_anchor(j.task,j.p.tech,j.p.mobile),j.lte.len(),j.main.len(),n)
+}
+fn stream(p: Params) -> str { if p.mobile { "5g" } else { p.stream.clone() } }
+fn radio_name(t: str) -> str {
+    if t == "5g_sa" { "5G SA" } else if t == "5g_nsa" { "5G NSA" } else if t == "gsm" { "GSM" } else { "LTE" }
+}
+
+fn files(j: Form) -> Vec<Source> {
+    let list = j.main.clone()
+    if uses_anchor(j.task,j.p.tech,j.p.mobile) {
+        for s in j.lte { list.push(s.clone()) }
+    }
+    if j.task == "areaReport" { for s in j.gsm { list.push(s.clone()) } }
+    if mode(j.task) == "area" && j.grid is .Some(s) { list.push(s.clone()) }
+    if protocol(j.task) && j.template is .Some(s) { list.push(s.clone()) }
+    list
+}
+
+fn verify(j: Form) fails { Invalid } {
+    required(j.main.len() > 0,"Pridajte hlavné meranie CSV alebo SQC.")?
+    let list = files(j)
+    for s in list {
+        if s.error.len() > 0 { fail Invalid { message:"${s.name} · ${s.error}" } }
+    }
+    let sqc = false
+    for s in j.main {
+        sqc = sqc || s.sqc
+        if j.task == "frequencies" {
+            required(s.tech.len() != 0,"${s.name} · Vyberte technológiu LTE alebo 5G.")?
+            required(s.sqc || s.hz.len() != 0,"${s.name} · Vyberte stĺpec s frekvenciou v Hz.")?
+        } else if !s.primary {
+            let name = if j.task == "zones" { stream(j.p) } else { radio_name(j.p.tech) }
+            fail Invalid { message:"${s.name} · Chýba skener pre $name. Vyberte iný súbor alebo technológiu." }
+        }
+    }
+    let seen = Set.new<str>()
+    for s in list {
+        if seen.contains(s.identity) {
+            fail Invalid { message:"${s.name} · Súbor už používate v inom poli. Skontrolujte podklady. Ak SQC obsahuje oba skenery, stačí ho pridať raz." }
+        }
+        seen.insert(s.identity.clone())
+    }
+    let kind = mode(j.task)
+    if kind == "area" { required(j.grid is .Some(_),"Pridajte definičnú mriežku UTM 34N v CSV.")? }
+    if protocol(j.task) { required(j.template is .Some(_),"Pridajte šablónu protokolu XLSX.")? }
+    if j.task == "areaReport" { required(j.gsm.len() > 0,"Pre protokol obce pridajte samostatné GSM meranie CSV.")? }
+    if uses_anchor(j.task,j.p.tech,j.p.mobile) && !embedded(j) {
+        if j.task == "zones" || protocol(j.task) || sqc {
+            required(j.lte.len() > 0,"Pridajte meranie LTE s príznakom NR.")?
+        }
+        if kind == "points" && j.lte.len() > 0 {
+            required(j.main.len() == j.lte.len(),"Ku každému 5G meraniu pridajte jedno LTE meranie v rovnakom poradí.")?
+        }
+    }
+}
+
+fn paths(list: [Source]) -> Vec<str> {
+    let names = Vec.new<str>()
+    for s in list { names.push(s.path.clone()) }
+    names
+}
+
+fn operators(text: str, mut w: std.json.Writer) fails { Invalid } {
+    required(js_trim(text).len() > 0,"Zadajte aspoň jedného operátora, napríklad 231:1.")?
+    for entry in js_words(text) {
+        let v = entry.split(":")
+        required(v.len() >= 2 && v.len() <= 3 && v[0].len() != 0 && v[1].len() != 0,"Použite MCC:MNC alebo MCC:MNC:PCI.")?
+        w.begin_object()
+        w.field_str("mcc",v[0])
+        w.field_str("mnc",v[1])
+        w.field_str("pci",if v.len() == 3 { v[2].clone() } else { "" })
+        w.end_object()
+    }
+}
+
+fn thresholds(p: Params, tech: str, key: str, label: str) -> f64 fails { Invalid } {
+    let missing = "$label · Zadajte číslo."
+    let limits = p.thresholds.get(tech) ?? fail Invalid { message:missing.clone() }
+    let val = limits.get(key) ?? fail Invalid { message:missing.clone() }
+    numeric(val.as_str() ?? "",label,0,false)?
+}
+
+fn mapping(values: std.json.Value, extra: str, mut w: std.json.Writer) {
+    w.begin_object()
+    if values is .Object { keys, values: fields } {
+        for i in 0..keys.len() {
+            if keys[i] == "nr" && extra.len() > 0 { continue }
+            w.field(keys[i],fields[i])
+        }
+    }
+    if extra.len() > 0 { w.field_str("nr",extra) }
+    w.end_object()
+}
+
+fn frequency_radio(s: Source, tech: str, hz: str, plmn: str, mut w: std.json.Writer) {
+    w.begin_object()
+    w.field_str("technology",tech)
+    w.field_str("file_path",s.path)
+    w.field_str("frequency_column",hz)
+    w.field_str("plmn_column",plmn)
+    w.end_object()
+}
+
+fn frequencies(j: Form, mut w: std.json.Writer) fails { Invalid } {
+    w.field_bool("frequency_mode_enabled",true)
+    w.key("frequency_inputs")
+    w.begin_array()
+    for s in j.main {
+        if s.sqc {
+            for tech in s.scanners {
+                if s.tech == "both" || s.tech == tech {
+                    frequency_radio(s,tech,if tech == "lte" { "Frequency" } else { "SSRef" },"",mut w)
+                }
+            }
+        } else { frequency_radio(s,s.tech,s.hz,s.plmn,mut w) }
+    }
+    w.end_array()
+    for i in 0..2 {
+        let v = if i < j.p.bandwidth.len() && j.p.bandwidth[i].len() > 0 { j.p.bandwidth[i].clone() } else { "0" }
+        w.field_f64(if i == 0 { "frequency_lte_bv_mhz" } else { "frequency_5g_bv_mhz" },numeric(v,if i == 0 { "BW LTE" } else { "BW 5G" },1,false)?)
+    }
+    w.field("frequency_column_mappings",j.frequency)
+}
+
+fn legacy(j: Form, mut w: std.json.Writer) fails { Invalid } {
+    w.field("column_mapping_names",j.columns)
+    w.field_str("sqc_technology",stream(j.p))
+    w.field_f64("rsrp_threshold",numeric(j.p.power,"RSRP",0,false)?)
+    w.field_f64("sinr_threshold",numeric(j.p.quality,"SINR",0,false)?)
+    w.field_bool("include_empty_zones",j.p.empty)
+    let custom = j.p.empty && j.p.custom
+    w.field_bool("add_custom_operators",custom)
+    w.key("custom_operators")
+    w.begin_array()
+    if custom { operators(j.p.operators,mut w)? }
+    w.end_array()
+    w.field_bool("keep_original_rows",j.p.shareLegacy)
+    w.field_bool("mobile_mode_enabled",j.p.mobile)
+    w.field("mobile_nsa_lte_file_paths",if !j.p.mobile { Vec.new<str>() } else if embedded(j) { paths(j.main) } else { paths(j.lte) })
+    w.field_f64("mobile_time_tolerance_ms",if j.p.mobile { numeric(j.p.tolerance,"Tolerancia",1,true)? } else { 1000.0 })
+}
+
+fn survey(j: Form, mut w: std.json.Writer) fails { Invalid } {
+    let kind = mode(j.task)
+    let route = kind == "coverage" && j.p.geometry == "segments"
+    let area = kind == "area"
+    let points = kind == "points"
+    let tech = j.p.tech.clone()
+    let lte = uses_anchor(j.task,tech,j.p.mobile)
+    let gsm = j.task == "areaReport"
+    let nr = js_trim(j.p.nrColumn)
+    let quality = tech != "gsm" && j.p.checkQuality
+    w.key("column_mapping_names")
+    mapping(j.columns,if tech == "lte" { nr.clone() } else { "" },mut w)
+    w.field_bool("include_empty_zones",true)
+    w.field_bool("keep_original_rows",j.p.share)
+    w.field_f64("rsrp_threshold",thresholds(j.p,tech,"power","Prah signálu")?)
+    w.field_f64("sinr_threshold",if quality { thresholds(j.p,tech,"quality","Prah SINR")? } else { -5.0 })
+    w.field_f64("mobile_time_tolerance_ms",if kind == "coverage" && lte { numeric(j.p.tolerance,"Tolerancia",1,true)? } else { 1000.0 })
+    w.key("coverage")
+    w.begin_object()
+    w.field_str("technology",tech)
+    w.field_bool("use_sinr",quality)
+    w.field_bool("check_both_gsm_powers",j.p.bothGsm)
+    w.field_f64("antenna_db",numeric(j.p.antenna,"Korekcia antény",0,false)?)
+    w.field_f64("building_db",numeric(j.p.building,"Útlm budovy",0,false)?)
+    if js_trim(j.p.speed).len() > 0 { w.field_f64("max_speed_kmh",numeric(j.p.speed,"Maximálna rýchlosť",1,false)?) }
+    else { w.field_null("max_speed_kmh") }
+    if area && j.grid is .Some(g) { w.field_str("grid_file_path",g.path) } else { w.field_str("grid_file_path","") }
+    w.field_str("municipality_code",if area { js_trim(j.code) } else { "" })
+    w.field_f64("radius_m",if points { numeric(j.p.radius,"Polomer",2,false)? } else { 1.5 })
+    w.field_bool("point_prefer_passing",points && j.p.preferPassing)
+    w.field_bool("contiguous_files",route && j.main.len() > 1 && j.p.contiguous)
+    if route && j.span.len() == 2 {
+        w.field("start_segment",j.span[0])
+        w.field("end_segment",j.span[1])
+    } else {
+        w.field_null("start_segment")
+        w.field_null("end_segment")
+    }
+    if protocol(j.task) && j.template is .Some(t) { w.field_str("template_path",t.path) } else { w.field_str("template_path","") }
+    w.field_str("municipality",if gsm { js_trim(j.place) } else { "" })
+    w.field_bool("db",gsm && tech != "lte" && j.p.db)
+    w.key("gsm")
+    w.begin_object()
+    if gsm {
+        w.field("input_file_paths",paths(j.gsm))
+        w.field_f64("power_threshold",thresholds(j.p,"gsm","power","Prah GSM")?)
+        w.key("column_mapping_names")
+        w.begin_object()
+        if j.p.gsmSch { w.field_str("rsrp","SCHPower") }
+        w.end_object()
+    }
+    w.end_object()
+    w.key("lte")
+    w.begin_object()
+    if lte {
+        w.field("input_file_paths",if embedded(j) { paths(j.main) } else { paths(j.lte) })
+        w.field_bool("use_sinr",j.p.lteQuality)
+        w.key("column_mapping_names")
+        mapping(j.anchor,nr,mut w)
+        if area { w.field_f64("power_threshold",thresholds(j.p,"lte","power","Prah LTE")?) }
+        else { w.field_null("power_threshold") }
+        if area && j.p.lteQuality { w.field_f64("sinr_threshold",thresholds(j.p,"lte","quality","Kvalita LTE")?) }
+        else { w.field_null("sinr_threshold") }
+    }
+    w.end_object()
+    w.end_object()
+}
+
+fn config(j: Form) -> str fails { Invalid } {
+    let kind = mode(j.task)
+    let fixed = kind == "area" || kind == "points"
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("mode",kind)
+    w.field_str("file_path",if j.main.len() == 0 { "" } else { j.main[0].path.clone() })
+    w.field("input_file_paths",paths(j.main))
+    w.field("filter_paths",j.rules)
+    w.key("encoding_overrides")
+    w.begin_object()
+    for s in files(j) {
+        if s.encoding != "auto" { w.field_str(s.path,s.encoding) }
+    }
+    w.end_object()
+    w.field_f64("zone_size_m",if fixed { 100.0 } else { numeric(j.p.size,"Veľkosť zóny",2,false)? })
+    w.field_str("zone_mode",if fixed { "center" } else { j.p.geometry.clone() })
+    if j.paused { w.field("time_windows",Vec.new<str>()) } else { w.field("time_windows",j.cuts) }
+    if kind == "frequencies" { frequencies(j,mut w)? }
+    else if kind == "zones" { legacy(j,mut w)? }
+    else { survey(j,mut w)? }
+    w.end_object()
+    w.finish()
+}

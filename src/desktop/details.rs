@@ -284,10 +284,13 @@ impl Desktop {
             .child(page_title("Stĺpce CSV", "Pri ukladaní zvoľte Operátori samostatne alebo Najlepší operátor. Druhá možnosť uloží za každé miesto a technológiu celý riadok najlepšej siete. Cez Vybrať stĺpce ponechajte aj zvolenú dvojicu RSRP a SINR.", p))
             .child(page_title("Protokol PDF", "Pri voľbe Podľa tabuliek má každá sieť vlastnú mapu. Výrez, prostredie a vzhľad značiek nastavíte raz pre všetky mapy. Ak chcete uložiť len otvorený pohľad, zvoľte Iba aktuálna mapa.", p))
             .child(note(shortcuts, p))
-            .child(note("Jakub Vysocan  ·  Rust a GPUI", p))
+            .child(note("Jakub Vysocan  ·  Blood, Rust a GPUI", p))
             .child(rule(p))
             .child(section("Písmo Inter v protokoloch PDF"))
             .child(note(include_str!("../../assets/fonts/Inter-LICENSE"), p))
+            .child(rule(p))
+            .child(section("Blood"))
+            .child(note(include_str!("../../assets/Blood-LICENSE.txt"), p))
     }
 }
 

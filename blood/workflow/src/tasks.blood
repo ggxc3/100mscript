@@ -1,0 +1,80 @@
+namespace workflow
+
+// Public desktop modes 0..4 and the two separate protocol workspaces.
+const ZONES: u8 = 0
+const FREQUENCIES: u8 = 1
+const COVERAGE: u8 = 2
+const AREA: u8 = 3
+const STATIONS: u8 = 4
+const REPORT_AREA: u8 = 5
+const REPORT_STATIONS: u8 = 6
+const LTE: u8 = 1
+const SA: u8 = 2
+const NSA: u8 = 3
+
+pub fn task(mode: u8, report: bool) -> u8 {
+    if report && mode == AREA { return REPORT_AREA }
+    if report && mode == STATIONS { return REPORT_STATIONS }
+    mode
+}
+
+pub fn mode(task: u8) -> u8 {
+    if task == REPORT_AREA { return AREA }
+    if task == REPORT_STATIONS { return STATIONS }
+    task
+}
+
+pub fn protocol(task: u8) -> bool { task == REPORT_AREA || task == REPORT_STATIONS }
+pub fn coverage(task: u8) -> bool { task >= COVERAGE }
+pub fn needs_lte(task: u8, tech: u8, mobile: bool) -> bool {
+    if task == ZONES { return mobile }
+    coverage(task) && (tech == NSA || (tech == SA && task == REPORT_AREA))
+}
+
+// The role list drives validation, attachment of physical files and labels.
+// Do not forget the original LTE path when only the active 5G mode changes.
+pub fn use_lte_scanner(needed: bool, provided: u64, count: u64, equipped: u64) -> bool {
+    needed && provided == 0 && count > 0 && count == equipped
+}
+
+pub fn reset_template(present: bool, old: u8, tech: u8, prior_db: bool, db: bool) -> bool {
+    present && (old != tech || prior_db != db)
+}
+pub fn db_enabled(tech: u8, db: bool) -> bool { tech != LTE && db }
+
+// Automatic review may continue only if it cannot silently accept an
+// exclusion or discard a file problem. A manual action always stays put.
+pub fn after_check(automatic: bool, blocked: bool, confirm: bool) -> u8 {
+    if blocked { return 0 }
+    if !automatic || confirm { return 1 }
+    2
+}
+
+pub fn can_calculate(current: bool, accepted: bool, blocked: bool) -> bool {
+    current && accepted && !blocked
+}
+
+// Export starts with the viewed layer, then respects an explicit choice
+// (including both versions) for the rest of the calculated draft.
+pub fn suggested_scope(current: u8, explicit: bool, coverage: bool, combined: bool) -> u8 {
+    if explicit || !coverage { current } else if combined { 1 } else { 0 }
+}
+
+test "municipality, station and non-protocol jobs use different companion streams" {
+    assert task(AREA,true) == REPORT_AREA && mode(REPORT_AREA) == AREA
+    assert needs_lte(REPORT_AREA,SA,false) && !needs_lte(AREA,SA,false)
+    assert !needs_lte(REPORT_STATIONS,SA,false) && needs_lte(REPORT_STATIONS,NSA,false)
+    assert !needs_lte(FREQUENCIES,NSA,true) && needs_lte(ZONES,LTE,true)
+    assert !use_lte_scanner(true,0,2,1) && use_lte_scanner(true,0,2,2)
+    assert !use_lte_scanner(true,1,2,2) && !use_lte_scanner(true,0,0,0)
+    assert reset_template(true,NSA,SA,false,false)
+    assert !reset_template(true,SA,SA,false,false) && reset_template(true,SA,SA,false,true)
+}
+
+test "review and selected CSV scope cannot be overwritten by navigation" {
+    assert after_check(true,false,false) == 2 && after_check(true,false,true) == 1
+    assert after_check(false,true,false) == 0 && after_check(true,true,true) == 0
+    assert !can_calculate(false,true,false) && !can_calculate(true,true,true)
+    assert suggested_scope(2,true,true,false) == 2
+    assert suggested_scope(0,false,true,true) == 1
+}

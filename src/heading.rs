@@ -9,6 +9,7 @@ pub struct Heading {
     pub north: f32,
 }
 
+#[cfg(test)]
 impl Heading {
     fn unit(x: f64, y: f64) -> Option<Self> {
         let d = x.hypot(y);
@@ -19,17 +20,6 @@ impl Heading {
             east: (x / d) as f32,
             north: (y / d) as f32,
         })
-    }
-
-    fn tangent(incoming: Option<Self>, outgoing: Option<Self>) -> Option<Self> {
-        // Equal weights keep an isolated long GPS step from dominating the
-        // direction at a bend. At a reversal use the departing bearing.
-        match (incoming, outgoing) {
-            (Some(a), Some(b)) => {
-                Self::unit(f64::from(a.east + b.east), f64::from(a.north + b.north)).or(Some(b))
-            }
-            _ => incoming.or(outgoing),
-        }
     }
 }
 
@@ -42,45 +32,28 @@ pub(super) fn orient<T>(
     cuts: &[(i64, i64)],
     stop: &Cancellation,
 ) -> Result<()> {
-    let Some(first) = track.first() else {
-        return Ok(());
-    };
-    let (mut at, mut time) = fix(first);
-    let mut start = 0;
-    let mut incoming = None;
-    for i in 1..track.len() {
+    let mut points = Vec::with_capacity(track.len());
+    for (i, row) in track.iter().enumerate() {
         if i.is_multiple_of(4096) {
             stop.check()?;
         }
-        let (next, t) = fix(&track[i]);
-        // Beam timestamps within one GPS fix can be out of order. They
-        // share a direction unless a user-selected cut separates them.
-        let split = time.zip(t).is_some_and(|(a, b)| {
-            (next != at && b < a)
-                || cuts
-                    .iter()
-                    .any(|&(from, to)| a.min(b) < from && to < a.max(b))
+        let (Point(x, y), t) = fix(row);
+        points.push(blood::Fix {
+            x,
+            y,
+            time: t.unwrap_or(i64::MIN),
+            ..Default::default()
         });
-        if !split && next == at {
-            time = t.or(time);
-            continue;
-        }
-        let outgoing = if split {
-            None
-        } else {
-            Heading::unit(next.0 - at.0, next.1 - at.1)
-        };
-        let direction = Heading::tangent(incoming, outgoing);
-        for item in &mut track[start..i] {
-            set(item, direction);
-        }
-        incoming = outgoing;
-        start = i;
-        at = next;
-        time = t;
     }
-    for item in &mut track[start..] {
-        set(item, incoming);
+    blood::orient(&mut points, &timing::intervals(cuts));
+    for (row, p) in track.iter_mut().zip(points) {
+        set(
+            row,
+            (p.east != 0. || p.north != 0.).then_some(Heading {
+                east: p.east,
+                north: p.north,
+            }),
+        );
     }
     stop.check()
 }

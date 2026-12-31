@@ -28,20 +28,23 @@ Prehliadač môže úložisko vyprázdniť pri nedostatku miesta, po vymazaní d
 
 | Umiestnenie | Úloha |
 |---|---|
-| `src/lib.rs`, `src/coverage`, `src/sqc`, `src/export*` | Spoločný výpočet, čítanie, filtre, mapové výsledky, CSV a XLSX |
+| `blood/src`, `blood/workflow`, `blood/cartography` | Spoločné spracovanie meraní, filtrovanie, navigácia a výpočty mapy |
+| `src/lib.rs`, `src/coverage`, `src/sqc`, `src/export*` | Riadenie úloh v Ruste, vstupy, zrušenie výpočtu, výsledky a exporty |
+| `web/panel`, `web/src/panel.ts` | Lokálny modul Bloodu pre formuláre, ovládanie a mapu, vložený do `app.js` |
 | `src/desktop`, `src/cli.rs` | Natívne rozhranie GPUI, spoločné rozloženie PDF a dávkový nástroj |
 | `src/browser` | Rust pre cieľ `wasm32-wasip1`. Spracúva príkazy z pracovného vlákna, používa zdieľané jadro a rozloženie PDF |
 | `web/src` | Rozhranie v TypeScripte a Preacte, webové pracovné vlákno, súborové operácie v pamäti a režim offline |
 | `web/src/map` | Freemap, vrstvy a výber bodov, úprava značiek, mapové prílohy pre PDF |
 | `web/build`, `web/tests`, `web/bench` | Zostavenie, overenie zhody s natívnymi výstupmi, skúšky rozhrania a výkonu |
 
-Väčšinu metodických zmien stačí urobiť raz v Ruste. Pri zmene ovládania treba upraviť obidve rozhrania. Po kontrole môže web použiť pripravené merania raz pri nasledujúcom výpočte. Jadro preverí zhodu vstupov a pravidiel, vždy prepočíta výsledky podľa aktuálnych prahov. Pri protokoloch a úlohách s doplnkovými vyhodnotenými sieťami sa údaje pripravujú znovu.
+Metodiku upravujeme v [spoločnom jadre](blood.md). Zmeny obrazoviek overujeme v Preacte aj v GPUI. Po kontrole môže web použiť pripravené merania raz pri nasledujúcom výpočte. Jadro preverí zhodu vstupov a pravidiel, vždy prepočíta výsledky podľa aktuálnych prahov. Pri protokoloch a úlohách s doplnkovými vyhodnotenými sieťami sa údaje pripravujú znovu.
 
 ## Zostavenie a testy
 
-Použite stabilný Rust podľa `Cargo.toml`, Node.js 24 alebo novší, npm a Python 3. Z koreňa repozitára spustite nasledujúce príkazy.
+Použite stabilný Rust podľa `rust-toolchain`, Node.js 24 alebo novší, npm, Python 3.9 alebo novší, Blood 0.0.28 a LLVM 21. Nastavte `LLVM_BIN` na priečinok s `llvm-link`, `opt`, `llc`, `llvm-nm` a `llvm-ar`. Na Macu s Apple Silicon sa predvolene použije `/opt/homebrew/opt/llvm@21/bin`. [Príprava zostavy a porovnanie s pôvodným programom](blood.md#zostavenie) opisuje aj beh bez siete.
 
 ```sh
+python3 scripts/setup_blood.py
 rustup target add wasm32-wasip1
 npm --prefix web ci --ignore-scripts
 npm --prefix web run check

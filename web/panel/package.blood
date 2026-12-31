@@ -1,0 +1,6 @@
+Package {
+    name: "panel"
+    caps: []
+    deps: [Dep { name: "cartography" }, Dep { name: "workflow" }]
+    ffi: Ffi { symbols: ["panel_*"] }
+}

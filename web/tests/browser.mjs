@@ -14,7 +14,7 @@ let address = process.env.MEASURE_TEST_URL,
   server,
   stageUpdate
 const target = process.env.MEASURE_BROWSER || 'chromium'
-const output = join(root, 'output', 'playwright', target)
+const output = process.env.MEASURE_COMPARE_OUTPUT || join(root, 'output', 'playwright', target)
 const offline = process.env.MEASURE_TEST_OFFLINE === 'full'
 // Public shell, license files and content-addressed map chunks only. Never
 // permit arbitrary query strings, paths or names derived from the input.
@@ -34,6 +34,7 @@ const assets = new Set([
   'tunely.json',
   'InterVariable.ttf',
   'Inter-LICENSE',
+  'Blood-LICENSE.txt',
   'atlas/index.json',
   'atlas/ODbL.txt',
 ])
@@ -58,6 +59,9 @@ after(async () => {
 async function task(t, width = 1360, height = 850) {
   const ctx = await browser.newContext({
     viewport: { width, height },
+    // For pixel parity, use the app's own reduced-motion stylesheet so
+    // a button is never captured halfway through its 120 ms transition.
+    reducedMotion: process.env.MEASURE_COMPARE_PIXELS === '1' ? 'reduce' : 'no-preference',
     acceptDownloads: true,
     timezoneId: 'America/New_York',
     locale: 'en-US',
@@ -130,7 +134,17 @@ async function task(t, width = 1360, height = 850) {
     )
       traffic.push(req.method() + ' ' + url.origin + (hostCheck(url) ? '/cdn-cgi/…' : url.pathname.slice(0, 80)))
   })
-  const screenshot = async (name) => page.screenshot({ path: join(output, name + '.png'), fullPage: false })
+  const screenshot = async (name) => {
+    if (process.env.MEASURE_COMPARE_PIXELS === '1') {
+      // The detail text may already exist when its canvas invalidation is
+      // still waiting for the next animation frame. Capture after paint.
+      await page.evaluate(async () => {
+        await document.fonts.ready
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      })
+    }
+    return page.screenshot({ path: join(output, name + '.png'), fullPage: false })
+  }
   t.after(async () => {
     try {
       if (hostCookies)
@@ -703,6 +717,14 @@ if (!process.env.MEASURE_TEST_URL) {
     const reopened = await ctx.newPage()
     await reopened.goto(address)
     await reopened.getByRole('heading', { name: 'Čo chcete vytvoriť?' }).waitFor()
+    // The heading can paint before the new worker finishes its activate
+    // handler. Check the actual controller and wait for old-cache cleanup.
+    await reopened.waitForFunction(async () => {
+      const registration = await navigator.serviceWorker.getRegistration()
+      if (!registration || registration.waiting || registration.active?.state !== 'activated' ||
+          navigator.serviceWorker.controller !== registration.active) return false
+      return (await caches.keys()).filter((key) => key.startsWith('100mscript-shell-')).length === 1
+    }, null, { timeout: 10000 })
     const shells = await reopened.evaluate(async () =>
       (await caches.keys()).filter((k) => k.startsWith('100mscript-shell-')),
     )

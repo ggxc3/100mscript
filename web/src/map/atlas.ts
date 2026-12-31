@@ -1,3 +1,4 @@
+import { scratch } from '../panel'
 import { inflateSync } from 'fflate'
 import { atlasIndex, bundle } from './cache'
 import type { Index } from './cache'
@@ -99,58 +100,39 @@ function decode(key: Address, bytes: Uint8Array): ShapeTile {
     labels: Label[] = []
   const units = z === 4 ? 4096 : 8192,
     unit = side[z] / units
-  let i = 0
-  const u16 = () => bytes[i++] | (bytes[i++] << 8)
-  const delta = () => {
-    let n = 0
-    for (let shift = 0; shift <= 14; shift += 7) {
-      const b = bytes[i++]
-      n |= (b & 127) << shift
-      if (!(b & 128)) return (n >>> 1) ^ -(n & 1)
-    }
-    throw Error('Neplatná súradnica podkladu.')
-  }
-  while (i < bytes.length) {
-    const type = kind[bytes[i++]],
-      size = bytes[i++],
-      len = u16()
-    if (!type || !len || i + size + 2 + len * 2 > bytes.length) throw Error('Neplatná geometria podkladu.')
-    const name = size ? decoder.decode(bytes.subarray(i, i + size)) : ''
-    i += size
-    let a = u16(),
-      b = u16()
-    const dot = points[type],
-      path = dot ? null : (paths[type] ??= new Path2D())
-    const startX = a,
-      startY = b
-    let mx = a,
-      my = b
-    for (let j = 0; j < len; j++) {
-      if (j) {
-        a += delta()
-        b += delta()
+  if (!bytes.length) return { ...key, paths, labels }
+  const aligned = Math.ceil(bytes.length / 4) * 4
+  scratch(aligned + bytes.length * 4, (api, ptr) => {
+    new Uint8Array(api.memory.buffer, ptr, bytes.length).set(bytes)
+    const n = api.panel_features(ptr, bytes.length, units, kind.length, ptr + aligned, bytes.length)
+    if (n === -4) throw Error('Bod mimo dlaždice.')
+    if (n === -5) throw Error('Neplatná súradnica podkladu.')
+    if (n < 0) throw Error('Neplatná geometria podkladu.')
+    const words = new Uint32Array(api.memory.buffer, ptr + aligned, n)
+    let i = 0
+    while (i < n) {
+      const type = kind[words[i++]], label = words[i++], size = words[i++], len = words[i++]
+      const dot = points[type]
+      if (!dot) {
+        const path = (paths[type] ??= new Path2D())
+        path.moveTo((words[i] & 65535) * unit, -(words[i] >>> 16) * unit)
+        for (let j = i + 1; j < i + len; j++)
+          path.lineTo((words[j] & 65535) * unit, -(words[j] >>> 16) * unit)
+        if (land[type]) path.closePath()
       }
-      if (a < 0 || b < 0 || a > units || b > units) throw Error('Bod mimo dlaždice.')
-      if (path) {
-        if (!j) path.moveTo(a * unit, -b * unit)
-        else path.lineTo(a * unit, -b * unit)
+      if (dot || (size && !land[type])) {
+        const mid = words[i + Math.floor(len / 2)], a = words[i], b = words[i + len - 1]
+        labels.push({
+          type,
+          x: x * side[z] + (mid & 65535) * unit,
+          y: y * side[z] + (mid >>> 16) * unit,
+          name: size ? decoder.decode(bytes.subarray(label, label + size)) : '',
+          length: Math.hypot((b & 65535) - (a & 65535), (b >>> 16) - (a >>> 16)) * unit,
+        })
       }
-      if (j === Math.floor(len / 2)) {
-        mx = a
-        my = b
-      }
+      i += len
     }
-    if (path && land[type]) path.closePath()
-    if (dot || (name && !land[type])) {
-      labels.push({
-        type,
-        x: x * side[z] + mx * unit,
-        y: y * side[z] + my * unit,
-        name,
-        length: Math.hypot(a - startX, b - startY) * unit,
-      })
-    }
-  }
+  })
   return { ...key, paths, labels }
 }
 const ink = (spec: string, dark: boolean) => '#' + spec.split(' ')[dark ? 1 : 0]
@@ -163,22 +145,16 @@ function texture(key: Address, bytes: Uint8Array, dark: boolean): Raster {
     out = ctx.createImageData(n, n),
     d = out.data
   const palette = ['Urban', 'Wood', 'Lake'].map((k) => parseInt(ink(land[k], dark).slice(1), 16))
-  for (let i = 0; i < bytes.length; i++) {
-    const v = bytes[i],
-      o = i * 4
-    if (key.z === 8) {
-      const rgb = palette[v >> 6]
-      d[o] = rgb >> 16
-      d[o + 1] = (rgb >> 8) & 255
-      d[o + 2] = rgb & 255
-      d[o + 3] = ((v & 63) * 255) / 63
-    } else {
-      d[o] = v < 16 ? 28 : 248
-      d[o + 1] = v < 16 ? 45 : 255
-      d[o + 2] = v < 16 ? 55 : 255
-      d[o + 3] = Math.abs(v - 16) * 6
-    }
-  }
+  // Every tile length is a multiple of four. Keep the 3-color palette
+  // word-aligned and the RGBA span separate from the input.
+  scratch(bytes.length + 12 + d.length, (api, ptr) => {
+    const colors = ptr + bytes.length, output = colors + 12
+    new Uint8Array(api.memory.buffer, ptr, bytes.length).set(bytes)
+    new Uint32Array(api.memory.buffer, colors, 3).set(palette)
+    if (!api.panel_texture(ptr, bytes.length, colors, key.z === 8 ? 3 : 0, output, d.length))
+      throw Error('Neplatný reliéf mapy.')
+    d.set(new Uint8Array(api.memory.buffer, output, d.length))
+  })
   ctx.putImageData(out, 0, 0)
   return { ...key, image }
 }
@@ -207,21 +183,25 @@ async function tile(key: Address, index: Index, dark: boolean) {
   pending.set(k, p)
   return p
 }
-function addresses([x, y, X, Y]: Box, s: number, index: Index) {
-  const z = s < 0.0105 ? [0, 8] : s < 0.065 ? [1] : s < 0.22 ? [2] : s < 0.32 ? [2, 3] : [2, 3, 4]
-  z.push(s < 0.006 ? 5 : s < 0.026 ? 6 : 7)
-  const list: Address[] = []
-  for (const level of z) {
-    const sideM = side[level],
-      floor = (m: number) => Math.floor(m / sideM)
-    for (let i = floor(Math.max(-655000, x)); i <= floor(Math.min(-95000, X)); i++) {
-      for (let j = floor(Math.max(-1403000, y)); j <= floor(Math.min(-1082000, Y)); j++) {
-        const id = level + '/' + i + '/' + j
-        if (index.tiles[id]) list.push({ z: level, x: i, y: j, id })
+function addresses(area: Box, s: number, index: Index) {
+  const offset = 32 + 4 * side.length
+  return scratch(offset + 80, (api, ptr) => {
+    new Float64Array(api.memory.buffer, ptr, 4).set(area)
+    new Uint32Array(api.memory.buffer, ptr + 32, side.length).set(side)
+    const count = api.panel_ranges(ptr, 4, s, ptr + 32, side.length, ptr + offset, 20)
+    const ranges = new Int32Array(api.memory.buffer, ptr + offset, count * 5)
+    const list: Address[] = []
+    for (let i = 0; i < ranges.length; i += 5) {
+      const z = ranges[i]
+      for (let x = ranges[i + 1]; x <= ranges[i + 2]; x++) {
+        for (let y = ranges[i + 3]; y <= ranges[i + 4]; y++) {
+          const id = z + '/' + x + '/' + y
+          if (index.tiles[id]) list.push({ z, x, y, id })
+        }
       }
     }
-  }
-  return list
+    return list
+  })
 }
 export async function backdrop(v: View, dark: boolean): Promise<Backdrop> {
   try {

@@ -61,15 +61,13 @@ impl Desktop {
     // The form, missing-input hints and review all use the same list, in
     // display order. CSVs for a previously selected technology stay parked.
     pub(super) fn report_parts(&self) -> Vec<Part> {
-        let mut parts = vec![Part::Main];
-        if self.needs_lte() {
-            parts.push(Part::Lte);
-        }
-        if self.task == Mode::Area {
-            parts.extend([Part::Gsm, Part::Grid]);
-        }
-        parts.push(Part::Template);
-        parts
+        const PARTS: [Part; 5] = [Part::Main, Part::Lte, Part::Gsm, Part::Grid, Part::Template];
+        let mut parts = [0; PARTS.len()];
+        let n = engine::blood::editor_parts(self.task.wire(), self.needs_lte().into(), &mut parts);
+        parts[..n as usize]
+            .iter()
+            .map(|&i| PARTS[i as usize])
+            .collect()
     }
 
     fn part_description(&self, part: Part) -> &'static str {
@@ -140,100 +138,87 @@ impl Desktop {
 
     fn part_issue(&self, part: Part, cx: &App) -> Option<String> {
         let f = &self.coverage;
-        let in_main = |s: &String| self.sources.iter().any(|m| &m.path == s);
         match part {
             Part::Main => {
                 for src in &self.sources {
                     if let Some(e) = &src.error {
                         return Some(format!("{} · {e}", filename(&src.path)));
                     }
-                    if pages::grid_like(src) {
-                        return Some(format!(
-                            "{} je mriežka. Sem patrí meranie signálu z prístroja.",
-                            filename(&src.path)
-                        ));
-                    }
                     let Some(schema) = &src.schema else { continue };
-                    let lte = f.technology == Technology::Lte;
-                    let message = match schema.technology.as_str() {
-                        "gsm" if self.task == Mode::Area => {
-                            "je GSM. Vložte ho do riadka Meranie GSM."
-                        }
-                        "gsm" => "je GSM. Pre stanovište pridajte LTE alebo 5G.",
-                        "lte" if !lte => "je LTE. Pridajte meranie 5G alebo zvoľte hore LTE.",
-                        "5g" if lte => {
-                            "je 5G. Pridajte meranie LTE alebo zvoľte hore 5G SA či 5G NSA."
-                        }
-                        _ => continue,
+                    let names = engine::ColumnNames::new(&schema.columns);
+                    let message = match engine::blood::editor_primary(
+                        &names.data,
+                        &names.ends,
+                        schema.technology.as_bytes(),
+                        f.technology.wire(),
+                    ) {
+                        0 => continue,
+                        1 => "je mriežka. Sem patrí meranie signálu z prístroja.",
+                        2 if self.task == Mode::Area => "je GSM. Vložte ho do riadka Meranie GSM.",
+                        2 => "je GSM. Pre stanovište pridajte LTE alebo 5G.",
+                        3 => "je LTE. Pridajte meranie 5G alebo zvoľte hore LTE.",
+                        4 => "je 5G. Pridajte meranie LTE alebo zvoľte hore 5G SA či 5G NSA.",
+                        _ => unreachable!(),
                     };
-                    // A combined export may contain both LTE and 5G columns.
-                    // The single technology inferred for the file is then
-                    // only a hint. Let the usual column check decide.
-                    let has_signal = if lte {
-                        schema.columns.iter().any(|name| {
-                            matches!(engine::token(name).as_str(), "earfcn" | "ltersrp")
-                        })
-                    } else {
-                        engine::suggest_coverage(&schema.columns, f.technology)
-                            .get("rsrp")
-                            .is_some_and(|name| engine::token(name) != "rsrp")
-                    };
-                    if has_signal {
-                        continue;
-                    }
                     return Some(format!("{} {message}", filename(&src.path)));
                 }
             }
-            Part::Grid => {
+            Part::Grid | Part::Gsm | Part::Lte => {
                 let grid = value(&f.grid, cx);
-                if in_main(&grid)
-                    || f.gsm.contains(&grid)
-                    || self.needs_lte() && f.lte.contains(&grid)
-                {
-                    return Some(
-                        "Tento súbor už je medzi meraniami. Vyberte samostatnú mriežku.".into(),
-                    );
-                }
-                return self.grid_error.clone();
-            }
-            Part::Gsm => {
-                if let Some(path) = f
-                    .gsm
-                    .iter()
-                    .find(|p| in_main(p) || self.needs_lte() && f.lte.contains(*p))
-                {
-                    return Some(format!(
-                        "{} už je medzi inými meraniami. Pridajte samostatný súbor GSM.",
-                        filename(path)
-                    ));
-                }
-            }
-            Part::Lte => {
-                if self.embedded_lte() {
-                    return None;
-                }
-                if let Some(path) = f.lte.iter().find(|p| in_main(p) && !engine::is_sqc(p)) {
-                    return Some(format!(
+                let paths = engine::ColumnNames::from_iter(
+                    self.sources
+                        .iter()
+                        .map(|s| s.path.as_str())
+                        .chain(f.lte.iter().chain(&f.gsm).map(String::as_str))
+                        .chain([grid.as_str()]),
+                );
+                let sqc: Vec<u8> = f.lte.iter().map(|s| engine::is_sqc(s).into()).collect();
+                let list = engine::blood::ProtocolList {
+                    main: self.sources.len() as u64,
+                    lte: f.lte.len() as u64,
+                    gsm: f.gsm.len() as u64,
+                    task: self.task.wire(),
+                    anchor: self.needs_lte().into(),
+                    embedded: self.embedded_lte().into(),
+                };
+                let mut index = 0;
+                let code = engine::blood::editor_duplicate(
+                    match part {
+                        Part::Lte => 1,
+                        Part::Gsm => 2,
+                        _ => 3,
+                    },
+                    &list,
+                    &paths.data,
+                    &paths.ends,
+                    &sqc,
+                    &mut index,
+                );
+                let i = index as usize;
+                return match code {
+                    0 if part == Part::Grid => self.grid_error.clone(),
+                    0 => None,
+                    1 => Some(format!(
                         "{} už je medzi meraniami 5G. Pridajte samostatný súbor LTE.",
-                        filename(path)
-                    ));
-                }
-                if self.task == Mode::Points
-                    && !self.sources.is_empty()
-                    && f.lte.len() != self.sources.len()
-                {
-                    return Some(if let Some(main) = self.sources.get(f.lte.len()) {
-                        format!(
-                            "K súboru {} chýba LTE. Skontrolujte poradie dvojíc.",
-                            filename(&main.path)
-                        )
-                    } else {
-                        format!(
-                            "K súboru {} chýba 5G. Skontrolujte poradie dvojíc.",
-                            filename(&f.lte[self.sources.len()])
-                        )
-                    });
-                }
+                        filename(&f.lte[i])
+                    )),
+                    2 => Some(format!(
+                        "K súboru {} chýba LTE. Skontrolujte poradie dvojíc.",
+                        filename(&self.sources[i].path)
+                    )),
+                    3 => Some(format!(
+                        "K súboru {} chýba 5G. Skontrolujte poradie dvojíc.",
+                        filename(&f.lte[i])
+                    )),
+                    4 => Some(format!(
+                        "{} už je medzi inými meraniami. Pridajte samostatný súbor GSM.",
+                        filename(&f.gsm[i])
+                    )),
+                    5 => Some(
+                        "Tento súbor už je medzi meraniami. Vyberte samostatnú mriežku.".into(),
+                    ),
+                    _ => unreachable!(),
+                };
             }
             Part::Template => {
                 let path = value(self.coverage_field(File::Template), cx);

@@ -1,0 +1,321 @@
+namespace measure
+
+// IANA offset transitions are resolved by the calendar adapter. A missing
+// instant is represented by i64.MIN, outside all accepted input ranges.
+@repr(C) @derive(Copy)
+pub struct Interval { start: i64, end: i64 }
+@repr(C) @derive(Copy)
+pub struct DistanceTime { time: i64, distance: f64 }
+
+fn digits(s: [u8], start: u64, end: u64) -> i32 {
+    if start >= end || end - start > 9 { return -1 }
+    let n = 0i32
+    for i in start..end {
+        let c = s[i]
+        if c < 48 || c > 57 { return -1 }
+        n = n * 10 + (c - 48).to_i32()
+    }
+    n
+}
+
+@repr(C) @derive(Copy)
+pub struct WallClock { year: i16, month: i8, day: i8, hour: i8, minute: i8, second: i8, ms: i32 }
+
+@export("measure_time_fields")
+pub fn time_fields(data: [u8], ends: [u64], mut ids: [u64]) {
+    let keys = col_keys(data,ends)
+    ids[0] = col_index(keys,"date")
+    ids[1] = col_index(keys,"time")
+    ids[2] = col_index(keys,"utc")
+}
+
+// Device dates are dd.mm.yyyy or yyyy-mm-dd. Validate all components
+// before attempting to interpret the local clock instead of the UTC field.
+@export("measure_date")
+pub fn parse_date(raw: [u8], mut clock: WallClock) -> u8 {
+    let s = input_trim(raw)
+    if s.len() < 8 || s.len() > 10 { return 0 }
+    let european = s[1] == 46 || s[2] == 46
+    let sep = if european { 46u8 } else { 45u8 }
+    let a = if european { if s[1] == sep { 1u64 } else { 2u64 } } else { 4u64 }
+    let b = if s[a + 2] == sep { a + 2 } else { a + 3 }
+    if b >= s.len() || s[a] != sep || s[b] != sep { return 0 }
+    let tail = s.len() - b - 1
+    if (european && tail != 4) || (!european && tail > 2) { return 0 }
+    let x = digits(s, 0, a)
+    let m = digits(s, a + 1, b)
+    let y = digits(s, b + 1, s.len())
+    if x < 0 || m < 0 || y < 0 { return 0 }
+    let year = if european { y } else { x }
+    let day = if european { x } else { y }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    let days = if m == 2 { if leap { 29 } else { 28 } }
+               else if m == 4 || m == 6 || m == 9 || m == 11 { 30 } else { 31 }
+    if m == 0 || m > 12 || day == 0 || day > days { return 0 }
+    clock.year = year.to_i16()
+    clock.month = m.to_i8()
+    clock.day = day.to_i8()
+    1
+}
+
+@export("measure_local_clock")
+pub fn parse_clock(date: [u8], time: [u8], mut clock: WallClock) -> u8 {
+    if parse_date(date,mut clock) == 0 { return 0 }
+    let s = input_trim(time)
+    if s.len() < 4 || s.len() > 18 { return 0 }
+    let a = if s[1] == 58 { 1u64 } else { 2u64 }
+    if s[a] != 58 || s.len() < a + 3 { return 0 }
+    let h = digits(s, 0, a)
+    let m = digits(s, a + 1, a + 3)
+    let sec = 0i32
+    let fraction = 0i32
+    if s.len() > a + 3 {
+        if s[a + 3] != 58 || s.len() < a + 6 { return 0 }
+        sec = digits(s, a + 4, a + 6)
+        if s.len() > a + 6 {
+            if s[a + 6] != 46 && s[a + 6] != 44 { return 0 }
+            let n = s.len() - (a + 7)
+            if n == 0 || n > 9 || digits(s, a + 7, s.len()) < 0 { return 0 }
+            for i in 0..3 {
+                fraction = fraction * 10
+                if i < n { fraction = fraction + (s[a + 7 + i] - 48).to_i32() }
+            }
+        }
+    }
+    if h < 0 || h >= 24 || m < 0 || m >= 60 || sec < 0 || sec >= 60 { return 0 }
+    clock.hour = h.to_i8()
+    clock.minute = m.to_i8()
+    clock.second = sec.to_i8()
+    clock.ms = fraction
+    1
+}
+
+// Called only after the ISO parser has checked for an explicit UTC offset.
+@export("measure_split_clock")
+pub fn split_clock(data: [u8], mut clock: WallClock) -> u8 {
+    let s = input_trim(data)
+    for i in 0..s.len() {
+        if s[i] == 32 || s[i] == 84 { return parse_clock(s[..i],s[i+1..],mut clock) }
+    }
+    0
+}
+
+@export("measure_utc")
+pub fn numeric_time(data: [u8]) -> i64 {
+    let n = decimal(input_trim(data))
+    let a = std.f64.abs(n)
+    let v = if a >= 1e17 { n / 1e6 } else if a >= 1e14 { n / 1e3 } else if a >= 1e11 { n } else { n * 1e3 }
+    if std.f64.abs(v) <= 9.22e18 { std.f64.round(v).to_i64() } else { std.i64.MIN }
+}
+
+// The interval editor selects the full final second unless the clock
+// explicitly supplies a fraction. Dots in the Slovak date are not fractions.
+@export("measure_window_end")
+pub fn window_end(raw: [u8], t: i64) -> i64 {
+    let i = raw.len()
+    while i != 0 {
+        i = i-1
+        if raw[i] == 84 || raw[i] == 32 { break }
+        if raw[i] == 46 || raw[i] == 44 { return t }
+    }
+    t+999
+}
+
+@repr(C) @derive(Copy)
+pub struct TimeOrder { time: i64, index: u64 }
+
+// Stable ordering preserves acquisition order within a millisecond and
+// keeps rows without a timestamp at the end in their original order.
+@export("measure_chronology")
+pub fn chronology(mut rows: [TimeOrder]) {
+    std.sort.sort_by_key(mut rows) { r => r.time }
+}
+
+fn time_index(points: [DistanceTime], t: i64) -> u64 {
+    let start = 0u64
+    let end = points.len()
+    while start < end {
+        let mid = start + (end - start) / 2
+        if points[mid].time < t { start = mid + 1 } else { end = mid }
+    }
+    start
+}
+fn interpolate(points: [DistanceTime], t: i64) -> f64 {
+    if t <= points[0].time { return points[0].distance }
+    let last = points[points.len() - 1]
+    if t >= last.time { return last.distance }
+    let i = time_index(points, t)
+    let a = points[i - 1]
+    let b = points[i]
+    let f = (t.to_f64() - a.time.to_f64()) / (b.time.to_f64() - a.time.to_f64())
+    a.distance + f * (b.distance - a.distance)
+}
+const EPS: f64 = 1e-9
+fn segment(distance: f64, size: f64) -> i64 {
+    let n = std.f64.floor((distance + EPS) / size)
+    if n >= 9223372036854775808.0 { return std.i64.MAX }
+    if n <= -9223372036854775808.0 { return std.i64.MIN }
+    if !std.f64.is_finite(n) { return 0 }
+    n.to_i64()
+}
+
+@repr(C) @derive(Copy)
+pub struct CutZone { x: i64, y: i64, blocked: u8 }
+
+// Mark only existing segment keys, including interpolated gaps in the
+// recording. Reversals inside one interval can extend either endpoint.
+// Each call adds the current drive's exclusions to those already recorded.
+@export("measure_clip")
+pub fn clip(mut points: [DistanceTime], windows: [Interval], size: f64, mut zones: [CutZone]) {
+    if points.len() == 0 { return }
+    std.sort.sort_by_key(mut points) { p => p.time }
+    for w in windows {
+        let start = std.num.max(points[0].time, w.start)
+        let end = std.num.min(points[points.len() - 1].time, w.end)
+        if start > end { continue }
+        let x = interpolate(points, start)
+        let y = interpolate(points, end)
+        let low = std.f64.min(x, y)
+        let high = std.f64.max(x, y)
+        let i = time_index(points, start)
+        while i < points.len() && points[i].time <= end {
+            low = std.f64.min(low, points[i].distance)
+            high = std.f64.max(high, points[i].distance)
+            i = i + 1
+        }
+        let a = segment(low,size)
+        let b = segment(high,size)
+        let left = 0u64
+        let right = zones.len()
+        while left < right {
+            let mid = left + (right-left)/2
+            let z = zones[mid]
+            if z.x < a || (z.x == a && z.y < 0) { left = mid+1 } else { right = mid }
+        }
+        while left < zones.len() {
+            let z = zones[left]
+            if z.x > b || (z.x == b && z.y > 0) { break }
+            zones[left].blocked = 1
+            left = left+1
+        }
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct TimedCell { x: i64, y: i64, time: i64 }
+@derive(Copy, Eq, Hash)
+struct CutKey { x: i64, y: i64 }
+
+// A grid cell disappears only when the last sample is removed. Untimed
+// observations stay visible even when another sample in the cell was cut.
+@export("measure_cut_cells")
+pub fn cut_cells(rows: [TimedCell], windows: [Interval], mut mask: [u8]) -> u64 {
+    let cells = Map.new<CutKey,u8>()
+    let lost = 0u64
+    for i in 0..rows.len() {
+        let v = rows[i]
+        let key = CutKey { x:v.x, y:v.y }
+        let removed = if v.time == std.i64.MIN { 0u8 } else { in_window(windows,v.time) }
+        mask[i] = removed
+        if cells.lookup(key) is .Some(previous) {
+            if previous != 0 && removed == 0 {
+                cells.insert(key,0)
+                lost = lost-1
+            }
+        } else {
+            cells.insert(key,removed)
+            lost = lost+removed.to_u64()
+        }
+    }
+    lost
+}
+
+@export("measure_in_window")
+pub fn in_window(windows: [Interval], t: i64) -> u8 {
+    for w in windows {
+        if t >= w.start && t <= w.end { return 1 }
+    }
+    0
+}
+
+@repr(C) @derive(Copy)
+pub struct Fix { x: f64, y: f64, time: i64, east: f32, north: f32 }
+
+@derive(Copy)
+struct Bearing { east: f32 = 0.0, north: f32 = 0.0 }
+fn unit(x: f64, y: f64) -> Bearing needs { GeoMath } {
+    let d = GeoMath.hypot(x, y)
+    if !std.f64.is_finite(d) || d <= 1e-6 { return Bearing {} }
+    Bearing { east: (x / d).to_f32(), north: (y / d).to_f32() }
+}
+fn tangent(a: Bearing, b: Bearing) -> Bearing needs { GeoMath } {
+    if a.east == 0.0 && a.north == 0.0 { return b }
+    if b.east == 0.0 && b.north == 0.0 { return a }
+    let v = unit((a.east + b.east).to_f64(), (a.north + b.north).to_f64())
+    if v.east == 0.0 && v.north == 0.0 { b } else { v }
+}
+fn crosses(cuts: [Interval], a: i64, b: i64, same: bool) -> bool {
+    if a == std.i64.MIN || b == std.i64.MIN { return false }
+    if !same && b < a { return true }
+    for w in cuts {
+        if std.num.min(a,b) < w.start && w.end < std.num.max(a,b) { return true }
+    }
+    false
+}
+
+@export("measure_orient")
+pub fn orient(mut points: [Fix], cuts: [Interval]) {
+    if points.len() == 0 { return }
+    provide { GeoMath } {
+        let start = 0u64
+        let now = points[0]
+        let incoming = Bearing {}
+        for i in 1..=points.len() {
+            let at_end = i == points.len()
+            let next = if at_end { now } else { points[i] }
+            let same = next.x == now.x && next.y == now.y
+            let split = at_end || crosses(cuts, now.time, next.time, same)
+            if !split && same {
+                if next.time != std.i64.MIN { now.time = next.time }
+                continue
+            }
+            let outgoing = if split { Bearing {} } else { unit(next.x - now.x, next.y - now.y) }
+            let v = tangent(incoming, outgoing)
+            for j in start..i {
+                points[j].east = v.east
+                points[j].north = v.north
+            }
+            incoming = outgoing
+            now = next
+            start = i
+        }
+    }
+}
+
+test "fractional seconds, leap years and numeric UTC units" {
+    let clock = WallClock { year:0, month:0, day:0, hour:0, minute:0, second:0, ms:0 }
+    assert split_clock(" 29.2.2000T1:25:00.002123 ",mut clock) == 1
+    assert clock.hour == 1 && clock.ms == 2 && clock.year == 2000
+    assert split_clock("29.2.1900 12:00",mut clock) == 0
+    assert split_clock("31.4.2025 12:00",mut clock) == 0
+    assert split_clock("2025-2-1 24:00",mut clock) == 0
+    assert split_clock("2025-2-1 14:59:60",mut clock) == 0
+    assert numeric_time("+1,7e9") == 1700000000000
+    assert numeric_time("-1,7e15") == -1700000000000
+    assert window_end("1.2.2026 10:12:13",1000) == 1999
+    assert window_end("1.2.2026 10:12:13,2",1200) == 1200
+}
+
+test "time cuts retain unclocked samples and mark each segment only once" {
+    let row = TimedCell { x:1,y:2,time:12 }
+    let times = [Interval { start: 10, end: 15 }]
+    let cells = [row,row,TimedCell { time:std.i64.MIN,..row },TimedCell { x:2, time:10,..row }]
+    let mask = [0u8,0,0,0]
+    assert cut_cells(cells,times,mut mask) == 1
+    assert mask[0] == 1 && mask[1] == 1 && mask[2] == 0 && mask[3] == 1
+    let points = [DistanceTime { time:20,distance:0.0 },DistanceTime { time:0,distance:400.0 }]
+    let zone = CutZone { x:0,y:0,blocked:0 }
+    let zones = [zone,CutZone { x:1,..zone },CutZone { x:2,..zone },CutZone { x:3,..zone }]
+    clip(mut points,times,100.0,mut zones)
+    assert zones[0].blocked == 0 && zones[1].blocked == 1 && zones[2].blocked == 1 && zones[3].blocked == 0
+}

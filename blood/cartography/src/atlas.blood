@@ -1,0 +1,125 @@
+namespace cartography
+
+// One delta-coded S-JTSK feature at a time. No host buffers are kept after
+// the call, so GPUI and Canvas can draw straight into their own path type.
+@derive(Copy)
+pub struct Feature {
+    at: u64, count: u64 = 0, label: u64 = 0, size: u8 = 0, kind: u8 = 0,
+    east: i32 = 0, north: i32 = 0
+}
+
+fn map_u16(data: [u8], at: u64) -> i32 {
+    data[at].to_i32()+data[at+1].to_i32()*256
+}
+
+// At most three bytes per signed delta. A malformed continuation never
+// consumes the next record. Even a maximal legal value is far below i32.MAX.
+fn map_delta(data: [u8], mut at: u64) -> i32 {
+    let code = 0u32
+    for shift in [0u32,7u32,14u32] {
+        if at >= data.len() { return std.i32.MAX }
+        let b = data[at]
+        at = at+1
+        code = code | ((b.to_u32() & 127) << shift)
+        if b < 128 {
+            let value = (code >> 1).to_i32()
+            return if code & 1 == 0 { value } else { -value-1 }
+        }
+    }
+    std.i32.MAX
+}
+
+pub fn begin(data: [u8], mut f: Feature, units: i32, kinds: u64) -> u8 {
+    if f.at > data.len() || data.len()-f.at < 4 { return 1 }
+    f.kind = data[f.at]
+    f.size = data[f.at+1]
+    f.count = map_u16(data,f.at+2).to_u64()
+    f.label = f.at+4
+    if f.kind.to_u64() >= kinds { return 2 }
+    if f.count == 0 || data.len()-f.label < f.size.to_u64()+2+2*f.count ||
+       units <= 0 || units > 65535 { return 3 }
+    f.at = f.label+f.size.to_u64()
+    f.east = map_u16(data,f.at)
+    f.north = map_u16(data,f.at+2)
+    f.at = f.at+4
+    0
+}
+
+pub fn vertex(data: [u8], mut f: Feature, i: u64, units: i32) -> u8 {
+    if i != 0 {
+        let at = f.at
+        let dx = map_delta(data,mut at)
+        let dy = map_delta(data,mut at)
+        if dx == std.i32.MAX || dy == std.i32.MAX { return 5 }
+        f.east = f.east+dx
+        f.north = f.north+dy
+        f.at = at
+    }
+    if f.east < 0 || f.north < 0 || f.east > units || f.north > units { return 4 }
+    0
+}
+
+const MAP_OVERVIEW_SCALE: f64 = 0.0105
+
+pub fn map_levels(scale: f64, mut levels: [u8]) -> u64 {
+    if scale < MAP_OVERVIEW_SCALE { levels[0] = 0; return 1 }
+    if scale < 0.065 { levels[0] = 1; return 1 }
+    levels[0] = 2
+    if scale < 0.22 { return 1 }
+    levels[1] = 3
+    if scale < 0.32 { return 2 }
+    levels[2] = 4
+    3
+}
+pub fn map_relief_level(scale: f64, mut national: u8) -> u8 {
+    national = if scale < MAP_OVERVIEW_SCALE { 1 } else { 0 }
+    if scale < 0.006 { return 0 }
+    if scale < 0.026 { 1 } else { 2 }
+}
+
+// Clip to the country before computing indices, including for a world
+// position reached by panning well past the border at street scale.
+pub fn map_tiles(area: [f64], country: [f64], side: f64, mut ranges: [i32]) -> u8 {
+    if area.len() != 4 || country.len() != 4 || !(side > 0.0) || !std.f64.is_finite(side) { return 0 }
+    let xs = [std.f64.max(area[0],country[0]-50000.0),std.f64.min(area[2],country[2]+50000.0),
+              std.f64.max(area[1],country[1]-50000.0),std.f64.min(area[3],country[3]+50000.0)]
+    for i in 0..4 {
+        let v = std.f64.floor(xs[i]/side)
+        if !std.f64.is_finite(v) || v < -2147483648.0 || v > 2147483647.0 { return 0 }
+        ranges[i] = v.to_i32()
+    }
+    if ranges[0] <= ranges[1] && ranges[2] <= ranges[3] { 1 } else { 0 }
+}
+
+// The packaged desktop texture uses BGRA with expanded 6-bit opacity.
+// ImageData on the web uses RGBA and rounds opacity to the nearest byte.
+pub fn texture(samples: [u8], colors: [u32], web: bool, mut pixels: [u8]) -> u8 {
+    if samples.len()*4 != pixels.len() { return 0 }
+    let red = if web { 0u64 } else { 2u64 }
+    let blue = 2-red
+    for i in 0..samples.len() {
+        let n = 4*i
+        let value = samples[i]
+        if colors.len() != 0 {
+            let idx = (value >> 6).to_u64()
+            if idx >= colors.len() { return 0 }
+            let color = colors[idx]
+            let a = value & 63
+            pixels[n+blue] = (color & 255).to_u8()
+            pixels[n+1] = ((color >> 8) & 255).to_u8()
+            pixels[n+red] = ((color >> 16) & 255).to_u8()
+            pixels[n+3] = if web { ((a.to_u32()*255+31)/63).to_u8() } else { (a << 2) | (a >> 4) }
+        } else if value < 16 {
+            pixels[n+blue] = 55
+            pixels[n+1] = 45
+            pixels[n+red] = 28
+            pixels[n+3] = (16-value)*6
+        } else if value <= 32 {
+            pixels[n+blue] = 255
+            pixels[n+1] = 255
+            pixels[n+red] = 248
+            pixels[n+3] = (value-16)*6
+        } else { return 0 }
+    }
+    1
+}

@@ -1,4 +1,5 @@
 // Static, same-origin build. Only explicitly named resources can enter dist.
+import './panel.mjs'
 import { build } from 'esbuild'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
@@ -53,11 +54,13 @@ const assets = [
   'tunely.json',
   'fonts/InterVariable.ttf',
   'fonts/Inter-LICENSE',
+  'Blood-LICENSE.txt',
 ]
 for (const name of assets) copyFileSync('../assets/' + name, 'dist/' + name.split('/').pop())
 const common = {
   absWorkingDir: process.cwd(),
   external: ['./InterVariable.ttf'],
+  loader: { '.wasm': 'binary' },
   bundle: true,
   format: 'esm',
   target: 'es2022',

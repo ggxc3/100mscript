@@ -143,10 +143,13 @@ impl Source {
         if self.sqc.is_empty() {
             return;
         }
-        let wanted = match (task, tech) {
-            (Mode::Frequencies, _) if self.technology == "5g" => "5g",
-            (Mode::Frequencies, _) | (_, Technology::Lte) => "lte",
-            (_, Technology::Gsm) => "gsm",
+        let wanted = match engine::blood::editor_scanner(
+            task.wire(),
+            tech.wire(),
+            self.technology.as_bytes(),
+        ) {
+            0 => "gsm",
+            1 => "lte",
             _ => "5g",
         };
         if let Some(schema) = self
@@ -226,14 +229,18 @@ impl Desktop {
             .all(|s| s.sqc.iter().any(|schema| schema.technology == wanted))
     }
     pub(super) fn embedded_lte(&self) -> bool {
-        !self.sources.is_empty()
-            && self.sources.iter().all(|s| !s.sqc.is_empty())
-            && self.available_in_sqc(SqcStream::Lte)
-            && if self.task == Mode::Zones {
-                self.nsa.is_empty()
-            } else {
-                self.coverage.lte.is_empty()
-            }
+        let provided = if self.task == Mode::Zones {
+            self.nsa.len()
+        } else {
+            self.coverage.lte.len()
+        };
+        let equipped = self
+            .sources
+            .iter()
+            .filter(|s| s.sqc.iter().any(|schema| schema.technology == "lte"))
+            .count();
+        engine::blood::editor_embedded(provided as u64, self.sources.len() as u64, equipped as u64)
+            != 0
     }
     pub(super) fn lte_inputs(&self) -> Vec<String> {
         if self.embedded_lte() {

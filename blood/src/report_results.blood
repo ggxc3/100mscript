@@ -1,0 +1,333 @@
+namespace measure
+
+fn pdf_basename(path: str) -> str {
+    let start = 0u64
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        if c == 47 || c == 92 { start = i+1 }
+    }
+    path[start..path.len()].clone()
+}
+
+// Keep the same precedence as the import workflow. In particular a
+// populated list of fragments overrides the older single-file option.
+fn pdf_files(r: PdfRequest, files: [PdfFile], data: [str]) -> str {
+    let multi = false
+    let lte_multi = false
+    for f in files {
+        if f.kind == 1 { multi = true }
+        if f.kind == 5 { lte_multi = true }
+    }
+    let labels = Vec.new<str>()
+    for f in files {
+        let path = data[f.path]
+        if path.is_empty() { continue }
+        let tag = match f.kind {
+            0 | 1 => {
+                if r.mode == PDF_FREQUENCIES || (f.kind == 0 && multi) { continue }
+                if r.mode >= PDF_COVERAGE { xl_technology(r.tech) }
+                else if r.mobile != 0 { "5G NSA" }
+                else if f.sqc == 0 { "Meranie" }
+                else if r.stream == 0 { "LTE" } else { "5G NR" }
+            },
+            2 | 3 => {
+                if r.mode != PDF_FREQUENCIES { continue }
+                if f.kind == 3 { "5G NR" } else { "LTE" }
+            },
+            4 | 5 => "Doplnkové LTE",
+            6 => { if lte_multi { continue }
+                "Doplnkové LTE"
+            },
+            7 => "Doplnkové GSM",
+            8 => "mriežka",
+            9 => "šablóna",
+            _ => "filter",
+        }
+        labels.push("${pdf_basename(path)} ($tag)")
+    }
+    std.text.join(labels,"  ·  ")
+}
+
+fn pdf_sources(mut b: PdfBook, r: PdfRequest, files: [PdfFile], data: [str]) {
+    if r.sources == 0 { return }
+    let names = pdf_files(r,files,data)
+    if names.is_empty() { return }
+    let lines = pdf_wrap(b,names,pdf_note())
+    if lines.len() <= 2 {
+        let current = b.page
+        b.page = 1
+        for i in 0..lines.len() {
+            pdf_text(mut b,PDF_M,PDF_BOTTOM-3.0+i.to_f32()*12.0,lines[i],pdf_note())
+        }
+        b.page = current
+        return
+    }
+    let title = "POUŽITÉ SÚBORY"
+    let _ = pdf_reserve(mut b,26.0 + 13.0*std.num.min(lines.len(),12).to_f32(),title)
+    pdf_heading(mut b,"Použité súbory")
+    for line in lines {
+        let _ = pdf_reserve(mut b,13.0,title)
+        pdf_text(mut b,PDF_M,b.y+9.0,line,pdf_note())
+        b.y = b.y+13.0
+    }
+}
+test "source names exclude directories on both platforms" {
+    assert pdf_basename("C:\\private\\meranie.sqc") == "meranie.sqc"
+    assert pdf_basename("/private/príklad so zámenou.csv") == "príklad so zámenou.csv"
+}
+
+fn pdf_location(r: PdfRequest, data: [str], keys: [PdfKey]) -> str {
+    let place = data[3].clone()
+    if r.mode != PDF_AREA { return place }
+    let code = trimmed(data[7])
+    if code.is_empty() {
+        let found = false
+        for k in keys {
+            if k.kind != PDF_TOWN { continue }
+            if found && data[k.code] != code { return place }
+            code = data[k.code].clone()
+            found = true
+        }
+    }
+    if code.is_empty() || place.contains(code) { return place }
+    if !place.is_empty() { place.push("  ·  ") }
+    place.push("Kód obce $code")
+    place
+}
+fn pdf_field(mut b: PdfBook, x: f32, title: str, text: str) {
+    if text.is_empty() { return }
+    pdf_text(mut b,x,b.y+8.0,title,pdf_small())
+    pdf_fit(mut b,x,b.y+24.0,text,pdf_label_style(),PDF_SPACE*0.5-12.0)
+}
+fn pdf_fields(mut b: PdfBook, left: str, right: str, values: [str]) {
+    let a = values[0]
+    let c = values[1]
+    if a.is_empty() && c.is_empty() { return }
+    pdf_field(mut b,PDF_M,left,a)
+    pdf_field(mut b,PDF_M+PDF_SPACE*0.5+5.0,right,c)
+    b.y = b.y+36.0
+}
+fn pdf_cover(mut b: PdfBook, r: PdfRequest, data: [str], keys: [PdfKey]) {
+    pdf_start(mut b,"PROTOKOL",false)
+    let right = PDF_WIDTH-PDF_M-226.0
+    pdf_fit(mut b,PDF_M,PDF_SIGNATURE-8.0,data[1],pdf_label_style(),221.0)
+    pdf_line(mut b,PDF_M,PDF_SIGNATURE,226.0,PDF_GRAY)
+    pdf_line(mut b,right,PDF_SIGNATURE,226.0,PDF_GRAY)
+    pdf_text(mut b,PDF_M,PDF_SIGNATURE+16.0,"Vyhotovil / vyhotovila",pdf_note())
+    pdf_text(mut b,right,PDF_SIGNATURE+16.0,"Podpis",pdf_note())
+    pdf_text(mut b,PDF_M,101.0,"Protokol o vyhodnotení meraní",pdf_style(25.0,true,PDF_INK))
+    pdf_text(mut b,PDF_M,125.0,pdf_title(r),pdf_style(13.0,true,PDF_GREEN))
+    b.y = 143.0
+    let title = if r.mode == PDF_AREA { "OBEC / ÚZEMIE" } else { "MIESTO MERANIA" }
+    pdf_fields(mut b,title,"ČÍSLO PROTOKOLU",[pdf_location(r,data,keys),data[2].clone()])
+    pdf_fields(mut b,"TERMÍN MERANIA","DÁTUM VYHOTOVENIA",[data[4].clone(),data[5].clone()])
+    b.y = b.y+5.0
+}
+
+fn pdf_highlight(mut b: PdfBook, r: PdfRequest, tech: str, t: Totals) {
+    let y = b.y
+    let unit = std.text.lower(pdf_unit(r))
+    let population = r.mode == PDF_AREA && t.people != 0
+    let h = if population { 134.0f32 } else { 112.0f32 }
+    pdf_rect(mut b,PDF_M,y,PDF_SPACE,h,PDF_TINT,7.0)
+    pdf_text(mut b,PDF_M+15.0,y+21.0,"Aspoň jedna sieť   /   $tech",pdf_style(11.5,true,PDF_GREEN))
+    pdf_right(mut b,PDF_WIDTH-PDF_M-15.0,y+21.0,"SPOLOČNÉ POKRYTIE",pdf_small())
+    pdf_line(mut b,PDF_M+15.0,y+31.0,PDF_SPACE-30.0,PDF_RULE)
+    pdf_rect(mut b,PDF_M+PDF_SPACE/2.0,y+44.0,0.8,h-59.0,PDF_RULE,0.0)
+    for indoor in [false,true] {
+        let x = PDF_M+15.0 + if indoor { PDF_SPACE*0.5 } else { 0.0f32 }
+        let label = if indoor { "Interiér" } else { "Exteriér" }
+        let n = if indoor { t.inside } else { t.outside }
+        let pct = if indoor { t.pct_in } else { t.pct_out }
+        let amount = if t.zones == 0 { "–" } else { pdf_pct(pct) }
+        pdf_text(mut b,x,y+51.0,label,pdf_label_style())
+        pdf_text(mut b,x,y+81.0,amount,pdf_style(24.0,true,PDF_GREEN))
+        let detail = "${pdf_count(n)} z ${pdf_count(t.zones)}  ·  $unit"
+        pdf_fit(mut b,x,y+99.0,detail,pdf_body(),215.0)
+        let share = if indoor { t.pct_in_people } else { t.pct_out_people }
+        if population && std.f64.is_finite(share) {
+            let people = if indoor { t.inside_people } else { t.outside_people }
+            let caption = "Obyvatelia   ${pdf_pct(share)}   (${pdf_count(people)} z ${pdf_count(t.people)})"
+            pdf_fit(mut b,x,y+118.0,caption,pdf_style(9.2,true,PDF_INK),216.0)
+        }
+    }
+    b.y = b.y+(h+11.0)
+    let text = if r.mode == PDF_AREA {
+        "Každá navštívená zóna sa započítava raz. Stačí, aby v nej vyhovela jedna sieť danej technológie. Podiel obyvateľov sa počíta z obyvateľov navštívených zón."
+    } else if r.mode == PDF_POINTS {
+        "Stanovište je pokryté, ak na ňom vyhovuje aspoň jedna sieť danej technológie. Každé stanovište sa započítava raz."
+    } else {
+        "Každé hodnotené miesto sa započítava raz. Stačí, aby na ňom vyhovela aspoň jedna sieť danej technológie."
+    }
+    pdf_paragraph(mut b,text,pdf_note())
+    b.y = b.y+10.0
+}
+fn pdf_totals(r: PdfRequest, title: str, first: str) -> PdfTable {
+    let heads = "$first|${pdf_unit(r)}|Bez\nmerania|Exteriér|Interiér"
+    if r.mode == PDF_AREA { heads.push("|Obyvatelia\nexteriér|Obyvatelia\ninteriér") }
+    pdf_table(title,108.0,heads)
+}
+fn pdf_total(mut table: PdfTable, r: PdfRequest, label: str, t: Totals, combined: bool) {
+    let cells = Vec.new<str>()
+    cells.push(label.clone())
+    cells.push(pdf_count(t.zones))
+    cells.push(pdf_count(t.missing))
+    cells.push(pdf_covered(t.outside,t.zones))
+    cells.push(pdf_covered(t.inside,t.zones))
+    if r.mode == PDF_AREA {
+        cells.push(pdf_covered(t.outside_people,t.people))
+        cells.push(pdf_covered(t.inside_people,t.people))
+    }
+    pdf_add(mut table,move cells,combined)
+}
+fn pdf_stations(mut b: PdfBook, stations: [PdfStation]) {
+    let table = pdf_table("Hodnoty v protokole stanovíšť",113.0,"Sieť|Stanovište|Výkon\ndBm|SINR\ndB|Frekvencia\nMHz|NR")
+    for s in stations {
+        let cells = Vec.new<str>()
+        cells.push(pdf_operator("${s.mcc}","${s.mnc}"))
+        cells.push(pdf_count(s.station))
+        for value in [s.power,s.quality,s.mhz] {
+            cells.push(if s.measured == 0 || !std.f64.is_finite(value) { "–" } else { pdf_decimal(value) })
+        }
+        cells.push(if s.measured == 0 || s.nr == 2 { "–" } else if s.nr != 0 { "Áno" } else { "Nie" })
+        pdf_add(mut table,move cells,false)
+    }
+    pdf_draw(mut b,table)
+}
+
+// Inputs keep the engine's original order. Only adjacent technologies
+// share a table. Municipality groups are omitted for a single town.
+fn pdf_coverage(mut b: PdfBook, r: PdfRequest, data: [str], keys: [PdfKey], totals: [Totals], stations: [PdfStation]) {
+    let combined = r.scope != 0
+    let individual = r.scope != 1
+    let first = keys.len()
+    let last = keys.len()
+    for i in 0..keys.len() {
+        if first == keys.len() && keys[i].kind != PDF_OPERATOR { first = i }
+        if keys[i].kind == PDF_TOWN {
+            last = i
+            break
+        }
+    }
+    if combined && first < last {
+        pdf_highlight(mut b,r,data[keys[first].technology],totals[first])
+    } else {
+        let text = if r.mode == PDF_AREA {
+            "Hodnotenie zahŕňa len navštívené zóny. Zóny bez merania konkrétnej siete zostávajú v základe pre túto sieť."
+        } else { "Podiely sú vypočítané za hodnotené miesta každej technológie." }
+        pdf_paragraph(mut b,text,pdf_note())
+    }
+    if individual {
+        let i = 0u64
+        while i < first {
+            let name = data[keys[i].technology]
+            let table = pdf_totals(r,"$name  ·  pokrytie podľa siete","Sieť\nMCC / MNC")
+            while i < first && data[keys[i].technology] == name {
+                let tag = pdf_operator("${keys[i].mcc}","${keys[i].mnc}")
+                pdf_total(mut table,r,tag,totals[i],false)
+                i = i+1
+            }
+            if combined {
+                for j in first..last {
+                    if data[keys[j].technology] == name {
+                        pdf_total(mut table,r,"Aspoň jedna sieť",totals[j],true)
+                        break
+                    }
+                }
+            }
+            pdf_draw(mut b,table)
+        }
+    } else {
+        let table = pdf_totals(r,"Pokrytie bez ohľadu na operátora","Technológia")
+        for i in first..last { pdf_total(mut table,r,data[keys[i].technology],totals[i],true) }
+        pdf_draw(mut b,table)
+    }
+    if combined {
+        let i = last
+        while i < keys.len() {
+            let name = data[keys[i].technology]
+            let start = i
+            while i < keys.len() && data[keys[i].technology] == name { i = i+1 }
+            if i-start < 2 { continue }
+            let table = pdf_totals(r,"$name  ·  aspoň jedna sieť podľa obce","Kód obce")
+            for j in start..i {
+                let code = data[keys[j].code]
+                if code.is_empty() { pdf_total(mut table,r,"Bez kódu",totals[j],false) }
+                else { pdf_total(mut table,r,code,totals[j],false) }
+            }
+            pdf_draw(mut b,table)
+        }
+    }
+    if individual && r.mode == PDF_POINTS { pdf_stations(mut b,stations) }
+}
+
+fn pdf_legacy(mut b: PdfBook, r: PdfRequest, data: [str], stats: [PdfLegacy]) {
+    let y = b.y
+    pdf_rect(mut b,PDF_M,y,PDF_SPACE,78.0,PDF_TINT,6.0)
+    let labels = [pdf_unit(r),"Operátori","Výsledné riadky"]
+    let counts = [r.zones,r.operators,r.rows]
+    for i in 0..3 {
+        let x = PDF_M+15.0+i.to_f32()*PDF_SPACE/3.0
+        pdf_text(mut b,x,y+23.0,labels[i],pdf_label_style())
+        pdf_text(mut b,x,y+57.0,pdf_count(counts[i]),pdf_style(22.0,true,PDF_GREEN))
+    }
+    b.y = b.y+102.0
+    if r.mode == PDF_FREQUENCIES {
+        let table = pdf_table("Frekvencie podľa technológie",109.0,"Technológia|Riadky|Zhoda stredu|Aj okraje|Zhoda s BW")
+        for s in stats {
+            if s.frequency == 0 { continue }
+            let cells = Vec.new<str>()
+            cells.push(std.text.upper(data[s.first]))
+            cells.push(pdf_count(s.rows))
+            cells.push(if r.filters == 0 { "–" } else { pdf_count(s.good) })
+            cells.push(if r.filters == 0 { "–" } else { pdf_count(s.other) })
+            cells.push(if r.filters == 0 { "–" } else { pdf_covered(s.other,s.rows) })
+            pdf_add(mut table,move cells,false)
+        }
+        pdf_draw(mut b,table)
+        let note = if r.filters != 0 {
+            "Zhoda s BW vyžaduje, aby aj okraje kontrolovaného pásma spĺňali podmienky filtra."
+        } else { "Kontrola filtrov bola vypnutá. Pre tieto frekvencie sa zhoda nevyhodnocovala." }
+        pdf_paragraph(mut b,note,pdf_note())
+    } else {
+        let table = pdf_table("Výsledky podľa operátora",116.0,"Sieť\nMCC / MNC|Spolu|Vyhovuje|Nevyhovuje|Podiel")
+        for s in stats {
+            if s.frequency != 0 { continue }
+            let cells = Vec.new<str>()
+            let all = s.good+s.other
+            cells.push(pdf_operator(data[s.first],data[s.second]))
+            cells.push(pdf_count(all))
+            cells.push(pdf_count(s.good))
+            cells.push(pdf_count(s.other))
+            cells.push(pdf_covered(s.good,all))
+            pdf_add(mut table,move cells,false)
+        }
+        pdf_draw(mut b,table)
+    }
+}
+
+@export("measure_pdf_plan")
+pub fn pdf_plan(r: PdfRequest, data: [u8], ends: [u64], glyphs: [PdfGlyph],
+                keys: [PdfKey], totals: [Totals], stations: [PdfStation], stats: [PdfLegacy], files: [PdfFile],
+                mut size: PdfSize, mut points: [PdfPaint], mut bytes: [u8]) {
+    let fields = pdf_text_pool(data,ends)
+    let book = pdf_book(r,fields,glyphs)
+    pdf_cover(mut book,r,fields,keys)
+    if r.mode >= PDF_COVERAGE { pdf_coverage(mut book,r,fields,keys,totals,stations) }
+    else { pdf_legacy(mut book,r,fields,stats) }
+    let empty = r.rows == 0
+    for i in 0..keys.len() {
+        if keys[i].kind == PDF_TOTAL && totals[i].zones != 0 { empty = false }
+    }
+    if empty {
+        let _ = pdf_reserve(mut book,62.0,"VÝSLEDKY MERANÍ")
+        pdf_paragraph(mut book,"Po nastavených výrezoch a filtroch nezostali údaje na vyhodnotenie. Z tohto merania sa nedá určiť pokrytie.",pdf_style(10.5,true,PDF_AMBER))
+    }
+    pdf_sources(mut book,r,files,fields)
+    let count = book.page
+    for i in 0..count {
+        book.page = i+1
+        pdf_footer(mut book,i+1,count+r.maps)
+    }
+    pdf_export(book,mut size,mut points,mut bytes)
+}

@@ -9,7 +9,7 @@ mod outcome;
 use outcome::Outcome;
 
 fn angle(h: Option<Heading>) -> f64 {
-    h.map_or(f64::NAN, |v| (-f64::from(v.north)).atan2(f64::from(v.east)))
+    h.map_or(f64::NAN, |v| blood::map_angle(v.east, v.north))
 }
 pub fn layer(layer: &MapLayer, c: &Config) -> Result<Value> {
     let filters = c.filter_paths.as_ref().is_some_and(|v| !v.is_empty());
@@ -105,14 +105,7 @@ pub fn grid(q: &Value, cached: &mut Option<(String, String, ReferenceGrid)>) -> 
     }
     if let Some(area) = q.get("area") {
         let [a, b] = serde_json::from_value(area.clone())?;
-        let mut cells = Vec::new();
-        grid.visit(a, b, |c| {
-            cells.extend([c.id as f64, c.residents as f64]);
-            for (x, y) in c.outline() {
-                cells.extend([x, y])
-            }
-        });
-        bridge::points(&cells)
+        bridge::points(&grid.packed(a, b))
     }
     Ok(json!({"corners":grid.corners(),"count":grid.count()}))
 }

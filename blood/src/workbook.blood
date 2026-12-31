@@ -1,0 +1,505 @@
+namespace measure
+
+// The spreadsheet reader lends the first sheet as sparse UTF-8 cells. The
+// plan below is the sole source of coordinates for both review and writing.
+// An entire station matrix takes one slot per operator, not one per cell.
+@repr(C) @derive(Copy)
+pub struct SheetCell { start: u64, end: u64, row: u32, column: u32, formula: u8 }
+@repr(C) @derive(Copy)
+pub struct SheetMerge { left: u32, top: u32, right: u32, bottom: u32 }
+@repr(C) @derive(Copy)
+pub struct SheetSlot {
+    row: u32, column: u32, network: u32, width: u8, role: u8, tech: u8
+}
+@repr(C) @derive(Copy)
+pub struct SheetPlan { stations: u64, count: u64, points: u8, tech: u8, db: u8, review: u8 }
+
+const XL_TOWN: u8 = 0
+const XL_DATE: u8 = 1
+const XL_ANTENNA: u8 = 2
+const XL_BUILDING: u8 = 3
+const XL_TOTAL: u8 = 4
+const XL_AREA: u8 = 5
+const XL_FIX: u8 = 6
+const XL_STATION: u8 = 7
+const XL_INDICATION: u8 = 4
+const XL_ROWS: u32 = 1048576
+const XL_COLUMNS: u32 = 16384
+
+struct SheetIssue { message: str }
+struct SheetText { row: u32, column: u32, raw: str, exact: str, words: str }
+fn xl_text(raw: str, row: u32, column: u32) -> SheetText {
+    let lower = std.text.lower(raw).replace("×", "x")
+    let exact = std.text.Builder.new()
+    let words = std.text.Builder.from_str(" ")
+    let space = true
+    for ch in lower.chars() {
+        if !std.text.is_whitespace(ch) && ch != 58 { exact.push_char(ch) }
+        if std.text.is_alphanumeric(ch) {
+            words.push_char(ch)
+            space = false
+        } else if !space {
+            words.push_byte(32)
+            space = true
+        }
+    }
+    if !space { words.push_byte(32) }
+    SheetText { row, column, raw: raw.clone(), exact: exact.finish(), words: words.finish() }
+}
+
+test "Slovak headings preserve word boundaries and normalize white space" {
+    let t = xl_text(" 3. POKRYTIE 5G NR: ", 1, 1)
+    assert t.exact == "3.pokrytie5gnr"
+    assert t.words.contains(" 5g nr ")
+    assert !xl_text("Filter", 1, 1).words.contains(" lte ")
+    assert xl_text("MERANÁ OBEC:", 1, 1).exact == "meranáobec"
+    assert xl_text("Celkový počet zón 100 × 100 m/obyvateľov:", 1, 1).exact == "celkovýpočetzón100x100m/obyvateľov"
+}
+
+fn xl_error(message: str, mut bytes: [u8]) -> u64 {
+    let n = std.num.min(bytes.len(), message.len())
+    for i in 0..n { bytes[i] = message.byte(i) }
+    n
+}
+fn xl_technology(tech: u8) -> str {
+    match tech {
+        0 => "GSM",
+        1 => "LTE",
+        2 => "5G SA",
+        3 => "5G NSA",
+        _ => "NR z LTE",
+    }
+}
+fn xl_key(row: u32, column: u32) -> u64 { (row.to_u64() << 32) | column.to_u64() }
+fn xl_position(fields: [SheetText], row: u32, column: u32) -> u64 {
+    let left = 0u64
+    let right = fields.len()
+    let key = xl_key(row,column)
+    while left < right {
+        let i = left + (right-left)/2
+        if xl_key(fields[i].row,fields[i].column) < key { left = i+1 } else { right = i }
+    }
+    left
+}
+
+// Prefer full normalized labels. Numbered or verbose titles may match a
+// complete sequence of words only when the exact label is absent. "Dátum"
+// always needs an exact match to distinguish the two workbook families.
+fn xl_label(fields: [SheetText], name: str, start: u32, end: u32) -> u64 fails { SheetIssue } {
+    let title = xl_text(name,0,0)
+    let selected = fields.len()
+    let exact = false
+    let duplicate = false
+    let first = xl_position(fields,start,0)
+    let last = xl_position(fields,end,0)
+    for i in first..last {
+        if fields[i].exact == title.exact {
+            duplicate = exact
+            exact = true
+            selected = i
+        } else if !exact && name != "Dátum" && fields[i].words.contains(title.words) {
+            duplicate = selected < fields.len()
+            selected = i
+        }
+    }
+    if selected == fields.len() { fail SheetIssue { message: "V šablóne chýba označenie „$name“." } }
+    if duplicate { fail SheetIssue { message: "V šablóne je viac označení „$name“." } }
+    selected
+}
+
+fn xl_code(raw: str) -> u32 {
+    let v = value(raw)
+    if v >= 0.0 && v <= 999.0 && std.f64.trunc(v) == v { return v.to_u32() }
+    std.u32.MAX
+}
+fn xl_network(raw: str) -> Option<u32> {
+    let codes = words(raw.replace("/", " "))
+    if codes.len() < 2 { return .None }
+    let a = xl_code(codes[0])
+    let b = xl_code(codes[1])
+    if a > 999 || b > 999 { return .None }
+    .Some(a*1000+b)
+}
+fn xl_station(fields: [SheetText], nsa: bool) -> Vec<SheetSlot> fails { SheetIssue } {
+    let index = xl_label(fields,"Dátum",1,std.u32.MAX)?
+    let header = fields[index].row
+    let first = fields[index].column
+    if header <= 1 { fail SheetIssue { message: "Nad hlavičkou Dátum musí byť riadok s MCC a MNC." } }
+    let width: u8 = if nsa { 4 } else { 3 }
+    let start = xl_position(fields,header-1,first+4)
+    let end = xl_position(fields,header,0)
+    let seen = Set.new<u32>()
+    let previous = 0u32
+    let slots = Vec.new<SheetSlot>()
+    slots.push(SheetSlot { row: header+1, column: first, role: XL_FIX, width: 4, network: 0, tech: 0 })
+    for i in start..end {
+        let x = fields[i].column
+        if x == previous+1 { continue }
+        let mcc = xl_code(fields[i].raw)
+        if mcc < 100 || mcc > 999 { continue }
+        let next = if i+1 < end && fields[i+1].column == x+1 { xl_code(fields[i+1].raw) } else { std.u32.MAX }
+        if next > 999 { fail SheetIssue { message: "V šablóne stanovišťa chýba MNC vedľa MCC." } }
+        if !nsa {
+            let at = xl_position(fields,header,x+3)
+            if at < fields.len() && fields[at].row == header && fields[at].column == x+3 &&
+               fields[at].words.contains(" nr ") {
+                fail SheetIssue { message: "Šablóna obsahuje stĺpec NR pre NSA. Pre LTE alebo 5G SA vyber šablónu s tromi stĺpcami na sieť." }
+            }
+        }
+        if previous != 0 && x < previous+width.to_u32() {
+            fail SheetIssue { message: "Prekrývajúce sa skupiny operátorov. Pre tento režim treba $width stĺpce na sieť." }
+        }
+        previous = x
+        let network = mcc*1000+next
+        if !seen.insert(network) { fail SheetIssue { message: "Duplicitná sieť $mcc/$next v šablóne." } }
+        slots.push(SheetSlot { row: header+1, column: x, width, role: XL_STATION, network, tech: 0 })
+    }
+    if slots.len() == 1 { fail SheetIssue { message: "V riadku nad Dátumom chýbajú dvojice MCC a MNC." } }
+    slots.sort_by_key { slot => slot.network }
+    slots
+}
+fn xl_beside(field: SheetText, merged: [SheetMerge], role: u8, tech: u8) -> SheetSlot {
+    let column = field.column
+    for m in merged {
+        if m.left == column && m.top == field.row {
+            column = std.num.min(m.right, XL_COLUMNS)
+            break
+        }
+    }
+    SheetSlot { row: field.row, column: column+1, network: 0, width: 1, role, tech }
+}
+fn xl_area_headings(fields: [SheetText], x: u32, y: u32, first_row: u32, db: bool) fails { SheetIssue } {
+    let exterior = false
+    let uncovered = false
+    let start = xl_position(fields,y,x+1)
+    let end = xl_position(fields,first_row,0)
+    for i in start..end {
+        if fields[i].column <= x || fields[i].column > x+8 { continue }
+        let label = fields[i].exact
+        exterior = exterior || label.contains("vonku") || label.contains("vonkajšieprostredie") ||
+            label.contains("exteriér") || label.contains("exterier")
+        uncovered = uncovered || label.contains("nepokryt") || label.contains("bezpokrytia")
+    }
+    if db && exterior {
+        fail SheetIssue { message: "Šablóna obsahuje stĺpce pre exteriér. Vypni Protokol DB alebo vyber šablónu DB." }
+    }
+    if !db && uncovered && !exterior {
+        fail SheetIssue { message: "Šablóna uvádza nepokrytie vnútri. Zapni Protokol DB alebo vyber bežnú šablónu." }
+    }
+}
+
+fn xl_area(fields: [SheetText], merged: [SheetMerge], selected: u8, db: bool) -> Vec<SheetSlot> fails { SheetIssue } {
+    let slots = Vec.new<SheetSlot>()
+    let labels = ["Meraná obec", "Dátum merania", "Korekcia výšky antény (dB)", "Korekcia vnútorného prostredia (dB)"]
+    for i in 0..4 {
+        let at = xl_label(fields,labels[i],1,std.u32.MAX)?
+        slots.push(xl_beside(fields[at],merged,i.to_u8(),0))
+    }
+    let sections = Vec.new<SheetSlot>()
+    for title in ["GSM", "LTE", "5G NR"] {
+        let at = xl_label(fields,title,1,std.u32.MAX)?
+        let tech = if title == "GSM" { GSM } else if title == "LTE" { LTE }
+                   else if selected == LTE { XL_INDICATION } else { selected }
+        sections.push(SheetSlot { row: fields[at].row, column: fields[at].column,
+                                 network: 0, width: 1, role: XL_TOTAL, tech })
+    }
+    sections.sort_by_key { s => s.row }
+    for i in 0..sections.len() {
+        let section = sections[i]
+        let x = section.column
+        let y = section.row
+        let tech = section.tech
+        let label = xl_technology(tech)
+        let end = if i+1 < sections.len() { sections[i+1].row } else { std.u32.MAX }
+        if end <= y { fail SheetIssue { message: "Tabuľky protokolu sa prekrývajú." } }
+        // v7 places this total alongside a merged title. Other templates
+        // put it below the rows. Never borrow the next section's total.
+        let at = try { xl_label(fields,"Celkový počet zón 100x100m/obyvateľov",y,end)? } catch {
+            SheetIssue { message } => { fail SheetIssue { message: "Tabuľka $label od riadka $y: $message" } }
+        }
+        slots.push(xl_beside(fields[at],merged,XL_TOTAL,tech))
+        let seen = Set.new<u32>()
+        let start = xl_position(fields,y+1,0)
+        let last = xl_position(fields,end,0)
+        let first = slots.len()
+        for j in start..last {
+            if fields[j].column != x { continue }
+            let .Some(network) = xl_network(fields[j].raw) else { continue }
+            let row = fields[j].row
+            if !seen.insert(network) {
+                let mcc = network/1000
+                let mnc = network%1000
+                fail SheetIssue { message: "Duplicitná sieť $mcc/$mnc v tabuľke $label na riadku $row." }
+            }
+            slots.push(SheetSlot { row, column: x+1, network, width: if db { 6 } else { 8 }, role: XL_AREA, tech })
+        }
+        if slots.len() == first { fail SheetIssue { message: "V tabuľke $label chýbajú riadky s MCC a MNC." } }
+        xl_area_headings(fields,x,y,slots[first].row,db)?
+    }
+    slots
+}
+
+// Worksheet coordinates are 1-based. The first cell of a merge is writable,
+// the rest is protected. A formula is protected even when its cache is empty.
+fn xl_reject(reason: u8, row: u32, column: u32) fails { SheetIssue } {
+    let message = match reason {
+        1 => "Údaje presahujú veľkosť hárka.",
+        2 => "Prekrývajúce sa tabuľky v šablóne pri riadku $row, stĺpci $column.",
+        3 => "Cieľ je vnútri zlúčenej bunky na riadku $row, stĺpci $column.",
+        _ => "Výsledok by prepísal vzorec na riadku $row, stĺpci $column.",
+    }
+    fail SheetIssue { message }
+}
+
+fn xl_validate_area(slots: [SheetSlot], cells: [SheetCell], merged: [SheetMerge]) fails { SheetIssue } {
+    let formulas = Set.new<u64>()
+    for c in cells { if c.formula != 0 { let _ = formulas.insert(xl_key(c.row,c.column)) } }
+    let used = Set.new<u64>()
+    for s in slots {
+        for j in 0..s.width.to_u64() {
+            let x = s.column+j.to_u32()
+            let y = s.row
+            if x == 0 || x > XL_COLUMNS || y == 0 || y > XL_ROWS { xl_reject(1,y,x)? }
+            let key = xl_key(y,x)
+            if !used.insert(key) { xl_reject(2,y,x)? }
+            for m in merged {
+                if x >= m.left && x <= m.right && y >= m.top && y <= m.bottom && !(x == m.left && y == m.top) {
+                    xl_reject(3,y,x)?
+                }
+            }
+            if formulas.contains(key) { xl_reject(4,y,x)? }
+        }
+    }
+}
+
+@derive(Copy)
+struct SheetConflict { at: u64 = std.u64.MAX, reason: u8 = 0, x: u32 = 0, y: u32 = 0 }
+fn xl_conflict(mut first: SheetConflict, reason: u8, y: u32, order: u32, x: u32) {
+    let at = xl_key(y,order)
+    if at < first.at || (at == first.at && reason < first.reason) {
+        first = SheetConflict { at, reason, x, y }
+    }
+}
+
+// A long station run writes identical spans on a contiguous range of rows.
+// Intersect them with the template's sparse formulas and merges. This keeps
+// preflight independent of visit count, including invalid overlong requests.
+fn xl_validate_stations(slots: [SheetSlot], cells: [SheetCell], merged: [SheetMerge], count: u64) fails { SheetIssue } {
+    if count == 0 { return }
+    let start = slots[0].row
+    let end = start.to_u64() + std.num.min(count,XL_ROWS.to_u64()+1)
+    let first = SheetConflict {}
+    if end > XL_ROWS.to_u64()+1 { xl_conflict(mut first,1,XL_ROWS+1,1,slots[0].column) }
+    let columns = Map.new<u32,u32>()
+    let rank = 0u32
+    for s in slots {
+        for i in 0..s.width.to_u64() {
+            rank = rank+1
+            let x = s.column+i.to_u32()
+            if x == 0 || x > XL_COLUMNS { xl_conflict(mut first,1,start,rank,x) }
+            columns.insert(x,rank)
+            for m in merged {
+                if x < m.left || x > m.right || m.top.to_u64() >= end { continue }
+                let row = std.num.max(start,m.top)
+                if row == m.top && x == m.left { row = row+1 }
+                if row <= m.bottom && row.to_u64() < end { xl_conflict(mut first,3,row,rank,x) }
+            }
+        }
+    }
+    for c in cells {
+        if c.formula == 0 || c.row < start || c.row.to_u64() >= end { continue }
+        if columns.lookup(c.column) is .Some(order) {
+            xl_conflict(mut first,4,c.row,order,c.column)
+        }
+    }
+    if first.reason != 0 { xl_reject(first.reason,first.y,first.x)? }
+}
+
+fn xl_layout(cells: [SheetCell], bytes: [u8], merged: [SheetMerge], plan: SheetPlan) -> Vec<SheetSlot> fails { SheetIssue } {
+    let fields = Vec.new<SheetText>()
+    for c in cells {
+        if c.row == 0 || c.row > XL_ROWS || c.column == 0 || c.column > XL_COLUMNS { xl_reject(1,c.row,c.column)? }
+        if c.start == c.end { continue }
+        let raw = std.text.from_utf8_slice(bytes[c.start..c.end]) ?? ""
+        let v = trimmed(raw)
+        if v.len() != 0 { fields.push(xl_text(v,c.row,c.column)) }
+    }
+    fields.sort_unstable_by { a, b => xl_key(a.row,a.column).cmp(xl_key(b.row,b.column)) }
+    // Review can suggest switching modes. Direct exports report the missing label.
+    let area = plan.review != 0 && (xl_label(fields,"Meraná obec",1,std.u32.MAX) ?? fields.len()) < fields.len()
+    let station = plan.review != 0 && (xl_label(fields,"Dátum",1,std.u32.MAX) ?? fields.len()) < fields.len()
+    if plan.points != 0 {
+        if area && !station {
+            fail SheetIssue { message: "Vybrali ste šablónu obce. Pre stanovištia vyberte XLSX s hlavičkou Dátum a kódmi MCC a MNC v riadku nad ňou." }
+        }
+        let slots = xl_station(fields,plan.tech == NSA)?
+        xl_validate_stations(slots,cells,merged,plan.stations)?
+        return slots
+    }
+    if station && !area {
+        fail SheetIssue { message: "Vybrali ste šablónu stanovíšť. Pre obec vyberte XLSX s tabuľkami GSM, LTE a 5G NR." }
+    }
+    let slots = xl_area(fields,merged,plan.tech,plan.db != 0)?
+    xl_validate_area(slots,cells,merged)?
+    slots
+}
+@export("measure_workbook_layout")
+pub fn workbook_layout(cells: [SheetCell], bytes: [u8], merged: [SheetMerge], mut plan: SheetPlan,
+                       mut slots: [SheetSlot], mut error: [u8]) -> u64 {
+    plan.count = 0
+    try {
+        let output = xl_layout(cells,bytes,merged,plan)?
+        if output.len() > slots.len() {
+            fail SheetIssue { message: "Príliš veľa zápisov do šablóny." }
+        }
+        for i in 0..output.len() { slots[i] = output[i] }
+        plan.count = output.len()
+        0
+    } catch { SheetIssue { message } => xl_error(message,mut error) }
+}
+
+test "three digit MNC, NSA width, exact Dátum and sparse overlap guards" {
+    let cells = [xl_text("231",3,7), xl_text("100",3,8), xl_text("231",3,11), xl_text("02",3,12),
+                 xl_text("Dátum",4,3), xl_text("NR v LTE",4,10)]
+    let layout = xl_station(cells,true)?
+    assert layout.len() == 3 && layout[1].network == 231002 && layout[2].network == 231100
+    assert (try xl_station(cells,false)) is .Err(_)
+    let merged = [SheetMerge { left: 7, top: 5, right: 7, bottom: 6 }]
+    let formulas = [SheetCell { row: 7, column: 8, start: 0, end: 0, formula: 1 }]
+    xl_validate_stations(layout,formulas,merged,1)?
+    assert (try xl_validate_stations(layout,formulas,merged,2)) is .Err(_)
+    let none = Vec.new<SheetMerge>()
+    assert (try xl_validate_stations(layout,formulas,none,3)) is .Err(_)
+    assert (try xl_validate_stations(layout,formulas,none,std.u64.MAX)) is .Err(_)
+}
+test "a section total never leaks from the next table" {
+    let cells = [xl_text("2. LTE",16,3), xl_text("Vyhodnotenie pokrytia 5G NR",24,3),
+                 xl_text("Celkový počet zón 100 × 100 m/obyvateľov:",24,7)]
+    let title = "Celkový počet zón 100x100m/obyvateľov"
+    assert (try xl_label(cells,title,16,24)) is .Err(_)
+    assert xl_label(cells,title,24,32)? == 2
+}
+
+// The template's order and the actual network order can be independent.
+// Missing template columns are a warning; unknown networks are an error.
+@export("measure_workbook_bind")
+pub fn workbook_bind(slots: [SheetSlot], networks: [u32], mut indices: [u64], mut included: [u8], mut error: [u8]) -> u64 {
+    let ids = Map.new<u32,u64>()
+    for i in 0..networks.len() {
+        ids.insert(networks[i],i)
+        included[i] = 0
+    }
+    for i in 0..slots.len() {
+        let n = slots[i].network
+        let .Some(index) = ids.lookup(n) else {
+            if slots[i].role == XL_STATION {
+                return xl_error("Bodová šablóna obsahuje sieť mimo vyhodnotených operátorov.",mut error)
+            }
+            if networks.len() == 0 { return xl_error("Chýbajú výsledky pre tabuľku.",mut error) }
+            let mcc = n/1000
+            let mnc = n%1000
+            let label = xl_technology(slots[i].tech)
+            return xl_error("Sieť $mcc/$mnc z tabuľky $label chýba vo výsledkoch.",mut error)
+        }
+        indices[i] = index
+        included[index] = 1
+    }
+    0
+}
+
+@repr(C) @derive(Copy)
+pub struct SheetStation { power: f64, quality: f64, frequency: f64, measured: u8, nr: u8 }
+@export("measure_workbook_station")
+pub fn workbook_station(slots: [SheetSlot], mut values: [SheetStation], missing_power: f64,
+                        missing_quality: f64, mut error: [u8]) -> u64 {
+    for i in 0..slots.len() {
+        let s = values[i]
+        if s.measured == 0 {
+            s.power = missing_power
+            s.quality = missing_quality
+            s.frequency = 0.0
+            s.nr = 0
+        } else {
+            if !std.f64.is_finite(s.frequency) {
+                return xl_error("V meraní stanovišťa chýba frekvencia v Hz.",mut error)
+            }
+            s.frequency = s.frequency / 1000000.0
+        }
+        // Only NSA columns carry the flag. 2 represents an absent column,
+        // distinct from a measured negative response.
+        if slots[i].width == 3 { s.nr = 2 }
+        values[i] = s
+    }
+    0
+}
+
+@repr(C) @derive(Copy)
+pub struct SheetDate { source: u64, row: u64, tech: u8 }
+@export("measure_workbook_date")
+pub fn workbook_date(dates: [SheetDate], target: u8) -> u64 {
+    let best = dates.len()
+    let rank = 3u8
+    for i in 0..dates.len() {
+        let t = dates[i].tech
+        let priority = if t == GSM { 0u8 } else if t == LTE { 1u8 } else if t == target { 2u8 } else { continue }
+        if priority < rank || (priority == rank &&
+            (dates[i].source < dates[best].source || (dates[i].source == dates[best].source && dates[i].row < dates[best].row))) {
+            best = i
+            rank = priority
+        }
+    }
+    best
+}
+
+fn xl_ratio(n: u64, total: u64) -> f64 {
+    if total == 0 { return 0.0 }
+    n.to_f64()/total.to_f64()
+}
+// Store fractions for Excel's percentage format. DB uses the uncovered
+// indoor complement and entirely different column positions.
+@export("measure_workbook_area")
+pub fn workbook_area(t: Totals, mut values: [f64]) {
+    if values.len() == 6 {
+        values[0] = xl_ratio(t.zones-t.inside,t.zones)
+        values[1] = t.inside.to_f64()
+        values[2] = (t.zones-t.inside).to_f64()
+        values[3] = xl_ratio(t.people-t.inside_people,t.people)
+        values[4] = t.inside_people.to_f64()
+        values[5] = (t.people-t.inside_people).to_f64()
+    } else {
+        values[0] = xl_ratio(t.outside,t.zones)
+        values[1] = t.outside.to_f64()
+        values[2] = xl_ratio(t.inside,t.zones)
+        values[3] = t.inside.to_f64()
+        values[4] = xl_ratio(t.outside_people,t.people)
+        values[5] = t.outside_people.to_f64()
+        values[6] = xl_ratio(t.inside_people,t.people)
+        values[7] = t.inside_people.to_f64()
+    }
+}
+
+test "municipality and DB reports have different layouts, including empty populations" {
+    let t = Totals { zones: 4, missing: 1, outside: 3, inside: 1, people: 0, outside_people: 0, inside_people: 0,
+                     pct_out: 0.0, pct_in: 0.0, pct_out_people: 0.0, pct_in_people: 0.0 }
+    let area = Vec.filled<f64>(8,0.0)
+    workbook_area(t,mut area)
+    assert area[0] == 0.75 && area[1] == 3.0 && area[2] == 0.25 && area[3] == 1.0 && area[6] == 0.0
+    let db = Vec.filled<f64>(6,0.0)
+    workbook_area(t,mut db)
+    assert db[0] == 0.75 && db[1] == 1.0 && db[2] == 3.0 && db[3] == 0.0
+}
+test "station fill keeps missing NR values and requires Hz on measured rows only" {
+    let slots = [SheetSlot { row: 5, column: 7, width: 4, role: XL_STATION, network: 231001, tech: NSA }]
+    let values = [SheetStation { measured: 0, power: 0.0, quality: 0.0, frequency: std.f64.NAN, nr: 1 }]
+    let error = Vec.filled(128,0u8)
+    assert workbook_station(slots,mut values,-175.0,-20.0,mut error) == 0
+    assert values[0].power == -175.0 && values[0].quality == -20.0 && values[0].frequency == 0.0 && values[0].nr == 0
+    values[0].measured = 1
+    values[0].frequency = std.f64.NAN
+    assert workbook_station(slots,mut values,-175.0,-20.0,mut error) > 0
+}
+test "report date prefers GSM and then the first source row" {
+    let dates = [SheetDate { source: 0, row: 0, tech: LTE }, SheetDate { source: 2, row: 1, tech: GSM },
+                 SheetDate { source: 1, row: 20, tech: GSM }, SheetDate { source: 1, row: 5, tech: GSM }]
+    assert workbook_date(dates,NSA) == 3
+}

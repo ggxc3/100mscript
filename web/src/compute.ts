@@ -22,7 +22,7 @@ export function prepare() {
   })())
 }
 
-// Each finished analysis retains its Rust draft, so a failed run or a cancelled
+// Each finished analysis retains its private draft, so a failed run or a cancelled
 // import can never overwrite results from this or another workspace.
 export class Engine {
   private worker?: Worker

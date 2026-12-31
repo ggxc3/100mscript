@@ -1,0 +1,9 @@
+Package {
+    name: "measure"
+    caps: []
+    deps: [Dep { name: "cartography" }, Dep { name: "workflow" }]
+    ffi: Ffi {
+        symbols: ["measure_*", "measurement_poll_stop", "__sincos_stret", "sin", "cos", "tan", "asin", "atan", "atan2", "pow", "log10",
+                  "hypot", "hypotf", "fmod", "sinh", "cosh", "asinh", "atanh"]
+    }
+}

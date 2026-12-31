@@ -97,14 +97,9 @@ impl Marker {
 }
 
 pub(super) fn square_outline(cell: (i64, i64), size_m: f64) -> [(f64, f64); 4] {
-    let x = cell.0 as f64 * size_m;
-    let y = cell.1 as f64 * size_m;
-    [
-        (x, y),
-        (x + size_m, y),
-        (x + size_m, y + size_m),
-        (x, y + size_m),
-    ]
+    let mut corners = [0.; 8];
+    blood::square(cell.0, cell.1, size_m, &mut corners);
+    std::array::from_fn(|i| (corners[2 * i], corners[2 * i + 1]))
 }
 
 #[derive(Debug, Default)]
@@ -166,53 +161,61 @@ impl Collector {
             .layers
             .entry((network.0.to_owned(), network.1.to_owned(), Some(technology)))
             .or_default();
-        let reading = Reading::Frequencies {
-            strongest: channel.power,
-            channels: 1,
-            matching: usize::from(channel.matching),
-            matching_bw: usize::from(channel.matching_bw),
-        };
-        let samples = channel.samples;
-        layer.channels.entry((a, b)).or_default().push(channel);
         let points = &mut layer.points;
-        // Frequencies are emitted in zone order. Collapse channels only for
-        // the map, keeping exact counts for the centre and the full band.
-        if let Reading::Frequencies {
-            strongest,
-            matching,
-            matching_bw,
-            ..
-        } = reading
-            && let Some(last) = points.last_mut()
-            && last.cell == (a, b)
+        // The channel writer traverses the zones in order.
+        let mut state = blood::ChannelReading::default();
+        let existing = points.last_mut().filter(|m| m.cell == (a, b));
+        if let Some(marker) = existing.as_deref()
             && let Reading::Frequencies {
-                strongest: best,
+                strongest,
                 channels,
-                matching: center,
-                matching_bw: wide,
-            } = &mut last.reading
+                matching,
+                matching_bw,
+            } = marker.reading
         {
-            if strongest > *best {
-                last.heading = heading;
-            }
-            *best = best.max(strongest);
-            *channels += 1;
-            *center += matching;
-            *wide += matching_bw;
-            last.detail.samples += samples;
-            return;
+            state = blood::ChannelReading {
+                power: strongest,
+                count: channels as u64,
+                center: matching as u64,
+                bandwidth: matching_bw as u64,
+                samples: marker.detail.samples as u64,
+            };
         }
-        points.push(Marker {
-            cell: (a, b),
-            east,
-            north,
-            heading,
-            reading,
-            detail: MarkerDetail {
-                samples,
-                ..Default::default()
-            },
-        });
+        let replace = blood::add_channel(
+            &mut state,
+            channel.power,
+            channel.samples as u64,
+            channel.matching.into(),
+            channel.matching_bw.into(),
+        ) != 0;
+        layer.channels.entry((a, b)).or_default().push(channel);
+        let reading = Reading::Frequencies {
+            strongest: state.power,
+            channels: state.count as usize,
+            matching: state.center as usize,
+            matching_bw: state.bandwidth as usize,
+        };
+        if let Some(marker) = existing
+            && state.count > 1
+        {
+            if replace {
+                marker.heading = heading;
+            }
+            marker.reading = reading;
+            marker.detail.samples = state.samples as usize;
+        } else {
+            points.push(Marker {
+                cell: (a, b),
+                east,
+                north,
+                heading,
+                reading,
+                detail: MarkerDetail {
+                    samples: state.samples as usize,
+                    ..Default::default()
+                },
+            });
+        }
     }
 
     pub(super) fn finish(self) -> Vec<MapLayer> {

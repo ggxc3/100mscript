@@ -16,10 +16,17 @@ concurrency:
 jobs:
   browser:
     name: WebAssembly and browser
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: ./.github/actions/blood
+      - run: blood check --offline
+      - run: blood lint
+      - run: blood test --release --offline
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-wasip1

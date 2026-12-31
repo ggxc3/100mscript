@@ -2,9 +2,8 @@ use super::*;
 
 pub(super) fn grid_like(s: &Source) -> bool {
     s.schema.as_ref().is_some_and(|s| {
-        ["id", "pocetobyv", "xutm", "yutm"]
-            .iter()
-            .all(|k| s.columns.iter().any(|c| engine::token(c) == *k))
+        let labels = engine::ColumnNames::new(&s.columns);
+        engine::blood::editor_grid(&labels.data, &labels.ends) != 0
     })
 }
 

@@ -1,3 +1,4 @@
+import { edit } from './panel'
 import { useState } from 'preact/hooks'
 import { Download, FileText, FolderOpen, Map, RotateCcw } from 'lucide-preact'
 import { ui } from './state'
@@ -16,13 +17,11 @@ const mime: Record<string, string> = {
 const normalized = (value: string) => value.normalize('NFC').trim().toLowerCase()
 function nameFor(name: string, ext: string) {
   const clean = name.trim()
-  if (!clean || clean === '.' || clean === '..' || /[\x00-\x1f\\/?<>:*|"]/.test(clean) || clean.startsWith('.'))
-    throw Error('Zvoľte platný názov bez cesty a špeciálnych znakov.')
-  const file = clean.toLowerCase().endsWith('.' + ext) ? clean : clean + '.' + ext
-  if (new TextEncoder().encode(file).length > 255) throw Error('Zvoľte kratší názov súboru.')
-  if (ui.result.source.files.some((x) => normalized(x.file.name) === normalized(file)))
-    throw Error('Názov „' + file + '“ patrí vstupu. Zvoľte iný názov kópie.')
-  return file
+  const given = clean.toLowerCase().endsWith('.' + ext)
+  return edit<string>('filename', {
+    clean, extension: ext, given, normalized: normalized(given ? clean : clean + '.' + ext),
+    inputs: ui.result.source.files.map((x) => normalized(x.file.name)),
+  })
 }
 function output(blob: Blob, name: string, ext: string): ExportFile {
   if (!blob?.size) throw Error('Nepodarilo sa pripraviť súbor ' + name + '.')
@@ -109,32 +108,13 @@ function ScopePicker({ paper = false }: { paper?: boolean }) {
     </Panel>
   )
 }
-const essential = new Set([
-  'id',
-  'technology',
-  'mcc',
-  'mnc',
-  'latitude',
-  'longitude',
-  'xsjtsk',
-  'ysjtsk',
-  'rsrp',
-  'sinr',
-  'frequency',
-  'ssref',
-  'pci',
-  'zones',
-  'inside',
-  'outside',
-  'scope',
-  'kodobec',
-])
 function ColumnChoice({ index }: { index: number }) {
   const r = ui.result
   const [query, search] = useState('')
   const all = r.headings(index),
     selected = r.columns[index] ?? all,
     unique = [...new Set(all)]
+  const basic = edit<number[]>('basic', unique.map(token)).map((i) => unique[i])
   function set(list: string[] | null) {
     r.columns[index] =
       list === null || list.length === unique.length ? null : unique.filter((k) => list.includes(k))
@@ -156,8 +136,8 @@ function ColumnChoice({ index }: { index: number }) {
         <button class="minor" onClick={() => set([])}>
           Žiadne
         </button>
-        {unique.some((k) => essential.has(token(k))) && (
-          <button class="minor" onClick={() => set(unique.filter((k) => essential.has(token(k))))}>
+        {basic.length > 0 && (
+          <button class="minor" onClick={() => set(basic)}>
             Základné
           </button>
         )}

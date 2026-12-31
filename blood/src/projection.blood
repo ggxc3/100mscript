@@ -1,0 +1,276 @@
+namespace measure
+
+@repr(C) @derive(Copy)
+struct SinCos { sine: f64, cosine: f64 }
+
+// Use identical platform libm functions when comparing coordinates on the
+// native and WASI targets. No host code implements either map projection.
+shareable extern service GeoMath {
+    fn apple_pair(x: f64) -> SinCos = "__sincos_stret"
+    fn sin(x: f64) -> f64 = "sin"
+    fn cos(x: f64) -> f64 = "cos"
+    fn tan(x: f64) -> f64 = "tan"
+    fn asin(x: f64) -> f64 = "asin"
+    fn atan(x: f64) -> f64 = "atan"
+    fn atan2(y: f64, x: f64) -> f64 = "atan2"
+    fn pow(x: f64, p: f64) -> f64 = "pow"
+    fn log10(x: f64) -> f64 = "log10"
+    fn hypot(x: f64, y: f64) -> f64 = "hypot"
+    fn sinh(x: f64) -> f64 = "sinh"
+    fn cosh(x: f64) -> f64 = "cosh"
+    fn asinh(x: f64) -> f64 = "asinh"
+    fn atanh(x: f64) -> f64 = "atanh"
+}
+
+// On Darwin LLVM combines the reference's sin(x) and cos(x) into the
+// paired operation from math.h. Separate libm calls can differ by one
+// ulp. Even that can affect the final printed digit after a long drive.
+fn paired(angle: f64) -> (f64, f64) needs { GeoMath } {
+    if std.os.target() is .MacOs {
+        let both = GeoMath.apple_pair(angle)
+        return (both.sine, both.cosine)
+    }
+    (GeoMath.sin(angle), GeoMath.cos(angle))
+}
+
+const PI: f64 = 3.141592653589793
+const Q: f64 = PI / 4.0
+const DEG: f64 = 180.0 / PI
+const LON: f64 = 24.8333333333333 * PI / 180.0
+const BES_A: f64 = 6377397.155
+const BES_F: f64 = 1.0 / 299.1528128
+const BES_B: f64 = BES_A * (1.0 - BES_F)
+const BES_E2: f64 = 2.0 * BES_F - BES_F * BES_F
+const WGS_A: f64 = 6378137.0
+const WGS_F: f64 = 1.0 / 298.257223563
+const WGS_E2: f64 = 2.0 * WGS_F - WGS_F * WGS_F
+fn sq(v: f64) -> f64 { v * v }
+fn cube(v: f64) -> f64 { v * v * v }
+fn radius(a: f64, e2: f64, sin_lat: f64) -> f64 {
+    a / std.f64.sqrt(1.0 - e2 * sq(sin_lat))
+}
+
+fn bessel(lon: f64, lat: f64) -> (f64, f64) needs { GeoMath } {
+    let (slat, clat) = paired(lat)
+    let (slon, clon) = paired(lon)
+    let n = radius(WGS_A, WGS_E2, slat)
+    let x = n * clat * clon - 485.0
+    let y = n * clat * slon - 169.5
+    let z = n * (1.0 - WGS_E2) * slat - 483.8
+    let sec = PI / (180.0 * 3600.0)
+    let a = 7.786 * sec
+    let b = 4.398 * sec
+    let c = 4.103 * sec
+    let det = 1.0 + a * a + b * b + c * c
+    let u = ((1.0 + a * a) * x + (a * b + c) * y + (a * c - b) * z) / det
+    let v = ((a * b - c) * x + (1.0 + b * b) * y + (a + b * c) * z) / det
+    let w = ((b + a * c) * x + (b * c - a) * y + (1.0 + c * c) * z) / det
+    let p = GeoMath.hypot(u, v)
+    let theta = GeoMath.atan2(w * BES_A, p * BES_B)
+    let ep = (sq(BES_A) - sq(BES_B)) / sq(BES_B)
+    let (st, ct) = paired(theta)
+    let phi = GeoMath.atan2(w + ep * BES_B * cube(st), p - BES_E2 * BES_A * cube(ct))
+    for _i in 0..3 {
+        let (sp, cp) = paired(phi)
+        let r = radius(BES_A, BES_E2, sp)
+        let next = GeoMath.atan2(w, p * (1.0 - BES_E2 * (r / (p / cp))))
+        let close = std.f64.abs(next - phi) < 1e-14
+        phi = next
+        if close { break }
+    }
+    (GeoMath.atan2(v, u), phi)
+}
+
+@repr(C) @derive(Copy)
+pub struct Krovak { alpha: f64, e: f64, k: f64, n: f64, r: f64, cos_ad: f64, sin_ad: f64 }
+fn clipped_asin(x: f64) -> f64 needs { GeoMath } { GeoMath.asin(std.f64.clamp(x, -1.0, 1.0)) }
+fn half(x: f64) -> f64 needs { GeoMath } { GeoMath.tan(x / 2.0 + Q) }
+
+fn krovak() -> Krovak needs { GeoMath } {
+    let lat = 49.5 * PI / 180.0
+    let s = 78.5 * PI / 180.0
+    let e = std.f64.sqrt(BES_E2)
+    let alpha = std.f64.sqrt(1.0 + BES_E2 * sq(sq(GeoMath.cos(lat))) / (1.0 - BES_E2))
+    let v = e * GeoMath.sin(lat)
+    let k = half(clipped_asin(GeoMath.sin(lat) / alpha)) / GeoMath.pow(half(lat), alpha) * GeoMath.pow((1.0 + v) / (1.0 - v), alpha * e / 2.0)
+    let n = GeoMath.sin(s)
+    let r = 0.9999 * (BES_A * std.f64.sqrt(1.0 - BES_E2) / (1.0 - BES_E2 * sq(GeoMath.sin(lat)))) / GeoMath.tan(s) * GeoMath.pow(half(s), n)
+    let ad = PI / 2.0 - 1.04216856380474
+    Krovak { alpha, e, k, n, r, cos_ad: GeoMath.cos(ad), sin_ad: GeoMath.sin(ad) }
+}
+
+fn sjtsk(p: Krovak, x: f64, y: f64) -> (f64, f64) needs { GeoMath } {
+    let (lon, lat) = bessel(x * PI / 180.0, y * PI / 180.0)
+    let v = p.e * GeoMath.sin(lat)
+    let g = GeoMath.pow((1.0 + v) / (1.0 - v), p.alpha * p.e / 2.0)
+    let u = 2.0 * (GeoMath.atan(p.k * GeoMath.pow(half(lat), p.alpha) / g) - Q)
+    let dv = (LON - lon) * p.alpha
+    let (su, cu) = paired(u)
+    let (sd, cd) = paired(dv)
+    let s = clipped_asin(p.cos_ad * su + p.sin_ad * cu * cd)
+    let eps = p.n * clipped_asin(cu * sd / GeoMath.cos(s))
+    let r = p.r / GeoMath.pow(half(s), p.n)
+    let (se, ce) = paired(eps)
+    (-r * se, -r * ce)
+}
+
+fn wgs84(p: Krovak, x: f64, y: f64) -> (f64, f64) needs { GeoMath } {
+    let d = GeoMath.atan2(-x, -y) / p.n
+    let s = 2.0 * (GeoMath.atan(GeoMath.pow(p.r / GeoMath.hypot(x, y), 1.0 / p.n)) - Q)
+    let (ss, cs) = paired(s)
+    let (sd, cd) = paired(d)
+    let u = clipped_asin(p.cos_ad * ss - p.sin_ad * cs * cd)
+    let lon = (LON - clipped_asin(cs * sd / GeoMath.cos(u)) / p.alpha) * DEG
+    let lat = u
+    for _i in 0..15 {
+        let v = p.e * GeoMath.sin(lat)
+        lat = 2.0 * (GeoMath.atan(GeoMath.pow((half(u) / p.k) * GeoMath.pow((1.0 + v) / (1.0 - v), p.alpha * p.e / 2.0), 1.0 / p.alpha)) - Q)
+    }
+    lat = lat * DEG
+    let h = 1e-6
+    for _i in 0..8 {
+        let (a, b) = sjtsk(p, lon, lat)
+        let dx = x - a
+        let dy = y - b
+        if GeoMath.hypot(dx, dy) < h { break }
+        let (c, e1) = sjtsk(p, lon + h, lat)
+        let (e, f) = sjtsk(p, lon, lat + h)
+        let det = (c - a) * (f - b) - (e - a) * (e1 - b)
+        if std.f64.abs(det) < 1e-24 { break }
+        lon = lon + h * (dx * (f - b) - dy * (e - a)) / det
+        lat = lat + h * (dy * (c - a) - dx * (e1 - b)) / det
+    }
+    (lon, lat)
+}
+
+@export("measure_projection")
+pub fn projection(mut params: Krovak) {
+    provide { GeoMath } { params = krovak() }
+}
+
+@export("measure_sjtsk")
+pub fn project(params: Krovak, x: f64, y: f64, inverse: u8, mut a: f64, mut b: f64) {
+    provide { GeoMath } {
+        let p = if inverse == 0 { sjtsk(params, x, y) } else { wgs84(params, x, y) }
+        a = p.0
+        b = p.1
+    }
+}
+
+@target(os: "macos")
+test "Darwin projection preserves paired trigonometric rounding on long traces" {
+    provide { GeoMath } {
+        let map = krovak()
+        let (x, y) = sjtsk(map, 17.49135, 48.14)
+        assert x == -545368.5162849837
+        assert y == -1284082.3080137826
+        let (west, _) = sjtsk(map, 17.48955, 48.14)
+        assert west == -545501.8627910921
+    }
+}
+
+test "EPSG 5514, Bratislava" {
+    provide { GeoMath } {
+        let p = krovak()
+        let (x, y) = sjtsk(p, 17.1077, 48.1486)
+        assert std.f64.abs(x + 573686.6572317) < 1e-5
+        assert std.f64.abs(y + 1280322.0973846) < 1e-5
+        let (lon, lat) = wgs84(p, x, y)
+        assert std.f64.abs(lon - 17.1077) < 1e-9
+        assert std.f64.abs(lat - 48.1486) < 1e-9
+    }
+}
+
+// Krüger series through the fourth order in the third flattening. The
+// national reference grid uses zone 34N even west of the natural boundary.
+const N: f64 = WGS_F / (2.0 - WGS_F)
+const N2: f64 = N * N
+const N3: f64 = N2 * N
+const N4: f64 = N2 * N2
+const SCALE: f64 = 0.9996 * WGS_A / (1.0 + N) * (1.0 + N2 / 4.0 + N4 / 64.0)
+
+fn series(xi: f64, eta: f64, coefficients: [f64]) -> (f64, f64) needs { GeoMath } {
+    let x = 0.0
+    let y = 0.0
+    for j in 0..coefficients.len() {
+        let v = 2.0 * (j + 1).to_f64()
+        let (s, c) = paired(v * xi)
+        x = x + coefficients[j] * s * GeoMath.cosh(v * eta)
+        y = y + coefficients[j] * c * GeoMath.sinh(v * eta)
+    }
+    (x, y)
+}
+
+fn utm_forward(lon: f64, lat: f64) -> (f64, f64) needs { GeoMath } {
+    let e = std.f64.sqrt(WGS_F * (2.0 - WGS_F))
+    let phi = lat * (PI / 180.0)
+    let delta = (lon - 21.0) * (PI / 180.0)
+    let (s, c) = paired(delta)
+    let t = GeoMath.sinh(GeoMath.asinh(GeoMath.tan(phi)) - e * GeoMath.atanh(e * GeoMath.sin(phi)))
+    let xi = GeoMath.atan2(t, c)
+    let eta = GeoMath.asinh(s / GeoMath.hypot(t, c))
+    let alpha: [f64; 4] = [
+        N / 2.0 - 2.0 * N2 / 3.0 + 5.0 * N3 / 16.0 + 41.0 * N4 / 180.0,
+        13.0 * N2 / 48.0 - 3.0 * N3 / 5.0 + 557.0 * N4 / 1440.0,
+        61.0 * N3 / 240.0 - 103.0 * N4 / 140.0,
+        49561.0 * N4 / 161280.0,
+    ]
+    let (dx, dy) = series(xi, eta, alpha)
+    (500000.0 + SCALE * (eta + dy), SCALE * (xi + dx))
+}
+
+fn utm_inverse(east: f64, north: f64) -> (f64, f64) needs { GeoMath } {
+    let e = std.f64.sqrt(WGS_F * (2.0 - WGS_F))
+    let x = north / SCALE
+    let y = (east - 500000.0) / SCALE
+    let beta: [f64; 4] = [
+        N / 2.0 - 2.0 * N2 / 3.0 + 37.0 * N3 / 96.0 - N4 / 360.0,
+        N2 / 48.0 + N3 / 15.0 - 437.0 * N4 / 1440.0,
+        17.0 * N3 / 480.0 - 37.0 * N4 / 840.0,
+        4397.0 * N4 / 161280.0,
+    ]
+    let (dx, dy) = series(x, y, beta)
+    let xi = x - dx
+    let eta = y - dy
+    let (s, c) = paired(xi)
+    let lon = GeoMath.atan2(GeoMath.sinh(eta), c)
+    let q = GeoMath.atanh(s / GeoMath.cosh(eta))
+    let phi = GeoMath.atan(GeoMath.sinh(q))
+    for _i in 0..6 {
+        phi = GeoMath.atan(GeoMath.sinh(q + e * GeoMath.atanh(e * GeoMath.sin(phi))))
+    }
+    (21.0 + lon * DEG, phi * DEG)
+}
+
+@export("measure_utm")
+pub fn utm(x: f64, y: f64, inverse: u8, mut a: f64, mut b: f64) {
+    provide { GeoMath } {
+        let p = if inverse == 0 { utm_forward(x, y) } else { utm_inverse(x, y) }
+        a = p.0
+        b = p.1
+    }
+}
+
+fn snap(a: f64) -> i32 {
+    (std.f64.round(a / 100.0) * 100.0).to_i32_sat()
+}
+
+@export("measure_coordinate")
+pub fn coordinate(degrees: f64) -> f64 {
+    let units = degrees * 1000000.0
+    let middle = std.f64.floor(units) + 0.5
+    if std.f64.abs(units - middle) <= 5e-7 {
+        std.f64.round_ties_even(middle) / 1000000.0
+    } else { degrees }
+}
+
+test "UTM 34N in western Slovakia" {
+    provide { GeoMath } {
+        let (x, y) = utm_forward(17.10075, 48.14)
+        assert std.f64.abs(x - 209945.67803436) < 1e-4
+        assert std.f64.abs(y - 5339217.02412407) < 1e-4
+        let (lon, lat) = utm_inverse(x, y)
+        assert std.f64.abs(lon - 17.10075) < 1e-8
+        assert std.f64.abs(lat - 48.14) < 1e-8
+    }
+}

@@ -8,73 +8,30 @@ pub(super) const MISSING_QUALITY: f64 = -20.;
 pub(super) const MISSING_GSM: f64 = -174.;
 pub(super) const INDICATION: &str = "NR z LTE";
 
-#[derive(Default)]
-struct Average {
-    sum: f64,
-    correction: f64,
-    count: usize,
-}
-impl Average {
-    fn add(&mut self, value: Option<f64>) {
-        if let Some(v) = value {
-            // Compensated sum for long drives and repeated visits.
-            let term = v - self.correction;
-            let next = self.sum + term;
-            self.correction = (next - self.sum) - term;
-            self.sum = next;
-            self.count += 1;
-        }
-    }
-    fn value(&self) -> Option<f64> {
-        (self.count > 0).then(|| {
-            let scaled = self.sum / self.count as f64 * 100.;
-            // Decimal halves such as (-111.85 - 111.86) / 2 can land
-            // one binary rounding step below the half. Round away from
-            // zero only at the half, without rounding individual samples.
-            let half = scaled.abs().trunc() + 0.5;
-            let rounded = if (scaled.abs() - half).abs() <= 2. * f64::EPSILON * scaled.abs() {
-                half.round().copysign(scaled)
-            } else {
-                scaled.round()
-            };
-            if rounded == 0. { 0. } else { rounded / 100. }
-        })
-    }
-}
 pub(super) fn reaches(power: f64, threshold: f64) -> bool {
-    // At most two corrections were added to the threshold. Decimal
-    // equality (e.g. -110 + 0.01 + 0.01 == -109.98) must still pass.
-    power >= threshold || threshold - power <= 2. * f64::EPSILON * threshold.abs().max(power.abs())
+    blood::reaches(power, threshold) != 0
 }
-#[derive(Default)]
-struct Group {
-    first: usize,
-    power: Average,
-    quality: Average,
-    nr: bool,
-    extra: Vec<Average>,
+pub(super) fn pack((a, b): Network) -> u32 {
+    u32::from(a) * 1000 + u32::from(b)
 }
+pub(super) fn unpack(n: u32) -> Network {
+    ((n / 1000) as u16, (n % 1000) as u16)
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct Conditions {
     pub outside: bool,
     pub inside: bool,
 }
 impl Conditions {
-    fn both(yes: bool) -> Self {
+    fn from_mask(mask: u8) -> Self {
         Self {
-            outside: yes,
-            inside: yes,
+            outside: mask & 1 != 0,
+            inside: mask & 2 != 0,
         }
     }
-    fn and(self, other: Self) -> Self {
-        Self {
-            outside: self.outside && other.outside,
-            inside: self.inside && other.inside,
-        }
-    }
-    fn include(&mut self, other: Self) {
-        self.outside |= other.outside;
-        self.inside |= other.inside;
+    fn mask(self) -> u8 {
+        u8::from(self.outside) | (u8::from(self.inside) << 1)
     }
 }
 pub(super) struct Winner {
@@ -89,32 +46,8 @@ pub(super) struct Winner {
     pub anchor: Conditions,
     pub pass: Conditions,
     pub extra: Vec<Option<f64>>,
-}
-impl Winner {
-    fn by_signal(&self, other: &Self) -> std::cmp::Ordering {
-        self.power
-            .total_cmp(&other.power)
-            .then_with(|| self.count.cmp(&other.count))
-            .then_with(|| other.frequency.cmp(&self.frequency))
-            .then_with(|| other.pci.cmp(&self.pci))
-    }
-
-    fn better_than(&self, other: &Self, prefer_passing: bool) -> bool {
-        (prefer_passing && self.pass.outside)
-            .cmp(&(prefer_passing && other.pass.outside))
-            .then_with(|| self.by_signal(other))
-            .is_gt()
-    }
-
-    // Compare the already selected cells of different operators. An NSA
-    // anchor can make a stronger signal usable in fewer environments.
-    fn better_coverage(&self, other: &Self) -> bool {
-        let score = |w: &Self| u8::from(w.pass.outside) + u8::from(w.pass.inside);
-        score(self)
-            .cmp(&score(other))
-            .then_with(|| self.by_signal(other))
-            .is_gt()
-    }
+    indication: Conditions,
+    flagged: bool,
 }
 pub(super) type Key = (Zone, Network);
 pub(super) struct Survey<'a> {
@@ -123,18 +56,41 @@ pub(super) struct Survey<'a> {
     pub sites: Sites,
     pub operators: BTreeSet<Network>,
     pub winners: HashMap<Key, Winner>,
-    anchors: HashMap<Key, Conditions>,
-    flags: HashSet<Key>,
     pub power_names: Vec<String>,
     pub quality_names: Vec<String>,
     pub frequency_names: Vec<String>,
+}
+
+const CHUNK: usize = 4096;
+
+fn configured_operators(c: &Config) -> Result<BTreeSet<Network>> {
+    let custom = if c.add_custom_operators {
+        c.custom_operators.as_slice()
+    } else {
+        &[]
+    };
+    let mut codes = ColumnNames::default();
+    for op in custom {
+        codes.push(&op.mcc);
+        codes.push(&op.mnc);
+    }
+    let mut ids = vec![0; 4 + custom.len()];
+    match blood::coverage_operators(&codes.data, &codes.ends, &mut ids) {
+        -1 => bail!("Neplatné MCC"),
+        -2 => bail!("Neplatné MNC"),
+        0 => Ok(ids.into_iter().map(unpack).collect()),
+        _ => bail!("Neplatný kód operátora."),
+    }
 }
 
 impl<'a> Survey<'a> {
     /// An indication from qualified LTE is different from a direct 5G
     /// measurement and from the NR flag of the selected LTE winner alone.
     pub fn indication(&self, key: Key) -> Conditions {
-        self.anchors.get(&key).copied().unwrap_or_default()
+        self.winners
+            .get(&key)
+            .map(|w| w.indication)
+            .unwrap_or_default()
     }
 
     pub fn from_batch(
@@ -146,118 +102,111 @@ impl<'a> Survey<'a> {
         lte: Option<&Self>,
         stop: &Cancellation,
     ) -> Result<Self> {
-        let tech = profile.tech;
-        let mut groups = HashMap::<_, Group>::new();
-        let mut operators = BTreeSet::from([(231, 1), (231, 2), (231, 3), (231, 6)]);
-        if c.add_custom_operators {
-            for op in &c.custom_operators {
-                let key = (
-                    op.mcc.parse::<u16>().context("Neplatné MCC")?,
-                    op.mnc.parse::<u16>().context("Neplatné MNC")?,
-                );
-                ensure!(
-                    (1..=999).contains(&key.0) && key.1 <= 999,
-                    "Neplatný kód operátora."
-                );
-                operators.insert(key);
+        let mut operators = configured_operators(c)?;
+        let mut columns = batch
+            .columns
+            .iter()
+            .flat_map(|c| c.extras)
+            .collect::<Vec<_>>();
+        let mut slots = [0; 12];
+        let mut width = 0;
+        let active = blood::extra_plan(
+            profile.limits.technology,
+            &mut columns,
+            &mut slots,
+            &mut width,
+        ) as usize;
+        let index = blood::Local::new(
+            blood::coverage_open(&profile.limits, active as u64),
+            blood::coverage_close,
+        );
+        let capacity = batch.ds.samples.len().min(CHUNK);
+        let mut rows = vec![blood::RadioRow::default(); capacity];
+        let mut extras = vec![f64::NAN; capacity * active];
+        let mut groups = 0;
+        for (page, chunk) in batch.ds.samples.chunks(CHUNK).enumerate() {
+            stop.check()?;
+            for (i, s) in chunk.iter().enumerate() {
+                let d = &batch.data[s.datum];
+                if active != 0 {
+                    let r = &batch.ds.table.rows[s.index];
+                    let base = 14 * r.source;
+                    r.data.fields(|text, ends, wide| {
+                        blood::extra(
+                            text,
+                            ends,
+                            wide,
+                            &columns[base..base + active],
+                            &mut extras[i * active..(i + 1) * active],
+                        )
+                    });
+                }
+                let previous = lte.and_then(|l| l.winners.get(&(s.zone, d.network)));
+                rows[i] = blood::RadioRow {
+                    sample: (page * CHUNK + i) as u64,
+                    x: s.zone.0,
+                    y: s.zone.1,
+                    network: pack(d.network),
+                    pci: d.pci.map_or(0, |p| u32::from(p) + 1),
+                    frequency: d.frequency,
+                    power: s.rsrp,
+                    quality: s.sinr.unwrap_or(f64::NAN),
+                    nr: d.nr.into(),
+                    indication: previous.map_or(0, |w| w.indication.mask()),
+                    flag: previous.is_some_and(|w| w.flagged).into(),
+                    ..Default::default()
+                };
             }
+            groups = blood::coverage_push(
+                index.handle(),
+                &rows[..chunk.len()],
+                &extras[..chunk.len() * active],
+            );
         }
-        let mut flags = HashSet::new();
-        for (i, s) in batch.ds.samples.iter().enumerate() {
-            if i.is_multiple_of(4096) {
-                stop.check()?;
-            }
-            let d = &batch.data[s.datum];
-            operators.insert(d.network);
-            let r = &batch.ds.table.rows[s.index];
-            let cols = &batch.columns[r.source];
-            let extra: &[usize] = match tech {
-                Technology::Gsm => &cols.powers,
-                Technology::Sa | Technology::Nsa => &cols.other,
-                Technology::Lte => &[],
-            };
-            let key = (s.zone, d.network);
-            if d.nr {
-                flags.insert(key);
-            }
-            let g = groups
-                .entry((key, d.frequency, d.pci))
-                .or_insert_with(|| Group {
-                    first: i,
-                    extra: (0..extra.len()).map(|_| Average::default()).collect(),
-                    ..Group::default()
-                });
-            g.power.add(Some(s.rsrp));
-            g.quality.add(s.sinr);
-            g.nr |= d.nr;
-            for (avg, &index) in g.extra.iter_mut().zip(extra) {
-                avg.add(number(r.get(index)));
-            }
-        }
-        let prefer = c.task() != Mode::Points || c.coverage.point_prefer_passing;
-        let mut winners = HashMap::<Key, Winner>::new();
-        let mut anchors = HashMap::<Key, Conditions>::new();
-        for (i, ((key, frequency, pci), g)) in groups.into_iter().enumerate() {
-            if i.is_multiple_of(4096) {
-                stop.check()?;
-            }
-            let power = g.power.value().context("Chýba priemer výkonu.")?;
-            let quality = g.quality.value();
+        for start in (0..groups).step_by(CHUNK) {
+            stop.check()?;
+            let end = (start + CHUNK as u64).min(groups);
             ensure!(
-                power.is_finite() && quality.is_none_or(f64::is_finite),
+                blood::coverage_decide(index.handle(), start, end) != 0,
                 "Neplatný priemer meraní."
             );
-            let good = profile
-                .quality
-                .is_none_or(|q| quality.is_some_and(|v| v >= q));
-            let radio = Conditions {
-                outside: good && reaches(power, profile.outside),
-                inside: good && reaches(power, profile.inside),
-            };
-            // An LTE cell must pass on its own and have at least one NR flag
-            // in that same group. Do not combine a strong cell with another
-            // weak cell's flag. A non-winning LTE cell can also be the anchor.
-            if tech == Technology::Lte && g.nr {
-                anchors.entry(key).or_default().include(radio);
-            }
-            let mut nr = g.nr;
-            let anchor = if tech != Technology::Nsa {
-                Conditions::both(true)
-            } else {
-                match c.task() {
-                    Mode::Coverage => Conditions::both(nr),
-                    Mode::Points => {
-                        nr = lte.is_some_and(|l| l.flags.contains(&key));
-                        Conditions::both(nr)
-                    }
-                    Mode::Area => {
-                        nr = lte.is_some_and(|l| l.flags.contains(&key));
-                        lte.map(|l| l.indication(key)).unwrap_or_default()
-                    }
-                    _ => unreachable!(),
+        }
+        let mut winners = HashMap::new();
+        for start in (0..groups).step_by(CHUNK) {
+            stop.check()?;
+            let count =
+                blood::coverage_emit(index.handle(), start, &mut rows, &mut extras) as usize;
+            for (i, v) in rows[..count].iter().enumerate() {
+                let sample = &batch.ds.samples[v.sample as usize];
+                let datum = &batch.data[sample.datum];
+                let key = (sample.zone, datum.network);
+                operators.insert(datum.network);
+                let mut other = vec![None; width as usize];
+                for (j, &k) in slots[..active].iter().enumerate() {
+                    let x = extras[i * active + j];
+                    other[k as usize] = (!x.is_nan()).then_some(x);
                 }
-            };
-            let sample = &batch.ds.samples[g.first];
-            let candidate = Winner {
-                count: g.power.count,
-                stamp: Stamp::from(&batch, sample),
-                power,
-                quality,
-                pci,
-                frequency,
-                hz: batch.data[sample.datum].hz,
-                nr,
-                anchor,
-                pass: radio.and(anchor),
-                extra: g.extra.iter().map(Average::value).collect(),
-            };
-            if winners
-                .get(&key)
-                .is_none_or(|old| candidate.better_than(old, prefer))
-            {
-                winners.insert(key, candidate);
+                winners.insert(
+                    key,
+                    Winner {
+                        stamp: Stamp::from(&batch, sample),
+                        count: v.count as usize,
+                        power: v.power,
+                        quality: v.quality.is_finite().then_some(v.quality),
+                        pci: datum.pci,
+                        frequency: datum.frequency,
+                        hz: datum.hz,
+                        nr: v.nr != 0,
+                        anchor: Conditions::from_mask(v.anchor),
+                        pass: Conditions::from_mask(v.pass),
+                        extra: other,
+                        indication: Conditions::from_mask(v.indication),
+                        flagged: v.flag != 0,
+                    },
+                );
             }
         }
+        drop(index);
         let names = |key| {
             batch
                 .columns
@@ -277,8 +226,6 @@ impl<'a> Survey<'a> {
             sites,
             operators,
             winners,
-            anchors,
-            flags,
             power_names: names("rsrp"),
             quality_names: names("sinr"),
             frequency_names: names("frequency"),
@@ -290,23 +237,40 @@ impl<'a> Survey<'a> {
     /// Keep a single measured operator for the detailed CSV and map.
     /// The separate "NR z LTE" indicator has no radio measurement of its own.
     pub fn selection(&self, zone: Zone, indication: bool) -> (Availability, Option<Network>) {
-        let mut a = Availability::default();
-        let mut best: Option<(Network, &Winner)> = None;
-        // Sorted PLMNs make exact ties deterministic, including shuffled files.
-        for &network in &self.operators {
-            let key = (zone, network);
-            if let Some(w) = self.winners.get(&key) {
-                if indication {
-                    a.include(self.indication(key));
-                } else {
-                    a.include(w.pass);
-                    if best.is_none_or(|(_, old)| w.better_coverage(old)) {
-                        best = Some((network, w));
-                    }
-                }
+        let mut local = [blood::RadioRow::default(); 4];
+        let mut extended;
+        let rows = if self.operators.len() <= local.len() {
+            &mut local[..]
+        } else {
+            extended = vec![blood::RadioRow::default(); self.operators.len()];
+            extended.as_mut_slice()
+        };
+        let mut nrows = 0;
+        for &n in &self.operators {
+            if let Some(w) = self.winners.get(&(zone, n)) {
+                rows[nrows] = blood::RadioRow {
+                    network: pack(n),
+                    pass: w.pass.mask(),
+                    indication: w.indication.mask(),
+                    power: w.power,
+                    count: w.count as u64,
+                    frequency: w.frequency,
+                    pci: w.pci.map_or(0, |p| u32::from(p) + 1),
+                    ..Default::default()
+                };
+                nrows += 1;
             }
         }
-        (a, best.map(|(network, _)| network))
+        let mut selected = blood::Selection::default();
+        blood::selection(&rows[..nrows], indication.into(), &mut selected);
+        (
+            Availability {
+                measured: selected.measured as usize,
+                outside: selected.outside as usize,
+                inside: selected.inside as usize,
+            },
+            (selected.network != 0).then(|| unpack(selected.network)),
+        )
     }
 
     pub fn stats(
@@ -321,62 +285,78 @@ impl<'a> Survey<'a> {
         } else {
             self.profile.tech.label()
         };
-        let empty = || CoverageTotals {
-            technology: label.into(),
-            ..Default::default()
+        let n = self.operators.len();
+        let mut towns = BTreeMap::<&str, usize>::new();
+        let mut totals = vec![blood::Totals::default(); n + 1];
+        // Restrict the dense table to one cancellable chunk, even for
+        // national grids with hundreds of thousands of cells.
+        let mut flags = vec![];
+        let mut population = vec![];
+        let mut codes = vec![];
+        for (i, (&zone, site)) in self.sites.iter().enumerate() {
+            population.push(site.cell.map_or(0, |c| u64::from(c.residents)));
+            codes.push(if let (Some(grid), Some(cell)) = (grid, site.cell) {
+                let code = grid.labels(cell)[1].trim();
+                let next = towns.len();
+                *towns.entry(code).or_insert(next) as u64
+            } else {
+                u64::MAX
+            });
+            for &network in &self.operators {
+                let key = (zone, network);
+                flags.push(
+                    self.winners
+                        .get(&key)
+                        .map_or(0, |w| w.pass.mask() | 4 | (w.indication.mask() << 3)),
+                );
+            }
+            if codes.len() == 4096 || i + 1 == self.sites.len() {
+                stop.check()?;
+                totals.resize(n + 1 + towns.len(), Default::default());
+                blood::statistics(
+                    n as u64,
+                    indication.into(),
+                    &codes,
+                    &population,
+                    &flags,
+                    &mut totals,
+                );
+                flags.clear();
+                codes.clear();
+                population.clear();
+            }
+        }
+        blood::statistics_finish(&mut totals);
+        let result = |i: usize| {
+            let v = totals[i];
+            CoverageTotals {
+                technology: label.into(),
+                zones: v.zones as usize,
+                missing: v.missing as usize,
+                outside: v.outside as usize,
+                inside: v.inside as usize,
+                residents: v.people,
+                residents_outside: v.outside_people,
+                residents_inside: v.inside_people,
+                outside_percent: v.pct_out,
+                inside_percent: v.pct_in,
+                residents_outside_percent: (v.people > 0).then_some(v.pct_out_people),
+                residents_inside_percent: (v.people > 0).then_some(v.pct_in_people),
+            }
         };
-        let mut networks: Vec<_> = self
-            .operators
-            .iter()
-            .map(|&(mcc, mnc)| CoverageStats {
+        for (i, &(mcc, mnc)) in self.operators.iter().enumerate() {
+            out.coverage_stats.push(CoverageStats {
                 mcc,
                 mnc,
-                totals: empty(),
-            })
-            .collect();
-        let mut overall = empty();
-        let mut towns = BTreeMap::<&str, CoverageTotals>::new();
-        for (i, (&zone, site)) in self.sites.iter().enumerate() {
-            if i.is_multiple_of(4096) {
-                stop.check()?;
-            }
-            let residents = site.cell.map_or(0, |c| u64::from(c.residents));
-            let mut combined = Availability::default();
-            for s in &mut networks {
-                let key = (zone, (s.mcc, s.mnc));
-                let pass = self.winners.get(&key).map(|w| {
-                    let result = if indication {
-                        self.indication(key)
-                    } else {
-                        w.pass
-                    };
-                    combined.include(result);
-                    result
-                });
-                s.totals.add_site(pass, residents);
-            }
-            let union = combined.pass();
-            overall.add_site(union, residents);
-            if let (Some(grid), Some(cell)) = (grid, site.cell) {
-                let code = grid.labels(cell)[1].trim();
-                towns
-                    .entry(code)
-                    .or_insert_with(empty)
-                    .add_site(union, residents);
-            }
+                totals: result(i),
+            });
         }
-        for s in &mut networks {
-            s.totals.percentages();
-        }
-        overall.percentages();
-        out.coverage_stats.extend(networks);
-        out.overall_coverage.push(overall);
+        out.overall_coverage.push(result(n));
         if towns.keys().any(|k| !k.is_empty()) {
-            for (code, mut totals) in towns {
-                totals.percentages();
+            for (code, i) in towns {
                 out.municipal_coverage.push(MunicipalCoverage {
                     code: code.to_owned(),
-                    totals,
+                    totals: result(n + 1 + i),
                 });
             }
         }
@@ -390,45 +370,96 @@ pub(super) struct Availability {
     pub outside: usize,
     pub inside: usize,
 }
-impl Availability {
-    fn include(&mut self, pass: Conditions) {
-        self.measured += 1;
-        self.outside += usize::from(pass.outside);
-        self.inside += usize::from(pass.inside);
-    }
-    pub(super) fn pass(self) -> Option<Conditions> {
-        (self.measured != 0).then_some(Conditions {
-            outside: self.outside > 0,
-            inside: self.inside > 0,
+
+#[test]
+fn three_pages_preserve_the_first_sample_and_a_nonwinning_lte_indication() {
+    // The strongest LTE group has no NR indication. The weaker qualified
+    // group does, and a later sample completes the winning group's mean.
+    let limits = blood::Thresholds {
+        technology: Technology::Lte.wire(),
+        quality: f64::NAN,
+        outside: -100.,
+        inside: -90.,
+        prefer: 1,
+        ..Default::default()
+    };
+    let state = blood::Local::new(blood::coverage_open(&limits, 1), blood::coverage_close);
+    let first = blood::RadioRow {
+        network: 231003,
+        pci: 2,
+        frequency: 2400,
+        power: -90.,
+        quality: f64::NAN,
+        ..Default::default()
+    };
+    let mut rows = (0..CHUNK)
+        .map(|i| blood::RadioRow {
+            x: i as i64,
+            sample: i as u64,
+            ..first
         })
-    }
+        .collect::<Vec<_>>();
+    let mut extra = vec![5.; CHUNK];
+    assert_eq!(
+        blood::coverage_push(state.handle(), &rows, &extra),
+        CHUNK as u64
+    );
+    let next = CHUNK as u64;
+    let weak = blood::RadioRow {
+        sample: next,
+        frequency: 2200,
+        power: -99.,
+        nr: 1,
+        ..first
+    };
+    let later = blood::RadioRow {
+        sample: next + 1,
+        power: -80.,
+        ..first
+    };
+    assert_eq!(
+        blood::coverage_push(state.handle(), &[weak], &[7.]),
+        next + 1
+    );
+    assert_eq!(
+        blood::coverage_push(state.handle(), &[later], &[9.]),
+        next + 1
+    );
+    assert_eq!(blood::coverage_decide(state.handle(), 0, next), 1);
+    assert_eq!(blood::coverage_decide(state.handle(), next, next + 1), 1);
+    assert_eq!(
+        blood::coverage_emit(state.handle(), 0, &mut rows, &mut extra),
+        next
+    );
+    let w = rows[0];
+    assert_eq!(
+        (w.sample, w.count, w.power, w.frequency),
+        (0, 2, -85., 2400)
+    );
+    assert_eq!((w.pass, w.nr, w.indication, w.flag), (3, 0, 1, 1));
+    assert_eq!(extra[0], 7.);
+    assert_eq!(
+        blood::coverage_emit(state.handle(), next, &mut rows, &mut extra),
+        0
+    );
 }
 
-impl CoverageTotals {
-    fn add_site(&mut self, pass: Option<Conditions>, people: u64) {
-        self.zones += 1;
-        self.residents += people;
-        let Some(pass) = pass else {
-            self.missing += 1;
-            return;
-        };
-        if pass.outside {
-            self.outside += 1;
-            self.residents_outside += people;
-        }
-        if pass.inside {
-            self.inside += 1;
-            self.residents_inside += people;
-        }
+#[test]
+fn configured_operators_keep_the_four_expected_plmns_and_strict_ids() {
+    let mut c = Config::default();
+    let default = BTreeSet::from([(231, 1), (231, 2), (231, 3), (231, 6)]);
+    assert_eq!(configured_operators(&c).unwrap(), default);
+    c.custom_operators.push(CustomOperator {
+        mcc: "+00231".into(),
+        mnc: "0003".into(),
+        pci: String::new(),
+    });
+    c.add_custom_operators = true;
+    assert_eq!(configured_operators(&c).unwrap(), default);
+    for value in ["-3", " 3", "3.0", "999999", "1000", ""] {
+        c.custom_operators[0].mnc = value.to_string();
+        assert!(configured_operators(&c).is_err());
     }
-
-    fn percentages(&mut self) {
-        let pct = |n: u64, total: u64| 100. * n as f64 / total.max(1) as f64;
-        self.outside_percent = pct(self.outside as u64, self.zones as u64);
-        self.inside_percent = pct(self.inside as u64, self.zones as u64);
-        if self.residents > 0 {
-            self.residents_outside_percent = Some(pct(self.residents_outside, self.residents));
-            self.residents_inside_percent = Some(pct(self.residents_inside, self.residents));
-        }
-    }
+    c.add_custom_operators = false;
+    assert_eq!(configured_operators(&c).unwrap(), default);
 }

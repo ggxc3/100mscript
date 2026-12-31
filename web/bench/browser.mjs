@@ -37,10 +37,11 @@ export async function run({ config, paths, protocol, all }) {
       result: { summary, layers },
     } = await calc.request({ cmd: 'calculate', protocol, config, prepared: review.prepared }, inputs)
     const third = performance.now()
-    const { outputs } = await calc.request({ cmd: 'export' })
+    const { outputs, memoryBytes } = await calc.request({ cmd: 'export' })
     const end = performance.now()
     return {
       times: [first - start, second - first, third - second, end - third, end - start],
+      ...(memoryBytes && { memoryBytes }),
       read: review.read,
       assignments: review.assignments,
       zones: summary.exported_zones,

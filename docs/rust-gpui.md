@@ -1,14 +1,17 @@
-# Rust a GPUI · vývoj a overenie
+# Desktop · Blood, Rust a GPUI
 
 [Spustenie](../README.md) · [Pokrytie](pokrytie.md) · [Pôvodné režimy](spracovanie.md) · [Ukážky](../examples/AKO_ZACAT.txt)
 
 ## Štruktúra
 
-Vstupné body `src/main.rs` a `src/cli.rs` používajú rovnakú knižnicu `measurements`. Výpočty, transformácie aj súbory sú lokálne. Aplikáciu aj nástroj na dávkové spracovanie zostavuje Cargo.
+Vstupné body `src/main.rs` a `src/cli.rs` používajú rovnakú knižnicu `measurements`. Výpočty, transformácie aj súbory sú lokálne. Cargo cez `build.rs` zostaví aj výpočtovú knižnicu. Pred prvou zostavou priprav [Blood 0.0.28 a Python](blood.md#zostavenie).
 
 | Časť | Zodpovednosť |
 |---|---|
-| `src/config.rs`, `src/lib.rs` | Konfigurácia, kontroly pred spustením, riadenie spracovania, výsledky |
+| `blood/src/` | Spracovanie CSV a SQC, filtre, LTE a 5G, zóny, výpočty pokrytia a príprava exportov |
+| `blood/workflow`, `blood/cartography` | Kroky sprievodcu a mapa zdieľané s webom |
+| `blood/build.py`, `blood/windows.rs`, `src/blood.rs` | Preklad knižnice, kontrola typov rozhrania medzi jazykmi a synchronizácia prístupu k dátam |
+| `src/config.rs`, `src/lib.rs`, `src/job.rs` | Konfigurácia, kontroly pred spustením, riadenie spracovania, výsledky |
 | `src/input.rs`, `src/encoding.rs`, `src/record.rs` | Náhľad hlavičky, kódovania, čítanie po blokoch a mapovanie schém |
 | `src/sqc/` | [Priamy import ROMES SQC](sqc.md), čítanie RSCMD, poloha a čas, LTE a 5G NR v spoločnej schéme meraní |
 | `src/filters.rs`, `src/mobile.rs` | TXT pravidlá, párovanie 5G NR a NSA LTE |
@@ -35,6 +38,9 @@ Väčšina riadkov zariadení má desiatky stĺpcov. Krátke záznamy sa ukladaj
 ## Priebežná kontrola
 
 ```sh
+blood check --offline
+blood lint
+blood test --release --offline
 cargo fmt --all --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --all-targets --all-features
@@ -76,7 +82,7 @@ cargo test --locked --release --test regression local_desktop_map_matches_real_e
 | `--real` | Počty zón a riadkov pri 19 scenároch vrátane meraní D1, železníc, NSA LTE a chýbajúcich GPS bodov. Vstupy sú vo funkcii `real_cases`. |
 | `--split` | Rozdelenie dvoch CSV z `data/2100` do 11 častí po 100 000 riadkoch. V oboch prípadoch ostane 678 520 platných meraní. |
 | `--bandwidth` | Sedem nastavení filtrov a BW v troch geometriách nad `data/2100`. [Nezávislá kontrola](../scripts/audit_frequency_outputs.py) preverí 42 CSV, 74 060 riadkov, 222 180 bodov vo výstupoch a 14 254 674 kontrol na vstupných meraniach vrátane 105 403 opráv MNC. |
-| Test mapy | Nad `data/real_test/LTE_D1.csv` a `data/2100` porovná zobrazené polohy, signál a súhrny s 3 964 riadkami zón a 3 072 riadkami frekvencií. |
+| Test mapy | Nad `data/real_test/LTE_D1.csv` a `data/2100` porovná zobrazené polohy, signál a súhrny s 4 955 riadkami zón a 3 072 riadkami frekvencií bez nahratých filtrov. |
 
 **Spájanie trás** sa skúša aj na štyroch častiach jednej cesty v `data/new_bad_merge`. Križovatka sama osebe nesmie zjednotiť dve odlišné cesty. Pri úsekoch po 100 m je výsledkom 1 847 obsadených úsekov a 1 852 riadkov LTE, pri 5G je to 1 877 úsekov a 7 387 riadkov. Syntetické testy geometrie v [route.rs](../src/route.rs) preverujú aj uzavretý okruh v 24 poradiach súborov.
 

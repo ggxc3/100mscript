@@ -1,0 +1,136 @@
+namespace measure
+
+// Outcome ordinals are shared by the two renderers and the style palette:
+// good, partial, poor, generated gap and measured without a frequency rule.
+@export("measure_map_outcome")
+pub fn map_outcome(channel: u8, measured: u64, outside: u64, inside: u64, indoor: u8, filters: u8) -> u8 {
+    if channel != 0 {
+        if filters == 0 { return 4 }
+        if outside == 0 { return 2 }
+        if outside == measured { return 0 }
+        return 1
+    }
+    if measured == 0 { return 3 }
+    if (if indoor != 0 { inside } else { outside }) > 0 { 0 } else { 2 }
+}
+
+@export("measure_map_power")
+pub fn map_power(value: f32, defined: u8) -> u8 {
+    if defined == 0 { return 4 }
+    if value >= -90.0 { return 0 }
+    if value >= -105.0 { return 1 }
+    if value >= -120.0 { return 2 }
+    3
+}
+
+@export("measure_map_opacity")
+pub fn map_opacity(span: f64, area: u8, alone: u8, active: u8) -> u8 {
+    if area != 0 && alone != 0 && span < 135.0 {
+        if span >= 32.0 { return if active != 0 { 34 } else { 21 } }
+        return if active != 0 { 94 } else { 74 }
+    }
+    if active != 0 { 22 } else { 13 }
+}
+@export("measure_map_radius")
+pub fn map_radius(span: f64) -> f32 { std.f64.clamp(span*0.32,2.2,6.0).to_f32() }
+
+@export("measure_map_angle")
+pub fn map_angle(east: f32, north: f32) -> f64 {
+    provide { GeoMath } { GeoMath.atan2(-north.to_f64(),east.to_f64()) }
+}
+
+// Shape ordinals: automatic, circle, ellipse, square, diamond, triangle.
+// Axis (c,s) is the local positive x axis in screen coordinates.
+@repr(C) @derive(Copy)
+pub struct MapStamp { rx: f32, ry: f32, border: f32, c: f32, s: f32, shape: u8, turn: u8 }
+@export("measure_map_stamp")
+pub fn map_stamp(radius: f32, width: f32, height: f32, round: u8, mut st: MapStamp) {
+    st.c = 1.0
+    st.s = 0.0
+    let x = if std.f32.is_finite(width) { width*0.5 } else if st.shape == 2 { 6.0f32 } else { radius }
+    st.rx = x
+    st.ry = x
+    if st.shape == 2 { st.ry = height*0.5 }
+    if st.shape == 0 {
+        if st.turn != 0 {
+            st.shape = 2
+            st.ry = std.f32.max(x*0.55,1.5)
+        } else if round != 0 { st.shape = 1 }
+    }
+}
+
+fn map_rotate(east: f32, north: f32, mut st: MapStamp) {
+    if st.turn == 0 || st.shape < 2 { return }
+    // Screen y points south. Aim the long axis and triangular tip along
+    // the track, or one clockwise quarter turn for a transverse symbol.
+    let vertical = st.shape >= 4 || (st.shape == 2 && st.ry > st.rx)
+    let x = if vertical { north } else { east }
+    let y = if vertical { east } else { -north }
+    st.c = if st.turn == 2 { -y } else { x }
+    st.s = if st.turn == 2 { x } else { y }
+}
+
+@export("measure_map_orient")
+pub fn map_orient(east: f32, north: f32, mut st: MapStamp) {
+    map_rotate(east,north,mut st)
+}
+
+fn map_reach(st: MapStamp) -> f32 needs { MapMath } {
+    let margin = st.border+1.0
+    let x = st.rx+margin
+    let y = st.ry+margin
+    if st.shape == 0 || st.shape == 3 || st.shape == 5 { return MapMath.hypotf(x,y) }
+    std.f32.max(x,y)
+}
+
+@export("measure_map_hit_radius")
+pub fn map_hit_radius(st: MapStamp) -> f32 {
+    provide { MapMath } { map_reach(st) }
+}
+
+fn map_hit(st: MapStamp, x: f32, y: f32) -> bool {
+    let margin = st.border+1.0
+    let u = (st.c*x+st.s*y)/(st.rx+margin)
+    let v = (st.c*y-st.s*x)/(st.ry+margin)
+    if st.shape == 1 || st.shape == 2 { return u*u+v*v <= 1.0 }
+    if st.shape == 5 { return v <= 1.0 && 2.0f32*std.f32.abs(u) <= 1.0f32+v }
+    if st.shape == 4 { return std.f32.abs(u)+std.f32.abs(v) <= 1.0 }
+    std.f32.abs(u) <= 1.0 && std.f32.abs(v) <= 1.0
+}
+
+@export("measure_map_hit_symbol")
+pub fn map_hit_symbol(st: MapStamp, x: f32, y: f32) -> u8 {
+    if map_hit(st,x,y) { 1 } else { 0 }
+}
+
+@export("measure_map_legend")
+pub fn map_legend(mut st: MapStamp) {
+    let k = 6.5f32/std.f32.max(st.rx,st.ry)
+    st.rx = st.rx*k
+    st.ry = st.ry*k
+    st.border = 0.0
+}
+
+@export("measure_map_color")
+pub fn map_color(text: [u8]) -> u32 {
+    let start = if text.len() != 0 && text[0] == 35 { 1u64 } else { 0u64 }
+    if text.len() != 6+start { return std.u32.MAX }
+    let n = 0u32
+    for ch in text[start..] {
+        let c = ch | 32
+        if ch >= 48 && ch <= 57 { n = n*16+(ch-48).to_u32() }
+        else if c >= 97 && c <= 102 { n = n*16+(c-87).to_u32() }
+        else { return std.u32.MAX }
+    }
+    n
+}
+
+@export("measure_map_style_step")
+pub fn map_style_step(setting: u8, shown: u8, plus: u8) -> u8 {
+    let low = [3u8,3u8,0u8,1u8,0u8]
+    let high = [40u8,40u8,5u8,6u8,100u8]
+    let step = if setting == 4 { 5u8 } else { 1u8 }
+    let k = setting.to_u64()
+    if plus != 0 { return if shown >= high[k]-step { high[k] } else { shown+step } }
+    if shown <= low[k]+step { low[k] } else { shown-step }
+}

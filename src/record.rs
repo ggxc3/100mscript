@@ -16,6 +16,41 @@ impl Default for Record {
 }
 
 impl Record {
+    /// Lend the compact record to Blood without copying or reparsing a line.
+    /// Only exceptionally wide diagnostic rows need a u32 offset table.
+    pub fn fields<R>(&self, f: impl FnOnce(&[u8], &[u16], &[u32]) -> R) -> R {
+        match self {
+            Self::Short { text, ends } => f(text.as_bytes(), ends, &[]),
+            Self::Wide(r) => {
+                let mut n = 0;
+                let ends = r
+                    .iter()
+                    .map(|s| {
+                        n += s.len();
+                        u32::try_from(n).expect("record >4 GiB")
+                    })
+                    .collect::<Vec<_>>();
+                f(r.as_slice().as_bytes(), &[], &ends)
+            }
+        }
+    }
+
+    pub fn from_fields(text: &str, ends: &[u32]) -> Self {
+        if text.len() <= u16::MAX as usize {
+            return Self::Short {
+                text: text.to_owned(),
+                ends: ends.iter().map(|&i| i as u16).collect(),
+            };
+        }
+        let mut record = StringRecord::with_capacity(text.len(), ends.len());
+        let mut previous = 0;
+        for &end in ends {
+            record.push_field(&text[previous..end as usize]);
+            previous = end as usize;
+        }
+        Self::Wide(record)
+    }
+
     pub fn with_capacity(bytes: usize, fields: usize) -> Self {
         if bytes > u16::MAX as usize {
             Self::Wide(StringRecord::with_capacity(bytes, fields))

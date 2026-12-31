@@ -1,0 +1,37 @@
+name: Prepare the 100mscript compiler
+description: Install pinned Blood and locate the native and WebAssembly tools
+runs:
+  using: composite
+  steps:
+    - name: Install Blood 0.0.28
+      shell: bash
+      run: python scripts/setup_blood.py --github
+    - name: Locate Windows LLVM tools
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $llvm = Join-Path $env:ProgramFiles "LLVM\bin"
+        foreach ($tool in "clang", "llvm-ar", "llvm-nm", "lld-link") {
+          if (!(Test-Path "$llvm\$tool.exe")) { throw "Missing $tool in $llvm" }
+        }
+        "LLVM_BIN=$llvm" >> $env:GITHUB_ENV
+        $llvm >> $env:GITHUB_PATH
+    - name: Install LLVM 21 for WASI
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        set -euo pipefail
+        key="$RUNNER_TEMP/llvm.asc"
+        curl --fail --silent --show-error --location --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key -o "$key"
+        echo "8b2a587ffd672c4687e7581dad4b2f6c1bb2ad6b480cd9771ba2ff48e0b8c75d  $key" | sha256sum --check
+        sudo install -m 0644 "$key" /usr/share/keyrings/llvm-21.asc
+        echo "deb [signed-by=/usr/share/keyrings/llvm-21.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" | sudo tee /etc/apt/sources.list.d/llvm-21.list
+        sudo apt-get -o Acquire::Retries=3 update
+        sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends llvm-21 clang-21 lld-21
+        echo "LLVM_BIN=/usr/lib/llvm-21/bin" >> "$GITHUB_ENV"
+        echo "/usr/lib/llvm-21/bin" >> "$GITHUB_PATH"
+    - name: Check compiler versions
+      shell: bash
+      run: |
+        blood --version
+        clang --version

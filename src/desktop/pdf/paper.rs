@@ -39,6 +39,33 @@ impl Fonts {
         Ok(Self([Face::new(440.)?, Face::new(675.)?]))
     }
 
+    pub fn em(&self) -> u16 {
+        self.0[0].metrics.units_per_em()
+    }
+
+    /// The static Slovak captions use Latin Extended-A, the en dash and
+    /// mathematical minus. Include every additional scalar from input text.
+    pub fn glyphs(&self, text: &str) -> Vec<super::blood::PdfGlyph> {
+        let codes = (' '..='\u{17f}')
+            .chain("–−".chars())
+            .chain(text.chars())
+            .collect::<std::collections::BTreeSet<_>>();
+        let advance = |c, face: &Face| {
+            let m = &face.metrics;
+            m.glyph_index(c)
+                .and_then(|id| m.glyph_hor_advance(id))
+                .unwrap_or_else(|| m.units_per_em())
+        };
+        codes
+            .into_iter()
+            .map(|c| super::blood::PdfGlyph {
+                code: c as u32,
+                normal: advance(c, &self.0[0]),
+                bold: advance(c, &self.0[1]),
+            })
+            .collect()
+    }
+
     pub fn width(&self, text: &str, size: f32, bold: bool) -> f32 {
         let m = &self.0[bold as usize].metrics;
         let width: f32 = text

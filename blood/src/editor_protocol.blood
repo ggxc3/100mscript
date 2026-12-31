@@ -1,0 +1,131 @@
+namespace measure
+
+// Desktop protocol wizard. Parts are in the same display order as the
+// host's inputs, and a switched-off recording remains available on return.
+const PRIMARY_PART: u8 = 0
+const LTE_PART: u8 = 1
+const GSM_PART: u8 = 2
+const GRID_PART: u8 = 3
+const TEMPLATE_PART: u8 = 4
+
+@export("measure_editor_parts")
+pub fn editor_parts(task: u8, anchor: u8, mut parts: [u8]) -> u64 {
+    let n = 1u64
+    parts[0] = PRIMARY_PART
+    if anchor != 0 {
+        parts[n] = LTE_PART
+        n = n+1
+    }
+    if task == JOB_AREA {
+        parts[n] = GSM_PART
+        parts[n+1] = GRID_PART
+        n = n+2
+    }
+    parts[n] = TEMPLATE_PART
+    n+1
+}
+
+fn has_grid(keys: [str]) -> bool {
+    for name in ["id","pocetobyv","xutm","yutm"] {
+        if col_index(keys,name) == NO_COLUMN { return false }
+    }
+    true
+}
+
+@export("measure_editor_grid")
+pub fn editor_grid(data: [u8], ends: [u64]) -> u8 { yes(has_grid(col_keys(data,ends))) }
+
+// The detected technology is a hint, not a veto. Combined scanner files
+// can contain an explicit signal for the other technology too.
+@export("measure_editor_primary")
+pub fn editor_primary(data: [u8], ends: [u64], inferred: [u8], tech: u8) -> u8 {
+    let keys = col_keys(data,ends)
+    if has_grid(keys) { return 1 }
+    let kind = std.text.from_utf8_slice(inferred) ?? ""
+    let message = if kind == "gsm" { 2u8 } else if kind == "lte" && tech != LTE { 3u8 }
+                  else if kind == "5g" && tech == LTE { 4u8 } else { return 0 }
+    if tech == LTE {
+        if rr_first(keys,["earfcn","ltersrp"]) != NO_COLUMN { return 0 }
+    } else {
+        let ids = Vec.filled(28,NO_COLUMN)
+        rr_defaults(keys,tech,mut ids)
+        let power = ids[RR_POWER]
+        if power < keys.len() && keys[power] != "rsrp" { return 0 }
+    }
+    message
+}
+
+@repr(C) @derive(Copy)
+pub struct ProtocolList {
+    main: u64, gsm: u64, lte: u64, task: u8, anchor: u8, embedded: u8
+}
+
+// Paths are grouped as main, LTE, GSM and grid. A shared file is only
+// allowed when the LTE recorder selects a second scanner of an SQC.
+@export("measure_editor_duplicate")
+pub fn editor_duplicate(part: u8, f: ProtocolList, data: [u8], ends: [u64],
+                        recordings: [u8], mut index: u64) -> u8 {
+    if part == LTE_PART && f.embedded != 0 { return 0 }
+    let main = Set.new<str>()
+    for i in 0..f.main { let _ = main.insert(col_name(data,ends,i)) }
+    if part == LTE_PART {
+        for i in 0..f.lte {
+            if recordings[i] == 0 && main.contains_bytes(col_bytes(data,ends,i+f.main)) {
+                index = i
+                return 1
+            }
+        }
+        if f.task == JOB_POINTS && f.main != 0 && f.main != f.lte {
+            index = std.num.min(f.lte,f.main)
+            return if f.lte < f.main { 2 } else { 3 }
+        }
+        return 0
+    }
+    if f.anchor != 0 {
+        for i in 0..f.lte { let _ = main.insert(col_name(data,ends,i+f.main)) }
+    }
+    let start = f.main+f.lte
+    if part == GSM_PART {
+        for i in 0..f.gsm {
+            if main.contains_bytes(col_bytes(data,ends,start+i)) {
+                index = i
+                return 4
+            }
+        }
+    }
+    if part == GRID_PART {
+        let grid = col_name(data,ends,start+f.gsm)
+        if main.contains(grid) { return 5 }
+        for i in 0..f.gsm {
+            if col_name(data,ends,start+i) == grid { return 5 }
+        }
+    }
+    0
+}
+
+test "municipality and station inputs follow the current technology only" {
+    let parts = Vec.filled(5,0u8)
+    assert editor_parts(JOB_AREA,1,mut parts) == 5
+    assert parts[1] == LTE_PART && parts[2] == GSM_PART && parts[3] == GRID_PART
+    assert editor_parts(JOB_POINTS,0,mut parts) == 2 && parts[1] == TEMPLATE_PART
+    assert editor_primary("idPOCET_OBYVX_UTMY_UTM",[2u64,12u64,17u64,22u64],"lte",LTE) == 1
+    assert editor_primary("RSRPSINR",[4u64,8u64],"lte",NSA) == 3
+    assert editor_primary("RSRPSS-RSRPSS-SINR",[4u64,11u64,18u64],"lte",NSA) == 0
+    assert editor_primary("LTE-RSRP",[8u64],"5g",LTE) == 0
+    assert editor_primary("SS-RSRP",[7u64],"5g",LTE) == 4
+}
+
+test "only a combined SQC may be reused for the paired LTE source" {
+    let f = ProtocolList { main:1,lte:1,gsm:1,task:JOB_POINTS,anchor:1,embedded:0 }
+    let i = 0u64
+    let ends = [1u64,2u64,3u64,4u64]
+    assert editor_duplicate(LTE_PART,f,"aabc",ends,[0u8],mut i) == 1
+    assert editor_duplicate(LTE_PART,f,"aabc",ends,[1u8],mut i) == 0
+    assert editor_duplicate(GSM_PART,f,"abbc",ends,[0u8],mut i) == 4
+    assert editor_duplicate(GRID_PART,f,"abcc",ends,[0u8],mut i) == 5
+    f.anchor = 0
+    assert editor_duplicate(GSM_PART,f,"abbc",ends,[0u8],mut i) == 0
+    f.main = 2
+    f.gsm = 0
+    assert editor_duplicate(LTE_PART,f,"abcd",ends,[0u8],mut i) == 2 && i == 1
+}

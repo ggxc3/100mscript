@@ -1,0 +1,324 @@
+namespace measure
+
+// Row indices refer to the unchanged, post-filter sample buffer. A custom
+// operator contributes one historical statistics row, regardless of how
+// many cells are generated. Measured sites exclude fully empty route gaps.
+@repr(C) @derive(Copy)
+pub struct LegacyReport {
+    measured: u64, networks: u64, unique: u64, sites: u64, extra: u64, generated: u64,
+    fill: u8, add_custom: u8, mobile: u8, segments: u8, original: u8, quality: u8,
+    empty_power: i16, empty_quality: i16
+}
+@repr(C) @derive(Copy)
+pub struct LegacyChoice {
+    index: u64, begin: u64, end: u64, operator: u64, next: u64
+}
+@repr(C) @derive(Copy)
+pub struct LegacyArea { x: i64, y: i64, head: u64 }
+@repr(C) @derive(Copy)
+pub struct LegacyOperator {
+    mcc: u32, mnc: u32, pci: u32, template: u64, good: u64, bad: u64, stat: u64
+}
+@repr(C) @derive(Copy)
+pub struct LegacyBounds {
+    x0: f64, y0: f64, x1: f64, y1: f64, width: f64, height: f64, cells: f64, percentage: f64
+}
+
+fn legacy_norm(labels: [Label], id: u32) -> u64 {
+    let v = labels[id.to_u64()].numeric
+    if id != 0 && std.f64.is_finite(v) { return v.to_bits() }
+    // Text IDs inhabit the non-finite range, disjoint from numeric keys.
+    0x7ff8000000000000 | id.to_u64()
+}
+fn legacy_norm_pair(labels: [Label], a: u32, b: u32) -> PairId {
+    PairId { a: legacy_norm(labels,a), b: legacy_norm(labels,b) }
+}
+
+// CSV statistics use the first operator occurrence in textual zone order
+// (segment_10 before segment_2). The map/rows are then ordered numerically
+// by MCC/MNC and PCI, with that first order breaking ties.
+fn legacy_ranks(rows: [LegacyRow], labels: [Label], text: [u8],
+                mut order: [LegacyChoice], mut ops: [LegacyOperator], mut report: LegacyReport) {
+    let sorted = Vec.with_capacity<u64>(order.len())
+    for i in 0..order.len() { sorted.push(i) }
+    sorted.sort_by { a,b =>
+        let x = order[a]
+        let y = order[b]
+        std.bytes.cmp(text[x.begin..x.end],text[y.begin..y.end])
+    }
+    let ids = Map.new<LegacyPair,u64>()
+    report.quality = 0
+    for i in 0..sorted.len() {
+        let j = sorted[i]
+        let r = rows[order[j].index]
+        let pair = LegacyPair { mcc: r.mcc, mnc: r.mnc }
+        let k = ids.get(pair) ?? ids.len()
+        if k == ids.len() {
+            ids.insert(pair,k)
+            ops[k] = LegacyOperator {
+                mcc: r.mcc, mnc: r.mnc, pci: 0, template: 0, good: 0, bad: 0, stat: k
+            }
+        }
+        if r.pass & 1 != 0 { ops[k].good = ops[k].good+1 } else { ops[k].bad = ops[k].bad+1 }
+        if !std.f64.is_nan(r.quality) { report.quality = 1 }
+        order[j].next = i
+    }
+    assert ids.len() == report.networks
+    std.sort.sort_by_key(mut order) { q =>
+        let row = rows[q.index]
+        ((labels[row.mcc.to_u64()].rank,labels[row.mnc.to_u64()].rank),
+         (labels[row.pci.to_u64()].rank,q.next))
+    }
+    std.sort.sort_by_key(mut ops[..report.networks]) { o =>
+        (labels[o.mcc.to_u64()].rank,labels[o.mnc.to_u64()].rank)
+    }
+    for i in 0..report.networks {
+        ids.insert(LegacyPair { mcc: ops[i].mcc, mnc: ops[i].mnc },i)
+    }
+    for q in mut order {
+        let r = rows[q.index]
+        q.operator = ids.get(LegacyPair { mcc: r.mcc, mnc: r.mnc }) ?? std.u64.MAX
+    }
+}
+
+fn legacy_sites(rows: [LegacyRow], mut order: [LegacyChoice],
+                mut areas: [LegacyArea], mut report: LegacyReport) {
+    let area_ids = Map.new<LegacyZone,u64>()
+    let measured = Vec.new<LegacyArea>()
+    for i in 0..order.len() {
+        let row = rows[order[i].index]
+        let key = LegacyZone { x: row.x, y: row.y }
+        let z = area_ids.get(key) ?? measured.len()
+        if z == measured.len() {
+            area_ids.insert(key,z)
+            measured.push(LegacyArea { x: key.x, y: key.y, head: std.u64.MAX })
+        }
+        order[i].next = measured[z].head
+        measured[z].head = i
+    }
+    report.unique = measured.len()
+    report.sites = report.unique
+    if report.fill != 0 && report.segments != 0 {
+        // Keep the remaining route gaps in ascending segment order. Moving
+        // them backwards in place avoids copying a potentially long drive.
+        let write = areas.len()
+        for i in 0..areas.len() {
+            let item = areas[areas.len()-i-1]
+            if !area_ids.contains(LegacyZone { x: item.x, y: item.y }) {
+                write = write-1
+                areas[write] = LegacyArea { x: item.x, y: item.y, head: std.u64.MAX }
+            }
+        }
+        assert write == measured.len()
+        report.sites = areas.len()
+    }
+    for i in 0..measured.len() { areas[i] = measured[i] }
+}
+
+fn legacy_templates(rows: [LegacyRow], labels: [Label],
+                    mut ops: [LegacyOperator], mut report: LegacyReport) {
+    report.generated = 0
+    report.extra = 0
+    if report.fill == 0 || report.sites == 0 { return }
+    // The first normalized measurement supplies metadata, even if it did
+    // not win or lacked a PCI. A custom network inherits the first row.
+    let first = Map.new<PairId,u64>()
+    for i in 0..rows.len() {
+        let r = rows[i]
+        let k = legacy_norm_pair(labels,r.mcc,r.mnc)
+        if !first.contains(k) { first.insert(k,i) }
+    }
+    let used = Set.new<PairId>()
+    for i in 0..report.networks {
+        let k = legacy_norm_pair(labels,ops[i].mcc,ops[i].mnc)
+        let _ = used.insert(k)
+        ops[i].template = first.get(k) ?? std.u64.MAX
+        ops[i].bad = report.sites - ops[i].good
+    }
+    report.generated = report.sites * report.networks - report.measured
+    if report.add_custom == 0 { return }
+    for i in report.networks..ops.len() {
+        let v = ops[i]
+        if v.mcc == 0 || v.mnc == 0 { continue }
+        if !used.insert(legacy_norm_pair(labels,v.mcc,v.mnc)) { continue }
+        let at = report.networks + report.extra
+        ops[at] = LegacyOperator {
+            mcc: v.mcc, mnc: v.mnc, pci: v.pci, template: 0,
+            good: 0, bad: report.sites, stat: at
+        }
+        report.extra = report.extra+1
+    }
+    if rows.len() != 0 { report.generated = report.generated + report.sites * report.extra }
+}
+
+@export("measure_legacy_plan")
+pub fn legacy_plan(rows: [LegacyRow], labels: [Label], text: [u8], mut order: [LegacyChoice],
+                   mut areas: [LegacyArea], mut ops: [LegacyOperator], mut report: LegacyReport) {
+    report.empty_power = -174
+    report.empty_quality = -50
+    legacy_ranks(rows,labels,text,mut order,mut ops,mut report)
+    legacy_sites(rows,mut order,mut areas,mut report)
+    legacy_templates(rows,labels,mut ops,mut report)
+}
+
+@export("measure_legacy_bounds")
+pub fn legacy_bounds(sites: [LegacyArea], size: f64, mut out: LegacyBounds) {
+    if sites.len() == 0 { return }
+    out.x0 = sites[0].x.to_f64()*size
+    out.x1 = out.x0
+    out.y0 = sites[0].y.to_f64()*size
+    out.y1 = out.y0
+    for s in sites {
+        let x = s.x.to_f64()*size
+        let y = s.y.to_f64()*size
+        out.x0 = std.f64.min(out.x0,x)
+        out.x1 = std.f64.max(out.x1,x)
+        out.y0 = std.f64.min(out.y0,y)
+        out.y1 = std.f64.max(out.y1,y)
+    }
+    out.width = out.x1 - out.x0 + size
+    out.height = out.y1 - out.y0 + size
+    out.cells = (out.width/size)*(out.height/size)
+    out.percentage = sites.len().to_f64()/out.cells*100.0
+}
+
+// The output can have millions of gaps. Stream the cross product in small
+// slices. A zone's linked list contains only measured operator winners.
+@export("measure_legacy_gaps")
+pub fn legacy_gaps(sites: [LegacyArea], order: [LegacyChoice], width: u64,
+                   custom: u8, mut mask: [u8]) {
+    for i in 0..sites.len() {
+        let start = i*width
+        for j in 0..width { mask[start+j] = 1 }
+        if custom != 0 { continue }
+        let k = sites[i].head
+        while k != std.u64.MAX {
+            mask[start+order[k].operator] = 0
+            k = order[k].next
+        }
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct LegacyMarker {
+    x: f64, y: f64, cell_x: f64, cell_y: f64, lon: f64, lat: f64, raw: u8
+}
+// "Original" refers only to the winning measurement. Generated square
+// cells have no observation of their own and always use their center.
+@export("measure_legacy_marker")
+pub fn legacy_marker(map: Krovak, report: LegacyReport, area: LegacyArea, size: f64,
+                     gap: u8, mut point: LegacyMarker) {
+    point.raw = 0
+    if gap == 0 && report.original != 0 {
+        point.raw = 1
+        return
+    }
+    if gap != 0 && report.segments == 0 {
+        point.x = area.x.to_f64()*size + size/2.0
+        point.y = area.y.to_f64()*size + size/2.0
+    } else {
+        point.x = point.cell_x
+        point.y = point.cell_y
+    }
+    provide { GeoMath } {
+        let (lon,lat) = wgs84(map,point.x,point.y)
+        point.lon = lon
+        point.lat = lat
+    }
+}
+
+// Column roles are assigned only to the actual selected source indices.
+// A similarly named RSRP/SINR or 5GNR column must remain unchanged.
+@repr(C) @derive(Copy)
+pub struct LegacyColumn { source: u64, measured: u8, generated: u8 }
+
+@export("measure_legacy_columns")
+pub fn legacy_columns(all: [u32], requested: [u32], mapped: [u64], mut columns: [LegacyColumn]) -> u64 {
+    let source = Map.new<u32,u64>()
+    for i in 0..all.len() {
+        if !source.contains(all[i]) { source.insert(all[i],i) }
+    }
+    let nr = mapped[7]
+    let append_nr = nr < all.len()
+    let count = requested.len()
+    for i in 0..count {
+        let col = source.get(requested[i]) ?? std.u64.MAX
+        columns[i].source = col
+        if col == nr { append_nr = false }
+    }
+    if append_nr {
+        columns[count].source = nr
+        count = count+1
+    }
+    for i in 0..count {
+        let col = columns[i].source
+        columns[i].measured = 0
+        columns[i].generated = 0
+        if col >= all.len() { continue }
+        // Roles index the normalized output values: MCC, MNC, PCI, level,
+        // quality, latitude, longitude and the affirmative NSA flag.
+        for role in [1u8,2u8,3u8,4u8,8u8,5u8,6u8,7u8] {
+            if mapped[role.to_u64()-1] == col { columns[i].measured = role }
+        }
+        for role in [1u8,2u8,3u8,6u8,7u8,4u8,5u8,8u8] {
+            if mapped[role.to_u64()-1] == col { columns[i].generated = role }
+        }
+    }
+    count
+}
+
+// A previous CSV export is a valid new input. The two current annotation
+// names are always reserved and existing columns get the first free suffix.
+@export("measure_legacy_annotation_names")
+pub fn legacy_annotation_names(tokens: [u8], mut suffixes: [u64]) {
+    if suffixes.len() == 0 { return }
+    let text = std.text.from_utf8_slice(tokens) ?? ""
+    let seen = Set.new<str>()
+    for name in text.split("|") {
+        let _ = seen.insert(name.clone())
+    }
+    let i = 0u64
+    for name in text.split("|") {
+        if name == "riadkyvzone" || name == "frekvencievzone" {
+            let suffix = 2u64
+            while !seen.insert("$name$suffix") { suffix = suffix+1 }
+            suffixes[i] = suffix
+        }
+        i = i+1
+    }
+}
+
+test "selected SS columns receive measured and generated values and NR is appended once" {
+    let source = [10u32,11u32,12u32,13u32,14u32,15u32,16u32,17u32,18u32,19u32]
+    let request = [16u32,15u32,14u32,13u32,10u32,12u32]
+    let mapped = [0u64,1u64,2u64,5u64,6u64,7u64,8u64,9u64]
+    let cols = Vec.filled(11,LegacyColumn { source: 0, measured: 1, generated: 1 })
+    assert legacy_columns(source,request,mapped,mut cols) == 7
+    assert cols[0].measured == 5 && cols[0].generated == 5
+    assert cols[1].measured == 4 && cols[1].generated == 4
+    assert cols[2].measured == 0 && cols[2].generated == 0
+    assert cols[3].measured == 0 && cols[3].generated == 0
+    assert cols[6].measured == 8 && cols[6].generated == 8
+    assert legacy_columns(source,source,mapped,mut cols) == 10
+    let suffixes = Vec.filled(6,0u64)
+    legacy_annotation_names("riadkyvzone|riadkyvzone2|riadkyvzone|frekvencievzone|frekvencievzone3|foo",mut suffixes)
+    assert suffixes[0] == 3 && suffixes[2] == 4 && suffixes[3] == 2
+    assert suffixes[1] == 0 && suffixes[4] == 0 && suffixes[5] == 0
+}
+
+test "gap masks follow the sparse operator list across chunk boundaries" {
+    let a = LegacyArea { x: 1, y: 1, head: 1 }
+    let b = LegacyArea { x: -1, y: 3, head: std.u64.MAX }
+    let c = LegacyArea { x: 1, y: 2, head: 2 }
+    let choice = LegacyChoice { index: 0, begin: 0, end: 0, operator: 2, next: std.u64.MAX }
+    let order = [choice, LegacyChoice { operator: 1, next: 0, ..choice },
+                 LegacyChoice { operator: 0, ..choice }]
+    let mask = Vec.filled(6,0u8)
+    legacy_gaps([a,b],order,3,0,mut mask)
+    assert mask[0] == 1 && mask[1] == 0 && mask[2] == 0
+    assert mask[3] == 1 && mask[4] == 1 && mask[5] == 1
+    legacy_gaps([c],order,3,0,mut mask)
+    assert mask[0] == 0 && mask[1] == 1 && mask[2] == 1
+    legacy_gaps([a,c],order,3,1,mut mask)
+    for x in mask { assert x == 1 }
+}

@@ -26,45 +26,20 @@ impl Overlay {
     // Place A and B on opposite sides if they share a location. Reserve
     // both badges for label layout, even when panning close to an edge.
     pub fn markers(&self, view: View) -> [Option<(Screen, Screen)>; 2] {
-        let pins = self.pins.map(|pos| {
-            pos.map(|xy| view.screen(xy))
-                .filter(|pt| view.frame.contains(pt))
-        });
-        let mut previous = None;
-        std::array::from_fn(|i| {
-            let at = pins[i]?;
-            let center = [
-                (0., -27.),
-                (0., 27.),
-                (27., 0.),
-                (-27., 0.),
-                (-21., -21.),
-                (21., 21.),
-            ]
-            .into_iter()
-            .map(|(x, y)| at + point(px(x), px(y)))
-            .find(|center| {
-                let frame = view.frame;
-                center.x >= frame.left() + px(15.)
-                    && center.x <= frame.right() - px(15.)
-                    && center.y >= frame.top() + px(15.)
-                    && center.y <= frame.bottom() - px(38.)
-                    && (center.x < frame.right() - px(56.) || center.y > frame.top() + px(46.))
-                    && previous.is_none_or(|other| screen_distance(*center, other) > 30.)
-                    && pins[1 - i].is_none_or(|other| screen_distance(*center, other) > 22.)
+        let mut badges = self.pins.map(|pos| {
+            pos.map_or_else(blood::MapBadge::default, |xy| {
+                let at = view.screen(xy);
+                blood::MapBadge {
+                    x: at.x.into(),
+                    y: at.y.into(),
+                    shown: 1,
+                    ..Default::default()
+                }
             })
-            .unwrap_or_else(|| {
-                let dx = if i == 0 { -16. } else { 16. };
-                point(
-                    (at.x + px(dx))
-                        .max(view.frame.left() + px(15.))
-                        .min(view.frame.right() - px(15.)),
-                    (at.y - px(27.)).max(view.frame.top() + px(15.)),
-                )
-            });
-            previous = Some(center);
-            Some((at, center))
-        })
+        });
+        blood::map_badges(&view.viewport(), &mut badges);
+        badges
+            .map(|b| (b.shown != 0).then_some((point(px(b.x), px(b.y)), point(px(b.cx), px(b.cy)))))
     }
 
     pub fn paint(&self, raw: &Raw, view: View, p: Palette, w: &mut Window, cx: &mut App) {

@@ -1,0 +1,388 @@
+namespace measure
+
+fn alpha(c: u8) -> bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) }
+
+// Byte 0x80 through 0xff of the two supported Central European encodings.
+// C1 controls without a printable Windows equivalent retain their codepoint.
+const CP1250: [u16; 128] = [
+    0x20ac, 0x0081, 0x201a, 0x0083, 0x201e, 0x2026, 0x2020, 0x2021,
+    0x0088, 0x2030, 0x0160, 0x2039, 0x015a, 0x0164, 0x017d, 0x0179,
+    0x0090, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
+    0x0098, 0x2122, 0x0161, 0x203a, 0x015b, 0x0165, 0x017e, 0x017a,
+    0x00a0, 0x02c7, 0x02d8, 0x0141, 0x00a4, 0x0104, 0x00a6, 0x00a7,
+    0x00a8, 0x00a9, 0x015e, 0x00ab, 0x00ac, 0x00ad, 0x00ae, 0x017b,
+    0x00b0, 0x00b1, 0x02db, 0x0142, 0x00b4, 0x00b5, 0x00b6, 0x00b7,
+    0x00b8, 0x0105, 0x015f, 0x00bb, 0x013d, 0x02dd, 0x013e, 0x017c,
+    0x0154, 0x00c1, 0x00c2, 0x0102, 0x00c4, 0x0139, 0x0106, 0x00c7,
+    0x010c, 0x00c9, 0x0118, 0x00cb, 0x011a, 0x00cd, 0x00ce, 0x010e,
+    0x0110, 0x0143, 0x0147, 0x00d3, 0x00d4, 0x0150, 0x00d6, 0x00d7,
+    0x0158, 0x016e, 0x00da, 0x0170, 0x00dc, 0x00dd, 0x0162, 0x00df,
+    0x0155, 0x00e1, 0x00e2, 0x0103, 0x00e4, 0x013a, 0x0107, 0x00e7,
+    0x010d, 0x00e9, 0x0119, 0x00eb, 0x011b, 0x00ed, 0x00ee, 0x010f,
+    0x0111, 0x0144, 0x0148, 0x00f3, 0x00f4, 0x0151, 0x00f6, 0x00f7,
+    0x0159, 0x016f, 0x00fa, 0x0171, 0x00fc, 0x00fd, 0x0163, 0x02d9,
+]
+const LATIN_2: [u16; 128] = [
+    0x0080, 0x0081, 0x0082, 0x0083, 0x0084, 0x0085, 0x0086, 0x0087,
+    0x0088, 0x0089, 0x008a, 0x008b, 0x008c, 0x008d, 0x008e, 0x008f,
+    0x0090, 0x0091, 0x0092, 0x0093, 0x0094, 0x0095, 0x0096, 0x0097,
+    0x0098, 0x0099, 0x009a, 0x009b, 0x009c, 0x009d, 0x009e, 0x009f,
+    0x00a0, 0x0104, 0x02d8, 0x0141, 0x00a4, 0x013d, 0x015a, 0x00a7,
+    0x00a8, 0x0160, 0x015e, 0x0164, 0x0179, 0x00ad, 0x017d, 0x017b,
+    0x00b0, 0x0105, 0x02db, 0x0142, 0x00b4, 0x013e, 0x015b, 0x02c7,
+    0x00b8, 0x0161, 0x015f, 0x0165, 0x017a, 0x02dd, 0x017e, 0x017c,
+    0x0154, 0x00c1, 0x00c2, 0x0102, 0x00c4, 0x0139, 0x0106, 0x00c7,
+    0x010c, 0x00c9, 0x0118, 0x00cb, 0x011a, 0x00cd, 0x00ce, 0x010e,
+    0x0110, 0x0143, 0x0147, 0x00d3, 0x00d4, 0x0150, 0x00d6, 0x00d7,
+    0x0158, 0x016e, 0x00da, 0x0170, 0x00dc, 0x00dd, 0x0162, 0x00df,
+    0x0155, 0x00e1, 0x00e2, 0x0103, 0x00e4, 0x013a, 0x0107, 0x00e7,
+    0x010d, 0x00e9, 0x0119, 0x00eb, 0x011b, 0x00ed, 0x00ee, 0x010f,
+    0x0111, 0x0144, 0x0148, 0x00f3, 0x00f4, 0x0151, 0x00f6, 0x00f7,
+    0x0159, 0x016f, 0x00fa, 0x0171, 0x00fc, 0x00fd, 0x0163, 0x02d9,
+]
+
+@export("measure_charset")
+pub fn detect_charset(data: [u8]) -> u8 {
+    if std.bytes.is_valid_utf8(data) { return 3 }
+    // A bad continuation reports the offending byte. The legacy heuristic
+    // starts one byte before the *leading* byte of the invalid sequence.
+    let p = 0u64
+    while p < data.len() {
+        p = data.find_non_ascii(p,data.len())
+        if p == data.len() { return 3 }
+        let size = std.bytes.utf8_step(data,p) ?? 0u64
+        if size == 0 { break }
+        p = p+size
+    }
+    let start = p.saturating_sub(1)
+    legacy_charset(data[start..std.num.min(data.len(),start+1048576)])
+}
+
+@export("measure_decode_legacy")
+pub fn decode_legacy(data: [u8], encoding: u8, mut out: [u8]) -> u64 {
+    let pos = 0u64
+    for b in data {
+        if b < 128 {
+            out[pos] = b
+            pos = pos + 1
+            continue
+        }
+        let i = b.to_u64()-128
+        let scalar = match encoding {
+            1 => b.to_u32(), 2 => LATIN_2[i].to_u32(), _ => CP1250[i].to_u32(),
+        }
+        let n = std.bytes.encode_utf8_at(mut out,pos,scalar) ?? return NO_COLUMN
+        pos = pos+n
+    }
+    pos
+}
+fn legacy_charset(data: [u8]) -> u8 {
+    let win = 0u64
+    let iso = 0u64
+    let west = 0u64
+    for i in 0..data.len() {
+        let c = data[i]
+        if c < 128 { continue }
+        if c < 160 { return 0 }
+        if (i > 0 && alpha(data[i-1])) || (i + 1 < data.len() && alpha(data[i+1])) {
+            match c {
+                0xa5 | 0xb9 | 0xbc | 0xbe => { win = win + 1 },
+                0xa1 | 0xa6 | 0xa9 | 0xab | 0xae | 0xb1 | 0xb5 | 0xb6 | 0xbb => { iso = iso + 1 },
+                0xc3 | 0xc5 | 0xd8 | 0xe3 | 0xe5 | 0xf8 | 0xf1 => { west = west + 1 },
+                _ => {},
+            }
+        }
+    }
+    if iso > win { 2 } else if west > win { 1 } else { 0 }
+}
+
+fn pick_separator(line: [u8]) -> u8 {
+    let quotes = false
+    let tab = 0u64
+    let semi = 0u64
+    let comma = 0u64
+    for c in line {
+        if c == 34 { quotes = !quotes }
+        if quotes { continue }
+        if c == 59 { semi = semi + 1 }
+        if c == 44 { comma = comma + 1 }
+        if c == 9 { tab = tab + 1 }
+    }
+    if tab > semi && tab > comma { 9 } else if comma > semi { 44 } else { 59 }
+}
+
+@export("measure_delimiter")
+pub fn delimiter(line: [u8]) -> u8 { pick_separator(line) }
+
+// The device defines one record per physical line. Preserve empty fields
+// inside a record. Delimiter padding at the right never increases its width.
+// Output text is compact UTF-8. Each end is relative to that record.
+fn read_fields(s: [u8], sep: u8, mut text: [u8], mut ends: [u32]) -> u64 {
+    let i = 0u64
+    let inspect_quotes = true
+    // Original importer used a CSV reader only for lines with quotes. This
+    // matters for an isolated CR and a BOM embedded in a later record.
+    if s.len() > 0 && (s[0] == 13 || s[0] == 239) && s.find_byte(0,s.len(),34) < s.len() {
+        if s.len() >= 3 && s[0] == 239 && s[1] == 187 && s[2] == 191 { i = 3 }
+        while i < s.len() && s[i] == 13 { i = i+1 }
+    }
+    let pos = 0u64
+    let n = 0u64
+    let width = 0u64
+    while i < s.len() {
+        let before = pos
+        let quoted = s[i] == 34
+        if quoted { i = i + 1 }
+        while i < s.len() {
+            let b = s[i]
+            i = i + 1
+            if quoted {
+                if b == 34 {
+                    if i == s.len() || s[i] != 34 {
+                        quoted = false
+                        continue
+                    }
+                    i = i + 1
+                }
+            } else if b == sep { break }
+            else if b == 13 && inspect_quotes {
+                if s.find_byte(0,s.len(),34) < s.len() {
+                    i = s.len()
+                    break
+                }
+                inspect_quotes = false
+            }
+            text[pos] = b
+            pos = pos + 1
+        }
+        ends[n] = pos.to_u32()
+        n = n + 1
+        if pos > before { width = n }
+    }
+    width
+}
+
+@export("measure_csv")
+pub fn csv_line(s: [u8], sep: u8, mut text: [u8], mut ends: [u32]) -> u64 {
+    read_fields(s,sep,mut text,mut ends)
+}
+
+fn canonical_column(s: [u8], mut text: [u8]) -> u64 {
+    let n = 0u64
+    for c in s {
+        if alpha(c) || (c >= 48 && c <= 57) {
+            text[n] = if c >= 65 && c <= 90 { c + 32 } else { c }
+            n = n + 1
+        }
+    }
+    n
+}
+
+@export("measure_token")
+pub fn normalize(s: [u8], mut text: [u8]) -> u64 { canonical_column(s,mut text) }
+
+// Rank known header patterns. A PCI/SS measurement may lack an explicit
+// NR-ARFCN, so signal names are only used after checking channel names.
+fn input_technology(keys: [str]) -> u64 {
+    let result = 0u64
+    for k in keys {
+        if k.contains("nrarfcn") || k == "ssref" { return 3 }
+        if k == "totalpower" || k == "schpower" { result = 1 }
+        if result != 1 && (k.contains("earfcn") || k == "ltersrp") { result = 2 }
+        if result == 0 && (k == "sspbchrsrp" || k == "sssrsrp" || k == "ssspbchrsrp" ||
+            k == "dmrsrsrp" || k == "pbchrsrp" || k == "pssrsrp" || k == "ssrsrp" || k == "nrssrsrp") {
+            result = 3
+        }
+    }
+    result
+}
+
+test "CSV, quoted delimiters and trailing padding" {
+    let out = Vec.filled(80, 0u8)
+    let offsets = Vec.filled(80, 0u32)
+    assert delimiter("a;\"b,c,d\";e") == 59
+    let n = csv_line("a;\"b;c\";;\"d\"\"e\";;",59,mut out,mut offsets)
+    assert n == 4
+    assert offsets[1] == 4 && offsets[2] == 4 && offsets[3] == 7
+    assert out[5] == 34
+    assert input_technology(["latitude","earfcn","ssrsrp"]) == 2
+    assert input_technology(["latitude","earfcn","nrarfcn"]) == 3
+}
+
+// Byte spans follow str.lines() semantics. Ignore CR in CRLF only, while a
+// final partial line still contributes exactly one original record number.
+fn input_line_end(data: [u8], start: u64) -> (u64,u64) {
+    let n = data.find_byte(start,data.len(),10)
+    if n == data.len() { return (n,n) }
+    if n > start && data[n-1] == 13 { return (n-1,n+1) }
+    (n,n+1)
+}
+fn input_blank(data: [u8]) -> bool { input_trim(data).len() == 0 }
+
+@repr(C) @derive(Copy)
+pub struct InputHeader {
+    line: u64, first: u64, end: u64, next: u64, separator: u8
+}
+
+fn input_header_rank(text: [u8], offsets: [u32]) -> u8 {
+    let lat = false
+    let lon = false
+    let power = false
+    let full_lat = false
+    let full_lon = false
+    let power_like = false
+    let mcc = false
+    let mnc = false
+    let nr = false
+    let utc = false
+    let date = false
+    let time = false
+    let previous = 0u64
+    for end in offsets {
+        let k = col_key(text[previous..end.to_u64()])
+        previous = end.to_u64()
+        if col_alias(0,k,false) != 0 { lat = true }
+        if col_alias(1,k,false) != 0 { lon = true }
+        if col_alias(6,k,false) != 0 { power = true }
+        if k.ends_with("rsrp") { power_like = true }
+        match k {
+            "latitude" => { full_lat = true },
+            "longitude" => { full_lon = true },
+            "totalpower" | "schpower" => { power_like = true },
+            "mcc" => { mcc = true },
+            "mnc" => { mnc = true },
+            "5gnr" | "nr" => { nr = true },
+            "utc" => { utc = true },
+            "date" => { date = true },
+            "time" => { time = true },
+            _ => {},
+        }
+    }
+    if mcc && mnc && ((lat && lon && power) || (full_lat && full_lon && power_like)
+        || (nr && (utc || (date && time)))) { return 2 }
+    if lat && lon { 1 } else { 0 }
+}
+
+fn input_confirm(data: [u8], from: u64, sep: u8, width: u64) -> bool {
+    let pos = from
+    let lines = 0u64
+    let matches = 0u64
+    while pos < data.len() && lines < 25 {
+        let (end,next) = input_line_end(data,pos)
+        let line = data[pos..end]
+        pos = next
+        if input_blank(line) { continue }
+        lines = lines+1
+        let capacity = std.bytes.count_byte(line,sep)+1
+        if capacity < width { continue }
+        let text = Vec.filled(line.len(),0u8)
+        let ends = Vec.filled(capacity,0u32)
+        if read_fields(line,sep,mut text,mut ends) >= width {
+            matches = matches+1
+            if matches == 2 { return true }
+        }
+    }
+    false
+}
+
+// A fully recognized header beats all fallbacks, including a wide first
+// metadata row. Otherwise prefer GPS to a plausible table, then the first
+// line of six or more columns. Inspect at most the host's preview block.
+@export("measure_input_header")
+pub fn input_header(data: [u8], mut result: InputHeader) {
+    let first = Option<InputHeader>.None
+    let candidate = Option<InputHeader>.None
+    let gps = Option<InputHeader>.None
+    let pos = 0u64
+    let row = 0u64
+    let (a,b) = input_line_end(data,0)
+    result = InputHeader { line: 0, first: 0, end: a, next: b, separator: pick_separator(data[..a]) }
+    while pos < data.len() {
+        let (end,next) = input_line_end(data,pos)
+        let line = data[pos..end]
+        let start = pos
+        let index = row
+        pos = next
+        row = row+1
+        let has_letter = for c in line {
+            if alpha(c) { break true }
+        } else { false }
+        if !has_letter { continue }
+        let sep = pick_separator(line)
+        let h = InputHeader { line: index, first: start, end, next, separator: sep }
+        let text = Vec.filled(line.len(),0u8)
+        let ends = Vec.filled(std.bytes.count_byte(line,sep)+1,0u32)
+        let width = read_fields(line,sep,mut text,mut ends)
+        let rank = input_header_rank(text,ends[..width])
+        if rank == 2 {
+            result = h
+            return
+        }
+        if rank == 1 && gps is .None { gps = .Some(h) }
+        if width >= 6 && candidate is .None {
+            if first is .None { first = .Some(h) }
+            if input_confirm(data,next,sep,std.num.max(6u64,width-1)) { candidate = .Some(h) }
+        }
+    }
+    if gps is .Some(h) { result = h }
+    else if candidate is .Some(h) { result = h }
+    else if first is .Some(h) { result = h }
+}
+
+@repr(C) @derive(Copy)
+pub struct InputRow { line: u64, bytes: u64, fields: u64 }
+@repr(C) @derive(Copy)
+pub struct InputBatch {
+    consumed: u64, lines: u64, count: u64, width: u64, need_text: u64, need_ends: u64
+}
+
+// Decode bounded batches directly into the caller's compact storage. Input
+// offsets remain local to each row. Neither the file nor the whole column
+// table has to be retained in the runtime after returning.
+@export("measure_input_batch")
+pub fn input_batch(data: [u8], sep: u8, mut text: [u8], mut ends: [u32],
+                   mut rows: [InputRow], mut batch: InputBatch) {
+    let pos = 0u64
+    let used = 0u64
+    let fields = 0u64
+    let n = 0u64
+    let lines = 0u64
+    batch.need_text = 0
+    batch.need_ends = 0
+    batch.width = 0
+    while pos < data.len() && n < rows.len() {
+        let (end,next) = input_line_end(data,pos)
+        let line = data[pos..end]
+        if !input_blank(line) {
+            let count = if line.len() > ends.len()-fields { std.bytes.count_byte(line,sep)+1 } else { line.len() }
+            if line.len() > text.len()-used || count > ends.len()-fields {
+                if n == 0 {
+                    batch.need_text = line.len()
+                    batch.need_ends = count
+                }
+                break
+            }
+            let width = read_fields(line,sep,mut text[used..],mut ends[fields..])
+            fields = fields + width
+            if width != 0 { used = used + ends[fields-1].to_u64() }
+            if width > batch.width { batch.width = width }
+            rows[n] = InputRow { line: lines+1, bytes: used, fields }
+            n = n+1
+        }
+        pos = next
+        lines = lines+1
+    }
+    batch.consumed = pos
+    batch.lines = lines
+    batch.count = n
+}
+
+test "metadata, non-ASCII and radio headers" {
+    let header = InputHeader { line: 0, first: 0, end: 0, next: 0, separator: 0 }
+    input_header("Doc;generated;by;scanner;v;test\r\nlat;lon\n\nDate\tTime\tMCC\tMNC\t5G NR\n",mut header)
+    assert header.line == 3 && header.separator == 9
+    input_header("Údaje;rok;deň\nLat;Lng;Miesto\n",mut header)
+    assert header.line == 1
+    input_header("abc\nA,B,C,D,E,F\n1,2,3,4,5,6\n1,2,3,4,5,6",mut header)
+    assert header.line == 1 && header.separator == 44
+}

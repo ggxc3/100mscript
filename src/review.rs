@@ -165,10 +165,12 @@ pub struct Review {
 
 impl Review {
     pub fn needs_confirmation(&self) -> bool {
-        self.unassigned > 0
-            || self.diagnostics.invalid > 0
-            || self.diagnostics.outside_grid > 0
-            || !self.diagnostics.warnings.is_empty()
+        blood::confirmation(
+            self.unassigned as u64,
+            self.diagnostics.invalid as u64,
+            self.diagnostics.outside_grid as u64,
+            self.diagnostics.warnings.len() as u64,
+        ) != 0
     }
 }
 
@@ -278,7 +280,7 @@ fn check(
     let p = plan(config, Target::Preview)?;
     let before = InputVersion::from_plan(&p)?;
     let progress = Reporter::new(progress, stop);
-    let (mut review, input) = if p.config.task().is_coverage() {
+    let (mut review, input) = if p.flow.coverage != 0 {
         let (review, main) = coverage::inspect(&p, inactive, &progress, retain)?;
         (
             review,
@@ -290,7 +292,7 @@ fn check(
         let Legacy {
             ds, summary, rules, ..
         } = &prepared;
-        if p.config.frequency_mode_enabled {
+        if p.flow.frequency != 0 {
             for i in 0..ds.table.schemas.len() {
                 filters::Rules::new(&ds.table, rules, Some(i))?;
             }

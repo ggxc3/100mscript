@@ -1,0 +1,294 @@
+namespace measure
+
+const PDF_WIDTH: f32 = 595.28
+const PDF_HEIGHT: f32 = 841.89
+const PDF_M: f32 = 38.0
+const PDF_SPACE: f32 = PDF_WIDTH - 2.0 * PDF_M
+const PDF_BOTTOM: f32 = PDF_HEIGHT - 68.0
+const PDF_SIGNATURE: f32 = PDF_BOTTOM - 39.0
+const PDF_INK: u32 = 0x14302d
+const PDF_GREEN: u32 = 0x066554
+const PDF_GRAY: u32 = 0x495f61
+const PDF_RULE: u32 = 0xc9d9d5
+const PDF_TINT: u32 = 0xe6f4ef
+const PDF_LIGHT: u32 = 0xf3f7f6
+const PDF_WHITE: u32 = 0xffffff
+const PDF_AMBER: u32 = 0x854108
+
+@derive(Copy)
+struct PdfStyle { size: f32, bold: bool, color: u32 }
+fn pdf_style(size: f32, bold: bool, color: u32) -> PdfStyle { PdfStyle { size, bold, color } }
+fn pdf_body() -> PdfStyle { pdf_style(10.0,false,PDF_INK) }
+fn pdf_note() -> PdfStyle { pdf_style(9.0,false,PDF_GRAY) }
+fn pdf_small() -> PdfStyle { pdf_style(8.5,true,PDF_GREEN) }
+fn pdf_label_style() -> PdfStyle { pdf_style(10.0,true,PDF_INK) }
+
+struct PdfBook {
+    glyphs: Map<u32,PdfGlyph>, em: f32, page: u64, y: f32, w: f32, h: f32,
+    organization: str, reference: str, version: str,
+    commands: Vec<PdfPaint>, text: Vec<u8>
+}
+fn pdf_book(r: PdfRequest, data: [str], widths: [PdfGlyph]) -> PdfBook {
+    let glyphs = Map.new<u32,PdfGlyph>()
+    for g in widths { glyphs.insert(g.code,g) }
+    PdfBook {
+        glyphs: move glyphs, em: r.em.to_f32(), page: 0, y: 0.0, w: PDF_WIDTH, h: PDF_HEIGHT,
+        organization: if data[0].is_empty() { "Merania mobilných sietí" } else { data[0].clone() },
+        reference: data[2].clone(), version: data[6].clone(),
+        commands: Vec.new<PdfPaint>(), text: Vec.new<u8>()
+    }
+}
+fn pdf_export(b: PdfBook, mut size: PdfSize, mut points: [PdfPaint], mut bytes: [u8]) {
+    size.count = b.commands.len()
+    size.bytes = b.text.len()
+    if points.len() < size.count || bytes.len() < size.bytes { return }
+    for i in 0..size.count { points[i] = b.commands[i] }
+    for i in 0..size.bytes { bytes[i] = b.text[i] }
+}
+fn pdf_width(b: PdfBook, value: str, style: PdfStyle) -> f32 {
+    let total = 0.0f32
+    for ch in value.chars() {
+        let c: u32 = ch
+        if b.glyphs.lookup(c) is .Some(g) {
+            total = total + if style.bold { g.bold.to_f32() } else { g.normal.to_f32() }
+        } else {
+            total = total + b.em
+        }
+    }
+    style.size * total / b.em
+}
+
+// Commands use one-based page numbers. Tiny source lists can append to
+// page 1 and footers to every page after the final page count is known.
+fn pdf_rect(mut b: PdfBook, x: f32, y: f32, w: f32, h: f32, color: u32, radius: f32) {
+    b.commands.push(PdfPaint { page: b.page, end: b.text.len(), x, y, w, h, color,
+                               a: radius, b: 0.0, bold: 0, kind: 2 })
+}
+fn pdf_line(mut b: PdfBook, x: f32, y: f32, w: f32, color: u32) {
+    pdf_rect(mut b,x,y,w,0.65,color,0.0)
+}
+fn pdf_text(mut b: PdfBook, x: f32, y: f32, value: str, style: PdfStyle) {
+    if value.is_empty() { return }
+    for i in 0..value.len() { b.text.push(value.byte(i)) }
+    b.commands.push(PdfPaint { page: b.page, end: b.text.len(), x, y, w: style.size, h: 0.0, color: style.color,
+                               a: 0.0, b: 0.0, bold: if style.bold { 1 } else { 0 }, kind: 3 })
+}
+fn pdf_shrink(b: PdfBook, value: str, style: PdfStyle, limit: f32) -> PdfStyle {
+    let width = pdf_width(b,value,style)
+    if width <= limit { return style }
+    pdf_style(style.size * (limit/width),style.bold,style.color)
+}
+fn pdf_fit(mut b: PdfBook, x: f32, y: f32, value: str, style: PdfStyle, limit: f32) {
+    let ty = pdf_shrink(b,value,style,limit)
+    pdf_text(mut b,x,y,value,ty)
+}
+fn pdf_right(mut b: PdfBook, x: f32, y: f32, value: str, style: PdfStyle) {
+    let left = x-pdf_width(b,value,style)
+    pdf_text(mut b,left,y,value,style)
+}
+fn pdf_start(mut b: PdfBook, section: str, wide: bool) {
+    b.w = if wide { PDF_HEIGHT } else { PDF_WIDTH }
+    b.h = if wide { PDF_WIDTH } else { PDF_HEIGHT }
+    b.y = 78.0
+    b.page = b.page+1
+    b.commands.push(PdfPaint { page: b.page, end: b.text.len(), x: 0.0, y: 0.0, w: b.w, h: b.h,
+                               color: 0, a: 0.0, b: 0.0, bold: 0, kind: 1 })
+    let width = b.w - 2.0*PDF_M
+    for i in 0..4 {
+        let h = 5.0f32 * (i+1).to_f32()
+        pdf_rect(mut b,PDF_M + 6.0*i.to_f32(),49.0-h,4.0,h,PDF_GREEN,1.0)
+    }
+    let align = pdf_style(9.0,true,PDF_GREEN)
+    let remaining = width - pdf_width(b,section,align) - 54.0
+    let org = b.organization.clone()
+    pdf_fit(mut b,PDF_M+34.0,44.0,org,pdf_style(11.5,true,PDF_INK),remaining)
+    pdf_right(mut b,b.w-PDF_M,44.0,section,align)
+    pdf_line(mut b,PDF_M,60.0,width,PDF_RULE)
+}
+fn pdf_reserve(mut b: PdfBook, height: f32, label: str) -> bool {
+    let edge = if b.page == 1 { PDF_SIGNATURE-40.0 } else { PDF_BOTTOM }
+    if b.y + height <= edge { return false }
+    pdf_start(mut b,label,false)
+    true
+}
+fn pdf_heading(mut b: PdfBook, text: str) {
+    pdf_text(mut b,PDF_M,b.y+13.0,text,pdf_style(16.0,true,PDF_INK))
+    b.y = b.y+26.0
+}
+fn pdf_footer(mut b: PdfBook, number: u64, pages: u64) {
+    let edge = b.h - 46.0
+    let ref = b.reference.clone()
+    let version = "100mscript  ·  ${b.version}"
+    pdf_line(mut b,PDF_M,edge,b.w - 2.0*PDF_M,PDF_RULE)
+    pdf_text(mut b,PDF_M,edge+18.0,version,pdf_note())
+    if !ref.is_empty() { pdf_fit(mut b,PDF_M+137.0,edge+18.0,ref,pdf_note(),b.w-2.0*PDF_M-234.0) }
+    pdf_right(mut b,b.w-PDF_M,edge+18.0,"Strana $number z $pages",pdf_style(9.0,true,PDF_GRAY))
+}
+
+// Keep non-breaking thousands separators together. A long filename must
+// wrap at a Unicode scalar boundary even if there is no intervening space.
+fn pdf_space(c: u8) -> bool { c == 32 || c == 9 || c == 10 || c == 12 || c == 13 }
+fn pdf_wrap(b: PdfBook, text: str, style: PdfStyle) -> Vec<str> {
+    let lines = Vec.new<str>()
+    let current = ""
+    let space = pdf_width(b," ",style)
+    let used = 0.0f32
+    let pos = 0u64
+    while pos < text.len() {
+        if pdf_space(text.byte(pos)) { pos = pos + 1
+            continue
+        }
+        let start = pos
+        while pos < text.len() && !pdf_space(text.byte(pos)) { pos = pos + 1 }
+        let word = text[start..pos]
+        let advance = pdf_width(b,word,style)
+        if !current.is_empty() && used+space+advance > PDF_SPACE {
+            lines.push(move current)
+            current = ""
+            used = 0.0
+        }
+        if !current.is_empty() {
+            current.push(" ")
+            used = used + space
+        }
+        if advance <= PDF_SPACE {
+            current.push(word)
+            used = used + advance
+            continue
+        }
+        for ch in word.chars() {
+            let letter = ""
+            letter.push_char(ch)
+            let width = pdf_width(b,letter,style)
+            if used+width > PDF_SPACE && !current.is_empty() {
+                lines.push(move current)
+                current = ""
+                used = 0.0
+            }
+            current.push(letter)
+            used = used+width
+        }
+    }
+    if !current.is_empty() { lines.push(move current) }
+    lines
+}
+fn pdf_paragraph(mut b: PdfBook, text: str, style: PdfStyle) {
+    let lines = pdf_wrap(b,text,style)
+    for line in lines {
+        pdf_text(mut b,PDF_M,b.y+style.size,line,style)
+        b.y = b.y+(style.size+4.0)
+    }
+    b.y = b.y+6.0
+}
+
+struct PdfRow { cells: Vec<str>, accent: bool }
+struct PdfTable { title: str, first: f32, headers: Vec<str>, rows: Vec<PdfRow> }
+fn pdf_table(title: str, first: f32, headers: str) -> PdfTable {
+    PdfTable { title: title.clone(), first, headers: headers.split("|"), rows: Vec.new<PdfRow>() }
+}
+fn pdf_add(mut table: PdfTable, move cells: Vec<str>, accent: bool) {
+    table.rows.push(PdfRow { cells: move cells, accent })
+}
+fn pdf_row_height(cells: [str]) -> f32 {
+    for s in cells { if s.contains("\n") { return 35.0 } }
+    24.0
+}
+priv fn pdf_draw_row(mut b: PdfBook, table: PdfTable, cells: [str], bg: u32, accent: bool, header: bool) {
+    let h = pdf_row_height(cells)
+    pdf_rect(mut b,PDF_M,b.y,PDF_SPACE,h,bg,0.0)
+    let cw = (PDF_SPACE-table.first)/(table.headers.len()-1).to_f32()
+    for i in 0..cells.len() {
+        let w = if i == 0 { table.first } else { cw }
+        let x = if i == 0 { PDF_M } else { PDF_M+table.first+cw*(i-1).to_f32() }
+        let base = if cells[i].contains("\n") { b.y+13.5 } else { b.y+h/2.0+3.3 }
+        let lines = cells[i].lines()
+        for j in 0..lines.len() {
+            let style = if header { pdf_style(8.5,true,PDF_WHITE) }
+                else if j > 0 { pdf_style(8.4,false,if accent { PDF_GREEN } else { PDF_GRAY }) }
+                else if accent { pdf_style(9.8,true,PDF_GREEN) }
+                else { pdf_style(9.6,i == 0,PDF_INK) }
+            let pad = if i == 0 { 9.0f32 } else { 6.0f32 }
+            let ty = pdf_shrink(b,lines[j],style,w-2.0*pad)
+            let at = if i == 0 { x+pad } else { x+w-pad-pdf_width(b,lines[j],ty) }
+            pdf_text(mut b,at,base+j.to_f32()*11.5,lines[j],ty)
+        }
+    }
+    b.y = b.y+h
+}
+fn pdf_head(mut b: PdfBook, table: PdfTable, continued: bool) {
+    let title = if continued { "${table.title}  ·  pokračovanie" } else { table.title.clone() }
+    pdf_heading(mut b,title)
+    pdf_draw_row(mut b,table,table.headers,PDF_INK,false,true)
+}
+fn pdf_draw(mut b: PdfBook, table: PdfTable) {
+    if table.rows.is_empty() { return }
+    let heading = "VÝSLEDKY MERANÍ"
+    let height = 26.0f32+pdf_row_height(table.headers)
+    let total = height
+    for row in table.rows { total = total+pdf_row_height(row.cells) }
+    let _ = pdf_reserve(mut b,if total <= 420.0 { total } else { height+85.0 },heading)
+    pdf_head(mut b,table,false)
+    for i in 0..table.rows.len() {
+        let row = table.rows[i]
+        if pdf_reserve(mut b,pdf_row_height(row.cells),heading) { pdf_head(mut b,table,true) }
+        let color = if row.accent { PDF_TINT } else if i%2 == 0 { PDF_WHITE } else { PDF_LIGHT }
+        pdf_draw_row(mut b,table,row.cells,color,row.accent,false)
+    }
+    pdf_line(mut b,PDF_M,b.y,PDF_SPACE,PDF_RULE)
+    b.y = b.y+23.0
+}
+
+// A map is prepared only when its snapshot is available. The host can
+// discard its raw image and point subset before requesting the next map.
+@repr(C) @derive(Copy)
+pub struct PdfMap { aspect: f32, index: u64, page: u64, total: u64 }
+fn pdf_landscape(aspect: f32) -> bool {
+    aspect*(PDF_WIDTH-105.0-10.0-43.0-93.0) > PDF_SPACE
+}
+fn pdf_map_frame(mut b: PdfBook, r: PdfRequest, m: PdfMap, data: [str]) {
+    let wide = pdf_landscape(m.aspect)
+    pdf_start(mut b,"MAPOVÁ PRÍLOHA   ${m.index} / ${r.maps}",wide)
+    let w = b.w-2.0*PDF_M
+    let y = if wide { 105.0f32 } else { 140.0f32 }
+    let gap = if wide { 10.0f32 } else { 16.0f32 }
+    let lh = if wide { 43.0f32 } else { 54.0f32 }
+    let h = std.f32.min(w/m.aspect,b.h-y-gap-lh-93.0)
+    pdf_text(mut b,PDF_M,92.0,data[8],pdf_style(20.0,true,PDF_INK))
+    if wide {
+        let font = pdf_style(1.0,true,PDF_GREEN)
+        let advance = pdf_width(b,data[9],font)
+        let size = if advance > 0.0 { std.f32.min((w-300.0)/advance,13.0) } else { 13.0f32 }
+        pdf_right(mut b,b.w-PDF_M,91.0,data[9],pdf_style(size,true,PDF_GREEN))
+    } else {
+        pdf_fit(mut b,PDF_M,118.0,data[9],pdf_style(12.0,true,PDF_GREEN),w)
+    }
+    let top = y+h+gap
+    let detail = !wide && top+lh+160.0 < b.h
+    if detail {
+        pdf_text(mut b,PDF_M,top+14.0,"Body v zobrazenom výreze",pdf_style(13.0,true,PDF_INK))
+        top = top+26.0
+    }
+    b.commands.push(PdfPaint { page: b.page, end: b.text.len(), x: PDF_M, y, w, h,
+                               color: 0, a: top, b: lh, bold: 0, kind: 4 })
+    pdf_fit(mut b,PDF_M,top+lh+16.0,data[10],pdf_style(9.0,true,PDF_INK),w)
+    if detail {
+        b.y = top+lh+28.0
+        pdf_paragraph(mut b,"Počty v legende platia pre viditeľnú časť mapy. Pri prekrytí značiek sa jednotlivé body počítajú samostatne.",pdf_note())
+    }
+    pdf_text(mut b,PDF_M,b.h-62.0,"© Freemap Slovakia   ·   © OpenStreetMap contributors   ·   ODbL 1.0   ·   www.openstreetmap.org/copyright",pdf_style(8.2,false,PDF_GRAY))
+    pdf_footer(mut b,m.page,m.total)
+}
+@export("measure_pdf_map")
+pub fn pdf_map(r: PdfRequest, m: PdfMap, data: [u8], ends: [u64], glyphs: [PdfGlyph],
+               mut size: PdfSize, mut points: [PdfPaint], mut bytes: [u8]) {
+    let fields = pdf_text_pool(data,ends)
+    let book = pdf_book(r,fields,glyphs)
+    pdf_map_frame(mut book,r,m,fields)
+    pdf_export(book,mut size,mut points,mut bytes)
+}
+
+test "only wide maps gain space in landscape at the fixed legend height" {
+    assert !pdf_landscape(0.7)
+    assert !pdf_landscape(1.15)
+    assert pdf_landscape(2.1)
+}

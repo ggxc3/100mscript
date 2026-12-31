@@ -1,0 +1,131 @@
+namespace measure
+
+// Every writer below is restartable. It returns the exact size on a short
+// buffer. A path, free text cell or long list of PCIs can be arbitrarily
+// long without increasing the scratch budget for every other row.
+fn csv_byte(mut out: [u8], at: u64, byte: u8) -> u64 {
+    if at < out.len() { out[at] = byte }
+    at+1
+}
+fn csv_blob(mut out: [u8], at: u64, bytes: [u8]) -> u64 {
+    if at+bytes.len() <= out.len() { let _ = std.slice.copy_bytes(mut out[at..],bytes) }
+    at+bytes.len()
+}
+fn csv_uint(mut out: [u8], at: u64, n: u64) -> u64 {
+    if at+20 <= out.len() { return std.text.write_decimal(mut out,at,n) }
+    let size = std.text.decimal_len(n)
+    if at+size <= out.len() { return std.text.write_decimal(mut out,at,n) }
+    at+size
+}
+fn csv_cell(mut out: [u8], at: u64, data: [u8]) -> u64 {
+    let quote = for c in data {
+        if c == 59 || c == 34 || c == 10 || c == 13 { break true }
+    } else { false }
+    if !quote { return csv_blob(mut out,at,data) }
+    let pos = csv_byte(mut out,at,34)
+    for c in data {
+        if c == 34 { pos = csv_byte(mut out,pos,34) }
+        pos = csv_byte(mut out,pos,c)
+    }
+    csv_byte(mut out,pos,34)
+}
+
+// Legacy ROMES tables lead with a newline; other exports terminate each
+// row. Empty single-cell records need explicit quotes, even with no data.
+@export("measure_csv_text")
+pub fn csv_text(text: [u8], ends: [u64], legacy: u8, mut out: [u8]) -> u64 {
+    let pos = 0u64
+    for i in 0..ends.len() {
+        if i > 0 { pos = csv_byte(mut out,pos,59) }
+        else if legacy != 0 { pos = csv_byte(mut out,pos,10) }
+        pos = csv_cell(mut out,pos,col_bytes(text,ends,i))
+    }
+    if legacy != 0 { return pos }
+    if pos == 0 { pos = csv_blob(mut out,pos,"\"\"") }
+    csv_byte(mut out,pos,10)
+}
+
+@export("measure_legacy_csv")
+pub fn legacy_csv(data: [u8], ends: [u16], wide: [u32], columns: [LegacyColumn],
+                  extra: [u8], offsets: [u64], generated: u8, mut out: [u8]) -> u64 {
+    let pos = csv_byte(mut out,0,10)
+    for col in columns {
+        let role = if generated != 0 { col.generated } else { col.measured }
+        if role == 0 {
+            pos = csv_cell(mut out,pos,input_trim(field(data,ends,wide,col.source)))
+        } else {
+            pos = csv_cell(mut out,pos,col_bytes(extra,offsets,role.to_u64()-1))
+        }
+        pos = csv_byte(mut out,pos,59)
+    }
+    pos = csv_cell(mut out,pos,col_bytes(extra,offsets,8))
+    pos = csv_byte(mut out,pos,59)
+    csv_cell(mut out,pos,col_bytes(extra,offsets,9))
+}
+
+@export("measure_channel_csv")
+pub fn channel_csv(data: [u8], ends: [u16], wide: [u32], selected: [u64],
+                   extra: [u8], offsets: [u64], mut out: [u8]) -> u64 {
+    let pos = 0u64
+    for col in selected {
+        pos = csv_cell(mut out,pos,field(data,ends,wide,col))
+        pos = csv_byte(mut out,pos,59)
+    }
+    for i in 0..offsets.len() {
+        if i > 0 { pos = csv_byte(mut out,pos,59) }
+        pos = csv_cell(mut out,pos,col_bytes(extra,offsets,i))
+    }
+    csv_byte(mut out,pos,10)
+}
+
+// No rounding for identifiers. Exact binary64 halfway values use even
+// rounding in the standard formatter. Plain, unrounded floating-point
+// values with nonintegral spelling are supplied by the compatibility host.
+@export("measure_report_csv")
+pub fn report_csv(cells: [ReportCell], text: [u8], ends: [u64], mut out: [u8]) -> u64 {
+    let pos = 0u64
+    for i in 0..cells.len() {
+        if i > 0 { pos = csv_byte(mut out,pos,59) }
+        let cell = cells[i]
+        let n = cell.payload
+        if cell.kind == 0 { continue }
+        if cell.kind == 1 { pos = csv_uint(mut out,pos,n) }
+        else if cell.kind <= 4 {
+            let places = if cell.kind == 4 { 8u64 } else { cell.kind.to_u64() }
+            let v = std.f64.from_bits(n)
+            pos = csv_blob(mut out,pos,std.text.fmt_f64_fixed_ties_even(v,places))
+        } else if cell.kind == 5 {
+            let v = std.f64.from_bits(n)
+            if n >> 63 != 0 { pos = csv_byte(mut out,pos,45) }
+            pos = csv_uint(mut out,pos,std.f64.abs(v).to_u64())
+        } else if cell.kind == 6 {
+            pos = csv_cell(mut out,pos,col_bytes(text,ends,n))
+        } else if cell.kind == 7 {
+            if n == 0 { pos = csv_blob(mut out,pos,"no") }
+            else { pos = csv_blob(mut out,pos,"yes") }
+        } else if cell.kind == 8 {
+            if n == 0 { pos = csv_blob(mut out,pos,"operator") }
+            else if n == 1 { pos = csv_blob(mut out,pos,"any_network") }
+            else { pos = csv_blob(mut out,pos,"municipality") }
+        } else { return std.u64.MAX }
+    }
+    csv_byte(mut out,pos,10)
+}
+
+test "CSV quotation and a short buffer return the same required length" {
+    let words = "a;b\"x\nč"
+    let ends = [3u64,5u64,8u64]
+    let out = Vec.filled(80,0u8)
+    let n = csv_text(words,ends,0,mut out)
+    assert (std.text.from_utf8_slice(out[..n]) ?? "") == "\"a;b\";\"\"\"x\";\"\nč\"\n"
+    for i in 0..n { assert csv_text(words,ends,0,mut out[..i]) == n }
+    assert csv_text("",[0u64],0,mut out) == 3
+}
+
+test "QGIS writer respects precision and explicit negative zero" {
+    let cells = [report_number(42),report_fixed(1.125),report_fixed(-0.0),report_raw(-0.0),
+                 report_ref(0),report_scope(1),report_flag(true)]
+    let bytes = Vec.filled(128,0u8)
+    let n = report_csv(cells,"A;B",[3u64],mut bytes)
+    assert (std.text.from_utf8_slice(bytes[..n]) ?? "") == "42;1.12;-0.00;-0;\"A;B\";any_network;yes\n"
+}

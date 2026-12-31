@@ -1,40 +1,74 @@
 use super::*;
 pub(super) fn nr(s: &str) -> &'static str {
-    match s.trim().to_lowercase().as_str() {
-        "yes" | "true" | "1" | "y" | "t" | "a" | "ano" | "áno" => "yes",
-        "no" | "false" | "0" | "n" | "f" => "no",
+    match blood::flag(s.as_bytes()) {
+        2 => "yes",
+        1 => "no",
         _ => "",
     }
 }
-fn key(s: &str) -> String {
-    number(s).map_or_else(|| s.trim().replace(',', "."), |n| n.to_string())
+// An index is tied to one synchronous job on one thread. The Rust shell
+// lends only the current chunk and releases the Blood object on early
+// cancellation, invalid files, and successful completion alike.
+struct Timeline {
+    state: blood::Local,
+    fields: ColumnNames,
+    rows: Vec<blood::MobileSample>,
 }
-#[derive(Default)]
-pub(super) struct Lookup {
-    yes: Vec<i64>,
-    no: Vec<i64>,
-}
-impl Lookup {
-    pub(super) fn add(&mut self, ms: i64, yes: bool) {
-        if yes { &mut self.yes } else { &mut self.no }.push(ms)
-    }
-    pub(super) fn sort(&mut self) {
-        self.yes.sort_unstable();
-        self.no.sort_unstable();
-    }
-    pub(super) fn check(&self, t: i64, w: i64) -> Option<bool> {
-        let hit = |v: &[i64]| {
-            v.get(v.partition_point(|&x| x < t.saturating_sub(w)))
-                .is_some_and(|&x| x <= t.saturating_add(w))
-        };
-        if hit(&self.yes) {
-            Some(true)
-        } else if hit(&self.no) {
-            Some(false)
-        } else {
-            None
+impl Timeline {
+    fn new() -> Self {
+        Self {
+            state: blood::Local::new(blood::mobile_open(), blood::mobile_close),
+            fields: ColumnNames::default(),
+            rows: Vec::new(),
         }
     }
+    fn pack(&mut self, rows: &[Row], columns: impl Fn(&Row) -> [usize; 2], flag: Option<usize>) {
+        self.rows.clear();
+        self.fields.data.clear();
+        self.fields.ends.clear();
+        for row in rows {
+            for i in columns(row) {
+                self.fields.push(row.get(i));
+            }
+            if let Some(i) = flag {
+                self.fields.push(row.get(i));
+            }
+            self.rows.push(blood::MobileSample {
+                time: row.time.unwrap_or(i64::MIN),
+                source: row.source as u64,
+                flag: 0,
+            });
+        }
+    }
+    fn anchors(
+        &mut self,
+        lte: &Table,
+        columns: [usize; 3],
+        record: bool,
+        usable: &mut [u8],
+        stop: &Cancellation,
+    ) -> Result<()> {
+        let [a, b, n] = columns;
+        for chunk in lte.rows.chunks(4096) {
+            stop.check()?;
+            self.pack(chunk, |_| [a, b], Some(n));
+            blood::mobile_anchors(
+                self.state.handle(),
+                &self.fields.data,
+                &self.fields.ends,
+                &self.rows,
+                record.into(),
+                usable,
+            );
+        }
+        Ok(())
+    }
+}
+
+fn mobile_fields(columns: &[String]) -> Option<[usize; 3]> {
+    let names = ColumnNames::new(columns);
+    let mut ids = [u64::MAX; 3];
+    (blood::mobile_fields(&names.data, &names.ends, &mut ids) != 0).then(|| ids.map(|v| v as usize))
 }
 pub(super) fn sync(
     table: &mut Table,
@@ -53,54 +87,34 @@ pub(super) fn sync(
         ("Synchronizácia NSA LTE", 45, 48),
     )?;
     for (s, path) in lte.schemas.iter_mut().zip(files) {
-        let i = find(&s.columns, &["5G NR", "NR"]);
-        ensure!(
-            i != usize::MAX
-                && find(&s.columns, &["MCC"]) != usize::MAX
-                && find(&s.columns, &["MNC"]) != usize::MAX,
-            "{path} potrebuje MCC, MNC a 5G NR."
-        );
+        let [_, _, i] = mobile_fields(&s.columns)
+            .with_context(|| format!("{path} potrebuje MCC, MNC a 5G NR."))?;
         s.columns[i] = "5G NR".into();
     }
     merge(&mut lte, &Names::new())?;
     timing::stamp(&mut lte, false);
-    let [a, b, n] = ["MCC", "MNC", "5G NR"].map(|s| find(&lte.columns, &[s]));
-    let mut usable = vec![false; files.len()];
-    for r in &lte.rows {
-        if r.time.is_some()
-            && !r.get(a).trim().is_empty()
-            && !r.get(b).trim().is_empty()
-            && !nr(r.get(n)).is_empty()
-        {
-            usable[r.source] = true;
-        }
-    }
+    let columns = mobile_fields(&lte.columns).context("NSA LTE potrebuje MCC, MNC a 5G NR.")?;
+    let mut usable = vec![0; files.len()];
+    let mut timeline = Timeline::new();
+    timeline.anchors(&lte, columns, rules.is_empty(), &mut usable, progress.stop)?;
     for (ok, path) in usable.iter().zip(files) {
         ensure!(
-            *ok,
+            *ok != 0,
             "{path} nemá použiteľný čas, MCC, MNC a 5G NR v rovnakom riadku."
         )
     }
     filters::apply(&mut lte, rules, c.keep_original_rows, progress.stop)?;
     progress.step("Synchronizácia NSA LTE", 49)?;
-    let mut lookups = HashMap::<_, Lookup>::new();
-    let mut global = Lookup::default();
-    for r in lte.rows {
-        let Some(t) = r.time else { continue };
-        let op = (key(r.get(a)), key(r.get(b)));
-        let flag = nr(r.get(n));
-        if op.0.is_empty() || op.1.is_empty() || flag.is_empty() {
-            continue;
-        }
-        global.add(t, flag == "yes");
-        lookups.entry(op).or_default().add(t, flag == "yes");
+    if !rules.is_empty() {
+        timeline.anchors(&lte, columns, true, &mut usable, progress.stop)?;
     }
-    ensure!(!global.yes.is_empty(), "V NSA LTE sa nenašlo 5G NR = yes.");
-    global.sort();
-    for v in lookups.values_mut() {
-        v.sort()
-    }
-    let mut matched = vec![false; paths.len()];
+    drop(lte);
+    ensure!(
+        blood::mobile_ready(timeline.state.handle()) != 0,
+        "V NSA LTE sa nenašlo 5G NR = yes."
+    );
+    let mut matched = vec![0; paths.len()];
+
     let nr_col = match c.mobile_nr_column_name.trim() {
         "" => "5G NR",
         name => name,
@@ -115,32 +129,40 @@ pub(super) fn sync(
         });
     let tol = c.mobile_time_tolerance_ms.max(0);
     progress.step("Synchronizácia NSA LTE", 50)?;
-    for (i, r) in table.rows.iter_mut().enumerate() {
-        if i.is_multiple_of(4096) {
-            progress.stop.check()?;
-        }
-        let m = &table.maps[r.source];
-        let op = (key(r.get(m.mcc)), key(r.get(m.mnc)));
-        let lookup = if op.0.is_empty() || op.1.is_empty() {
-            Some(&global)
-        } else {
-            lookups.get(&op)
-        };
-        let flag = lookup.and_then(|l| l.check(r.time?, tol));
-        matched[r.source] |= flag.is_some();
-        let value = if flag == Some(true) { "yes" } else { "no" };
-        if idx < r.data.len() {
-            r.set(&[(idx, value.into())])
-        } else {
-            while r.data.len() < idx {
-                r.data.push_field("")
+    for chunk in table.rows.chunks_mut(4096) {
+        progress.stop.check()?;
+        timeline.pack(
+            chunk,
+            |r| {
+                let m = &table.maps[r.source];
+                [m.mcc, m.mnc]
+            },
+            None,
+        );
+        blood::mobile_match(
+            timeline.state.handle(),
+            &timeline.fields.data,
+            &timeline.fields.ends,
+            &mut timeline.rows,
+            tol,
+            &mut matched,
+        );
+        for (r, probe) in chunk.iter_mut().zip(&timeline.rows) {
+            let value = if probe.flag == 2 { "yes" } else { "no" };
+            if idx < r.data.len() {
+                r.set(&[(idx, value.into())])
+            } else {
+                while r.data.len() < idx {
+                    r.data.push_field("")
+                }
+                r.data.push_field(value)
             }
-            r.data.push_field(value)
         }
     }
+
     for (ok, p) in matched.iter().zip(paths) {
         ensure!(
-            *ok,
+            *ok != 0,
             "Pre {p} sa nenašla zhoda s NSA LTE. Skontroluj čas, MCC/MNC a toleranciu ±{tol} ms."
         )
     }

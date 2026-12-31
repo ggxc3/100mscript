@@ -1,0 +1,318 @@
+namespace measure
+
+// The caller passes a packed UTF-8 table. Offsets point just past each name,
+// so an empty name and an absent column are distinct. Indices always refer to
+// the original spelling, including punctuation, case, and non-ASCII labels.
+const NO_COLUMN: u64 = std.u64.MAX
+const FIELD_COUNT: u64 = 8
+
+fn col_bytes(data: [u8], ends: [u64], i: u64) -> [u8] from { data } {
+    let a = if i == 0 { 0u64 } else { ends[i-1] }
+    data[a..ends[i]]
+}
+fn col_name(data: [u8], ends: [u64], i: u64) -> str {
+    std.text.from_utf8_slice(col_bytes(data,ends,i)) ?? ""
+}
+fn col_trimmed(data: [u8], ends: [u64], i: u64) -> str {
+    std.text.from_utf8_slice(input_trim(col_bytes(data,ends,i))) ?? ""
+}
+fn col_key(s: [u8]) -> str {
+    let buf = Vec.with_capacity_u8(s.len())
+    for c in s {
+        if std.text.is_ascii_alnum(c) { buf.push(std.text.ascii_lower(c)) }
+    }
+    std.text.from_utf8(buf) ?? ""
+}
+fn col_keys(data: [u8], ends: [u64]) -> Vec<str> {
+    let keys = Vec.with_capacity<str>(ends.len())
+    for i in 0..ends.len() { keys.push(col_key(col_bytes(data,ends,i))) }
+    keys
+}
+fn col_index(keys: [str], k: str) -> u64 {
+    for i in 0..keys.len() { if keys[i] == k { return i } }
+    NO_COLUMN
+}
+fn col_key_id(k: str) -> u64 {
+    match k {
+        "latitude" => 0, "longitude" => 1, "frequency" => 2, "pci" => 3,
+        "mcc" => 4, "mnc" => 5, "rsrp" => 6, "sinr" => 7, _ => NO_COLUMN,
+    }
+}
+
+// These priorities are part of saved mapping compatibility. LTE prefers
+// its own plain measurement columns, even alongside 5G scanner columns.
+fn col_alias(id: u64, k: str, lte: bool) -> u8 {
+    match id {
+        0 => match k { "latitude" => 1, "lat" => 2, _ => 0 },
+        1 => match k { "longitude" => 1, "lon" => 2, "lng" => 3, _ => 0 },
+        2 => match k { "nrarfcn" => 1, "earfcn" => 2, "frequency" => 3, _ => 0 },
+        3 | 4 | 5 => if col_key_id(k) == id { 1 } else { 0 },
+        6 => match k {
+            "sssrsrp" => if lte { 2 } else { 1 },
+            "rsrp" => if lte { 1 } else { 2 },
+            "ssrsrp" => 3, "nrssrsrp" => 4, _ => 0,
+        },
+        7 => match k {
+            "ssssinr" => if lte { 2 } else { 1 },
+            "sinr" => if lte { 1 } else { 2 },
+            "sssinr" => 3, "nrsssinr" => 4, _ => 0,
+        },
+        _ => 0,
+    }
+}
+fn col_default(keys: [str], id: u64, lte: bool) -> u64 {
+    let best = NO_COLUMN
+    let rank = 255u8
+    for i in 0..keys.len() {
+        let r = col_alias(id,keys[i],lte)
+        if r == 1 { return i }
+        if r > 0 && r < rank {
+            best = i
+            rank = r
+        }
+    }
+    best
+}
+@export("measure_find_column")
+pub fn find_column(data: [u8], ends: [u64], width: u64) -> u64 {
+    let keys = col_keys(data,ends[..width])
+    for i in width..ends.len() {
+        let result = col_index(keys,col_key(col_bytes(data,ends,i)))
+        if result != NO_COLUMN { return result }
+    }
+    NO_COLUMN
+}
+@export("measure_suggest_columns")
+pub fn suggest_columns(data: [u8], ends: [u64], lte: u8, mut indices: [u64]) {
+    let keys = col_keys(data,ends)
+    for id in 0..FIELD_COUNT { indices[id] = col_default(keys,id,lte != 0) }
+}
+
+// Expected names follow the original header in KEYS order. For frequency
+// mode the exact physical Hz label is supplied in place of its alias.
+// Return codes 1..8 identify missing names and 11..18 ambiguous aliases.
+@export("measure_resolve_columns")
+pub fn resolve_columns(data: [u8], ends: [u64], physical: u8, mut indices: [u64]) -> u64 {
+    let width = ends.len()-FIELD_COUNT
+    let keys = col_keys(data,ends[..width])
+    for id in 0..FIELD_COUNT {
+        let label = col_name(data,ends,width+id)
+        let k = col_key(label)
+        let pos = NO_COLUMN
+        if id == 2 && physical != 0 {
+            if k == "" || k == "earfcn" || k == "nrarfcn" { return 21 }
+            for i in 0..width {
+                if col_name(data,ends,i) == label {
+                    pos = i
+                    break
+                }
+            }
+            if pos == NO_COLUMN { return 22 }
+        } else if label.len() > 0 {
+            pos = col_index(keys,k)
+            if pos == NO_COLUMN {
+                for i in 0..width {
+                    if col_alias(id,keys[i],false) == 0 { continue }
+                    if pos != NO_COLUMN { return 11+id }
+                    pos = i
+                }
+            }
+        }
+        if pos == NO_COLUMN && id != 7 { return 1+id }
+        indices[id] = pos
+    }
+    0
+}
+
+test "LTE, NR and direct Hz names stay distinct" {
+    let names = "NR-ARFCNEARFCNFrequencySSS-RSRPRSRPSSS-SINRSINR"
+    let ends: Vec<u64> = [8,14,23,31,35,43,47]
+    let indices = Vec.filled(8,NO_COLUMN)
+    suggest_columns(names,ends,0,mut indices)
+    assert indices[2] == 0 && indices[6] == 3 && indices[7] == 5
+    suggest_columns(names,ends,1,mut indices)
+    assert indices[2] == 0 && indices[6] == 4 && indices[7] == 6
+}
+
+// Generated names never exceed two 20-digit unsigned integers plus prefixes.
+// Codes 0..3 name the technology. Larger results carry the conflicting index.
+@export("measure_finalize_columns")
+pub fn finalize_columns(data: [u8], ends: [u64], mut text: [u8], mut offsets: [u64]) -> u64 {
+    let labels = Map.new<str,u64>()
+    let seen = Set.new<str>()
+    let pos = 0u64
+    for i in 0..offsets.len() {
+        let label = if i < ends.len() { col_trimmed(data,ends,i) } else { "extra_col_${i+1-ends.len()}" }
+        if label.len() == 0 { label = "column_${i+1}" }
+        let count = (labels.get_str(label) ?? 0u64)+1
+        labels.insert_str_view(label,count)
+        if count > 1 { label = "${label}_$count" }
+        let bytes: [u8] = label
+        for c in bytes {
+            text[pos] = c
+            pos = pos + 1
+        }
+        offsets[i] = pos
+        let key = col_key(label)
+        if key.len() > 0 && !seen.insert(key) { return 4+i }
+    }
+    input_technology(seen.items_view())
+}
+
+// Union planning is separate from row materialization. A missing mapped
+// column may use its alias, but physical Hz and a channel number are never
+// coalesced just because both can be suggested as "frequency". Retain the
+// raw spelling as a second projection if another file uses it directly.
+@repr(C) @derive(Copy)
+pub struct ColumnLink { raw: u64, mapped: u64 }
+@export("measure_union_columns")
+pub fn union_columns(data: [u8], ends: [u64], aliases: [u64],
+                     mut representatives: [u64], mut links: [ColumnLink]) -> u64 {
+    let keys = col_keys(data,ends)
+    let ids = Map.new<str,u64>()
+    let mapped = aliases.len() > 0
+    for i in 0..representatives.len() {
+        if mapped && keys[i].len() == 0 { continue }
+        let name = if mapped && aliases[i] != NO_COLUMN { aliases[i] } else { i }
+        let id = ids.get_str(keys[name]) ?? ids.len()
+        if id == ids.len() {
+            ids.insert_str_view(keys[name],id)
+            representatives[id] = name
+        }
+        if mapped { links[i].mapped = id }
+    }
+    if mapped {
+        for i in 0..links.len() {
+            if keys[i].len() == 0 {
+                links[i] = ColumnLink { raw: NO_COLUMN, mapped: NO_COLUMN }
+            } else {
+                links[i].raw = ids.get_str(keys[i]) ?? NO_COLUMN
+            }
+        }
+    }
+    ids.len()
+}
+@export("measure_union_plans")
+pub fn union_plans(links: [ColumnLink], sources: [u64], width: u64, mut plans: [u64]) {
+    let start = 0u64
+    for s in 0..sources.len() {
+        for i in start..sources[s] {
+            let item = links[i]
+            if item.raw != NO_COLUMN { plans[s*width+item.raw] = i-start }
+            if item.mapped != NO_COLUMN { plans[s*width+item.mapped] = i-start }
+        }
+        start = sources[s]
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct InputNumber { original: u64, update: u8, skip: u8 }
+fn input_skipped(skipped: [u64], h: u64) -> bool {
+    let a = 0u64
+    let b = skipped.len()
+    while a < b {
+        let i = a+(b-a)/2
+        if skipped[i] < h { a = i+1 } else { b = i }
+    }
+    a < skipped.len() && skipped[a] == h
+}
+// Reuse a previous spreadsheet row only for single-source evaluation.
+// Unknown row labels become fatal when a list of exclusions is applied.
+@export("measure_input_numbers")
+pub fn input_numbers(data: [u8], ends: [u64], first: u64, max_row: u64,
+                     skipped: [u64], mut rows: [InputNumber]) -> u8 {
+    for i in 0..rows.len() {
+        let number = first+i
+        let assign = 1u8
+        if i < ends.len() {
+            let label = col_trimmed(data,ends,i)
+            if label.len() > 0 {
+                assign = 0
+                let s = label.strip_prefix("+") ?? label
+                let n = try { Option.Some(std.num.parse_u64(s)?) } catch { std.Malformed { .. } | std.Overflow {} => .None }
+                if n is .Some(v) && s.len() > 0 && decimals_only(s) && v <= max_row { number = v }
+                else if skipped.len() != 0 { return 1 }
+            }
+        }
+        let skip = if input_skipped(skipped,number) { 1u8 } else { 0u8 }
+        rows[i] = InputNumber { original: number, update: assign, skip }
+    }
+    0
+}
+
+// Drafts contain individual and combined rows. Those private extra columns
+// are available only when the exported scope includes a combined record.
+@export("measure_output_header")
+pub fn output_header(data: [u8], ends: [u64], stats: u8) -> i64 {
+    let extra: Vec<str> = if stats == 0 {
+        ["Networks_measured","Networks_outside","Networks_inside","Scope"]
+    } else { ["KOD_OBEC","Scope"] }
+    if ends.len() < extra.len() { return -1 }
+    let width = ends.len()-extra.len()
+    for i in 0..extra.len() {
+        if col_name(data,ends,width+i) != extra[i] { return -2 }
+    }
+    width.to_i64()
+}
+
+// The output is always in the original file order, irrespective of how
+// the checkboxes were clicked. Return exactly which name failed validation.
+@export("measure_output_selection")
+pub fn output_selection(data: [u8], ends: [u64], width: u64,
+                        explicit: u8, mut selected: [u8]) -> u64 {
+    if explicit != 0 && ends.len() == width { return 1 }
+    let available = Set.new<str>()
+    let requested = Set.new<str>()
+    for i in 0..width {
+        let _ = available.insert(col_name(data,ends,i))
+    }
+    for i in width..ends.len() {
+        let name = col_name(data,ends,i)
+        if requested.contains(name) { return 2+2*(i-width) }
+        if !available.contains(name) { return 3+2*(i-width) }
+        let _ = requested.insert(name)
+    }
+    for i in 0..width {
+        selected[i] = if explicit == 0 || requested.contains_bytes(col_bytes(data,ends,i)) { 1 } else { 0 }
+    }
+    0
+}
+
+// CSV readers lend the original field bytes including hidden Scope. Testing
+// the scope before selection avoids retaining an unrequested output column.
+// mode 0 keeps all records, 1 operators only, 2 the best per zone only.
+@export("measure_output_row")
+pub fn output_row(data: [u8], ends: [u64], selected: [u64], mode: u8, mut out: [u8]) -> u64 {
+    if mode != 0 {
+        if ends.len() == 0 { return NO_COLUMN }
+        let kind = col_bytes(data,ends,ends.len()-1)
+        let operator = kind.len() == 8 && std.bytes.starts_with(kind,"operator")
+        if operator != (mode == 1) { return 0 }
+    }
+    let pos = 0u64
+    for i in 0..selected.len() {
+        if i != 0 {
+            out[pos] = 59
+            pos = pos + 1
+        }
+        pos = csv_cell(mut out,pos,col_bytes(data,ends,selected[i]))
+    }
+    // A single unquoted empty cell would be interpreted as a blank line.
+    if pos == 0 {
+        out[0] = 34
+        out[1] = 34
+        pos = 2
+    }
+    out[pos] = 10
+    pos + 1
+}
+
+test "CSV draft projection keeps separators, quotes and hidden scope distinct" {
+    let row = "a;bc\"doperator"
+    let ends: Vec<u64> = [3,6,14]
+    let selected: Vec<u64> = [0,1]
+    let out = Vec.filled(128,0u8)
+    let n = output_row(row,ends,selected,1,mut out)
+    assert (std.text.from_utf8_slice(out[..n]) ?? "") == "\"a;b\";\"c\"\"d\"\n"
+    assert output_row(row,ends,selected,2,mut out) == 0
+}

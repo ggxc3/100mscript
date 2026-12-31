@@ -1,0 +1,24 @@
+namespace measure
+
+// Only compiled in the temporary comparison library. These call the same
+// internal functions as the application, with one boundary per array.
+@export("measure_bench_decimals")
+pub fn bench_decimals(raw: [u8], ends: [u64], mut values: [f64]) {
+    let start = 0u64
+    for i in 0..ends.len() {
+        values[i] = decimal(raw[start..ends[i]])
+        start = ends[i]
+    }
+}
+
+@export("measure_bench_project")
+pub fn bench_project(params: Krovak, xs: [f64], ys: [f64], inverse: u8,
+                     mut a: [f64], mut b: [f64]) {
+    provide { GeoMath } {
+        for i in 0..xs.len() {
+            let v = if inverse == 0 { sjtsk(params, xs[i], ys[i]) } else { wgs84(params, xs[i], ys[i]) }
+            a[i] = v.0
+            b[i] = v.1
+        }
+    }
+}

@@ -1,0 +1,179 @@
+namespace panel
+
+// Surface coordinates are CSS pixels. Desktop GPUI additionally rounds its
+// view to f32; the canvas and browser hit testing stay in f64 throughout.
+const QUARTER: f64 = 1.5707963267948966
+const RAW: u64 = 12
+
+@export("panel_fit")
+pub fn fit(x: f64, y: f64, right: f64, top: f64, width: f64, height: f64, pad: f64, mut out: [f64]) {
+    if !std.f64.is_finite(x) {
+        out[0] = -360000.0
+        out[1] = -1220000.0
+        out[2] = 0.0014
+        return
+    }
+    let dx = std.f64.max(16.0,right-x+2.0*pad)
+    let dy = std.f64.max(16.0,top-y+2.0*pad)
+    out[0] = (x+right)/2.0
+    out[1] = (y+top)/2.0
+    out[2] = std.f64.clamp(std.f64.min((width-54.0)/dx,(height-60.0)/dy)*0.96,0.00015,18.0)
+}
+
+@export("panel_zoom")
+pub fn zoom(x: f64, y: f64, scale: f64, dx: f64, dy: f64, by: f64, mut out: [f64]) {
+    let factor = std.f64.clamp(by*scale,0.00015,30.0)
+    out[0] = (x+dx/scale)-dx/factor
+    out[1] = (y-dy/scale)+dy/factor
+    out[2] = factor
+}
+
+@export("panel_wheel")
+pub fn wheel(delta: f64, mode: u32) -> f64 {
+    let n = if mode == 0 { delta } else { delta*20.0 }
+    std.f64.exp(-std.f64.clamp(n,-180.0,180.0)*0.0038)
+}
+@export("panel_power")
+pub fn signal_power(n: f64) -> u32 {
+    if !std.f64.is_finite(n) { return 10 }
+    if n >= -90.0 { 6 } else if n >= -105.0 { 7 } else if n >= -120.0 { 8 } else { 9 }
+}
+@export("panel_rotation")
+pub fn rotation(angle: f64, across: u32, vertical: u32) -> f64 {
+    angle+(if across != 0 { QUARTER } else { 0.0 })+(if vertical != 0 { QUARTER } else { 0.0 })
+}
+fn distance(x: f64, y: f64) -> f64 {
+    // Match Math.hypot's scaling for large coordinates and near-equal hits.
+    let m = std.f64.max(std.f64.abs(x),std.f64.abs(y))
+    if m == 0.0 { return 0.0 }
+    let a = x/m
+    let b = y/m
+    std.f64.sqrt(a*a+b*b)*m
+}
+// Shapes are numbered circle, ellipse, diamond, triangle, square.
+// Return -1 for a miss so the host can sort all overlapping picks stably.
+@export("panel_hit")
+pub fn hit(dx: f64, dy: f64, w: f64, h: f64, rot: f64, shape: u32, zone: f64, points: u32) -> f64 {
+    let d = distance(dx,dy)
+    if d <= 12.0 { return d }
+    if zone > 0.0 {
+        if points != 0 && d < zone/2.0 { return d }
+        if points == 0 && std.f64.abs(dx) < zone/2.0 && std.f64.abs(dy) < zone/2.0 { return d }
+    }
+    let c = std.f64.cos(rot)
+    let s = std.f64.sin(rot)
+    let a = (dx*c+dy*s)/w
+    let b = (dy*c-dx*s)/h
+    let within = if shape < 2 { a*a+b*b <= 1.0 }
+                 else if shape == 2 { std.f64.abs(a)+std.f64.abs(b) <= 1.0 }
+                 else if shape == 3 { b <= 1.0 && 2.0*std.f64.abs(a) <= 1.0+b }
+                 else { std.f64.abs(a) <= 1.0 && std.f64.abs(b) <= 1.0 }
+    if within { d } else { -1.0 }
+}
+
+@export("panel_bar")
+pub fn bar(scale: f64) -> f64 {
+    let raw = 100.0/scale
+    let unit: f64 = 1.0
+    while unit*10.0 <= raw && unit < 1e15 { unit = unit*10.0 }
+    while unit > raw && unit > 1e-12 { unit = unit/10.0 }
+    (if raw >= 5.0*unit { 5.0 } else if raw >= 2.0*unit { 2.0 } else { 1.0 })*unit
+}
+
+@export("panel_line_distance")
+pub fn line_distance(x: f64, y: f64, dx: f64, dy: f64) -> f64 {
+    let div = dx*dx+dy*dy
+    let t = std.f64.clamp((x*dx+y*dy)/(if div == 0.0 { 1.0 } else { div }),0.0,1.0)
+    distance(x-dx*t,y-dy*t)
+}
+
+@export("panel_same_tunnel")
+pub fn same_tunnel(x: f64, y: f64, ex: f64, ey: f64, u: f64, v: f64, eu: f64, ev: f64, aw: f64, bw: f64) -> u32 {
+    let t = std.f64.min(250.0,std.f64.min(aw,bw)/2.0)
+    if (distance(x-u,y-v) <= t && distance(ex-eu,ey-ev) <= t) ||
+        (distance(x-eu,y-ev) <= t && distance(ex-u,ey-v) <= t) { 1 } else { 0 }
+}
+
+@derive(Copy)
+struct Entrance { time: f64, index: u32, side: u8 }
+struct PassageIndex { previous: Map<u64,Entrance> = Map.new<u64,Entrance>() }
+
+fn outside(a: [f64], i: u64, x: f64, y: f64) -> bool {
+    let dx = x-a[i]
+    let dy = y-a[i+1]
+    let ux = a[i+2]-a[i]
+    let uy = a[i+3]-a[i+1]
+    dx*dx+dy*dy <= 62500.0 && dx*ux+dy*uy <= distance(ux,uy)
+}
+
+@export("panel_passage_open")
+pub fn passage_open() -> u64 { std.hot.box_new(PassageIndex {}) }
+@export("panel_passage_close")
+pub fn passage_close(handle: u64) { std.hot.box_drop<PassageIndex>(handle) }
+
+// A nonmatching fix or missing clock breaks the candidate for that network.
+// Neighbouring networks and observations in different chunks stay independent.
+@export("panel_passages")
+pub fn passages(handle: u64, data: [f64], base: u32, net: f64, mut result: [u32]) -> u32 {
+    let state = std.hot.box_take<PassageIndex>(handle)
+    let count = 0u64
+    for i in 0..((data.len()-8)/RAW) {
+        let k = 8+i*RAW
+        let network = data[k+4]
+        if std.f64.is_finite(net) && network != net { continue }
+        let key = if std.f64.is_finite(network) { network.to_bits() } else { std.u64.MAX }
+        let previous = state.previous.get(key) ?? Entrance { time:0.0,index:0,side:2 }
+        let time = data[k+3]
+        let index = base+i.to_u32()
+        let x = data[k]
+        let y = data[k+1]
+        let side = if !std.f64.is_finite(time) { 2u8 } else if outside(data,0,x,y) { 0u8 }
+                   else if outside(data,4,x,y) { 1u8 } else { 2u8 }
+        state.previous.insert(key,Entrance { time,index,side })
+        if side < 2 && previous.side < 2 && previous.side != side && time > previous.time {
+            result[2*count] = previous.index
+            result[2*count+1] = index
+            count = count+1
+        }
+    }
+    std.hot.box_put(handle,move state)
+    count.to_u32()
+}
+
+@derive(Copy)
+struct TimeChoice { delta: f64, index: u32 }
+
+// Preserve source order on equal distances and for simultaneous fixes.
+@export("panel_choices")
+pub fn choices(times: [f64], reference: f64, mut result: [u32]) -> u32 {
+    let known = Set.new<u64>()
+    let items = Vec.new<TimeChoice>()
+    let nearest = std.f64.is_finite(reference)
+    for i in 0..times.len() {
+        let t = times[i]
+        if !std.f64.is_finite(t) || !known.insert(if t == 0.0 { 0u64 } else { t.to_bits() }) { continue }
+        let delta = if nearest { std.f64.abs(t-reference) } else { t }
+        items.push(TimeChoice { delta,index:i.to_u32() })
+    }
+    items.sort_by { a,b =>
+        if a.delta < b.delta { std.Ordering.Less }
+        else if a.delta > b.delta { std.Ordering.Greater }
+        else { a.index.cmp(b.index) }
+    }
+    for i in 0..items.len() { result[i] = items[i].index }
+    items.len().to_u32()
+}
+
+test "screen symbols and power intervals" {
+    assert signal_power(-90.0) == 6 && signal_power(-105.0) == 7
+    assert signal_power(-120.0) == 8 && signal_power(std.f64.NAN) == 10
+    assert hit(22.0,0.0,8.0,24.0,QUARTER,1,0.0,0) == 22.0
+    assert hit(22.0,0.0,8.0,24.0,0.0,1,0.0,0) == -1.0
+    assert hit(22.0,0.0,8.0,24.0,0.0,1,50.0,1) == 22.0
+}
+
+test "repeat fixes retain stable ties at both ends of a time cut" {
+    let ids = Vec.filled(6,0u32)
+    assert choices([5.0,5.0,3.0,4.0,2.0,std.f64.NAN],4.0,mut ids) == 4
+    assert ids[0] == 3 && ids[1] == 0 && ids[2] == 2 && ids[3] == 4
+}

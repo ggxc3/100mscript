@@ -1,3 +1,4 @@
+import * as workflow from './navigation'
 import { Engine, reader } from './compute'
 import type { Progress } from './compute'
 import { Job, createSource, preview } from './model'
@@ -68,7 +69,8 @@ export class Result {
     if (!value.layers.length) this.form.choice = 'off'
   }
   suggest(combined: boolean) {
-    if (!this.explicit && this.source.coverage) this.setScope(combined ? 'any_network' : 'operators', false)
+    const next = workflow.suggest(this.scope, this.explicit, this.source.coverage, combined)
+    if (next !== this.scope) this.setScope(next, false)
   }
   setScope(scope: Scope, explicit = true) {
     this.explicit = explicit
@@ -102,7 +104,6 @@ export class Workspace {
   }
 }
 type TaskProgress = { title: string; info: Progress; cancel?: () => void }
-const steps: Page[] = ['home', 'files', 'check', 'settings', 'results']
 export class Controller {
   page: Page = 'home'
   spaces = new Map<Task, Workspace>()
@@ -188,12 +189,10 @@ export class Controller {
     this.refresh()
   }
   go = (p: Page, remember = true) => {
-    if (this.progress || this.page === p) return
+    const step = workflow.navigate(this.page, p, this.resume, remember, !!this.progress)
+    if (step === undefined) return
     this.clear()
-    if (steps.includes(p)) {
-      this.resume = []
-      this.step = steps.indexOf(p) + 1
-    } else if (remember) this.resume.push(this.page)
+    if (step) this.step = step
     this.page = p
     this.refresh()
     queueMicrotask(() => {
@@ -206,7 +205,7 @@ export class Controller {
       this.leaveMap()
       return
     }
-    const p = this.resume.pop() || steps[Math.max(0, this.step - 2)]
+    const p = this.resume.pop() || workflow.previous(this.step)
     this.go(p, false)
   }
   select = (task: Task, results = false) => {
@@ -380,9 +379,10 @@ export class Controller {
       engine.stop()
       return
     }
-    if (j.checked.data.blocked) engine.stop()
+    const action = workflow.checked(auto, !!j.checked.data.blocked, j.checked.data.needsConfirmation)
+    if (action === 0) engine.stop()
     else this.staged = { job: j, key: j.checked.key, engine }
-    if (auto && !j.checked.data.needsConfirmation && !j.checked.data.blocked) {
+    if (action === 2) {
       j.checked.accepted = true
       return this.calculate(true)
     }
@@ -407,7 +407,7 @@ export class Controller {
       !confirm('Nový úspešný výpočet nahradí neuložené výsledky tejto úlohy. Pokračovať?')
     )
       return
-    if (!j.reviewed || !j.checked?.accepted) {
+    if (!j.checked || !workflow.ready(j.reviewed, j.checked.accepted)) {
       await this.check(true)
       return
     }

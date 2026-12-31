@@ -56,6 +56,96 @@ impl Site {
 }
 pub(super) type Sites = BTreeMap<Zone, Site>;
 
+/// Keep only one time span per (segment, file) and the original source
+/// order. Prepare it before cuts so gaps can inherit the proper schema.
+fn segment_spans(ds: &Dataset, stop: &Cancellation) -> Result<Vec<blood::SurveySpan>> {
+    let mut spans = Vec::new();
+    for chunk in ds.samples.chunks(8192) {
+        stop.check()?;
+        let base = spans.len();
+        spans.extend(chunk.iter().map(|s| {
+            let row = &ds.table.rows[s.index];
+            blood::SurveySpan {
+                id: s.zone.0,
+                source: row.source as u64,
+                // Reversed bounds mean no timestamp. A measured segment
+                // without a clock must not be reported as a coverage gap.
+                first: row.time.unwrap_or(i64::MAX),
+                last: row.time.unwrap_or(i64::MIN),
+            }
+        }));
+        let n = blood::survey_spans(&mut spans[base..], 0);
+        spans.truncate(base + n as usize);
+    }
+    let n = blood::survey_spans(&mut spans, 1);
+    spans.truncate(n as usize);
+    Ok(spans)
+}
+
+fn segment_sites(
+    ds: &mut Dataset,
+    c: &Config,
+    windows: &[(i64, i64)],
+    out: &mut Summary,
+    sites: &mut Sites,
+    stop: &Cancellation,
+) -> Result<()> {
+    let spans = segment_spans(ds, stop)?;
+    timing::cut(ds, c, windows, out);
+    if c.coverage.start_segment.is_some() || c.coverage.end_segment.is_some() {
+        let start = c.coverage.start_segment.unwrap_or_default();
+        let end = c.coverage.end_segment.unwrap_or(u64::MAX);
+        let selected = |z: Zone| blood::survey_selected(z.0, start, end) != 0;
+        let (n, m) = (ds.samples.len(), ds.points.len());
+        ds.points.retain(|z, _| selected(*z));
+        ds.samples.retain(|s| selected(s.zone));
+        out.excluded_zones += m - ds.points.len();
+        out.excluded_measurements += n - ds.samples.len();
+    }
+    let mut points = ds.points.iter();
+    let mut cursor = blood::SurveyCursor::default();
+    let mut chunk = Vec::with_capacity(ds.points.len().min(4096));
+    while points.len() > 0 {
+        stop.check()?;
+        chunk.clear();
+        chunk.extend(
+            points
+                .by_ref()
+                .take(4096)
+                .map(|(&Zone(id, _), &Point(x, y))| blood::SurveySegment {
+                    id,
+                    x,
+                    y,
+                    ..Default::default()
+                }),
+        );
+        blood::survey_segments(&spans, &mut chunk, &mut cursor);
+        for point in &chunk {
+            sites.insert(
+                Zone(point.id, 0),
+                Site {
+                    xy: Point(point.x, point.y),
+                    gps: Point(point.lon, point.lat),
+                    signal_source: point.source as usize,
+                    ..Default::default()
+                },
+            );
+            for span in &spans[point.span_at as usize..(point.span_at + point.count) as usize] {
+                if span.first <= span.last {
+                    out.segment_times
+                        .entry(span.id)
+                        .or_default()
+                        .insert(span.source as usize, (span.first, span.last));
+                }
+            }
+        }
+    }
+    let diag = out.diagnostics.as_mut().unwrap();
+    diag.empty_segments = cursor.empty as usize;
+    diag.longest_empty_range = (cursor.empty > 0).then_some([cursor.best_begin, cursor.best_end]);
+    Ok(())
+}
+
 pub(super) fn locate(
     batch: &mut Batch,
     c: &Config,
@@ -78,11 +168,12 @@ pub(super) fn locate(
     }
     let line = c.task() == Mode::Coverage && c.zone_mode == "segments";
     if !line && !windows.is_empty() {
+        let windows = timing::intervals(&windows);
         let before = ds.samples.len();
         ds.samples.retain(|s| {
             ds.table.rows[s.index]
                 .time
-                .is_some_and(|t| !windows.iter().any(|&(a, b)| a <= t && t <= b))
+                .is_some_and(|t| blood::in_window(&windows, t) == 0)
         });
         out.excluded_measurements += before - ds.samples.len();
     }
@@ -90,104 +181,133 @@ pub(super) fn locate(
     match c.task() {
         Mode::Area => {
             let grid = grid.context("Chýba definičný súbor.")?;
-            let code = c.coverage.municipality_code.trim();
-            let mut last_rejected = None;
+            let mut last_rejected = u64::MAX;
             let mut keep = 0;
-            for i in 0..ds.samples.len() {
-                if i.is_multiple_of(4096) {
-                    stop.check()?;
+            let mut fixes = Vec::with_capacity(ds.samples.len().min(4096));
+            for base in (0..ds.samples.len()).step_by(4096) {
+                stop.check()?;
+                fixes.clear();
+                fixes.extend(
+                    ds.samples[base..]
+                        .iter()
+                        .take(4096)
+                        .map(|s| blood::GridSample {
+                            lon: s.xy.0,
+                            lat: s.xy.1,
+                            row: s.index as u64,
+                            ..Default::default()
+                        }),
+                );
+                grid.match_samples(&mut fixes, &mut last_rejected);
+                for (offset, &fix) in fixes.iter().enumerate() {
+                    let i = base + offset;
+                    let s = &mut ds.samples[i];
+                    let Some(cell) = grid.cell(fix) else {
+                        match fix.reject {
+                            1 => {
+                                let r = &ds.table.rows[s.index];
+                                diag.outside_grid += 1;
+                                diag.note(&paths[r.source], r.original, "mimo mriežky UTM 34N");
+                            }
+                            2 => diag.outside_municipality += 1,
+                            _ => {}
+                        }
+                        continue;
+                    };
+                    s.zone = Zone(i64::from(cell.id), 0);
+                    sites.entry(s.zone).or_insert_with(|| Site {
+                        cell: Some(cell),
+                        ..Site::new(cell.location())
+                    });
+                    ds.samples.swap(i, keep);
+                    keep += 1;
                 }
-                let s = &mut ds.samples[i];
-                let r = &ds.table.rows[s.index];
-                let Some(cell) = grid.lookup(s.xy) else {
-                    if last_rejected != Some(s.index) {
-                        diag.outside_grid += 1;
-                        diag.note(&paths[r.source], r.original, "mimo mriežky UTM 34N");
-                        last_rejected = Some(s.index);
-                    }
-                    continue;
-                };
-                if !code.is_empty() && grid.labels(cell)[1] != code {
-                    if last_rejected != Some(s.index) {
-                        diag.outside_municipality += 1;
-                        last_rejected = Some(s.index);
-                    }
-                    continue;
-                }
-                s.zone = Zone(i64::from(cell.id), 0);
-                sites.entry(s.zone).or_insert_with(|| Site {
-                    cell: Some(cell),
-                    ..Site::new(cell.location())
-                });
-                ds.samples.swap(i, keep);
-                keep += 1;
             }
             ds.samples.truncate(keep);
         }
         Mode::Points => {
-            // As in Zóny, filtering (including sharing) precedes the GPS
-            // average. LTE and 5G centres are computed independently.
-            let mut sums = vec![(0., 0., 0usize); paths.len()];
-            for s in &ds.samples {
-                let (lon, lat, n) = &mut sums[ds.table.rows[s.index].source];
-                *lon += s.xy.0;
-                *lat += s.xy.1;
-                *n += 1;
+            let mut stations = vec![blood::Station::default(); paths.len()];
+            let mut points = Vec::with_capacity(ds.samples.len().min(2048));
+            let load = |s: &Sample| blood::StationSample {
+                lon: s.xy.0,
+                lat: s.xy.1,
+                source: ds.table.rows[s.index].source as u64,
+                row: s.index as u64,
+                ..Default::default()
+            };
+            for batch in ds.samples.chunks(2048) {
+                stop.check()?;
+                points.clear();
+                points.extend(batch.iter().map(load));
+                blood::station_centers(&points, &mut stations, 0);
             }
-            let mut radius_counts = vec![(0usize, 0usize); paths.len()];
-            let mut last_accepted = None;
+            blood::station_centers(&[], &mut stations, 1);
+            let mut last_accepted = u64::MAX;
+            let mut last_rejected = u64::MAX;
             let geodesic = Geodesic::wgs84();
             let mut keep = 0;
-            let mut last_rejected = None;
-            for i in 0..ds.samples.len() {
-                if i.is_multiple_of(2048) {
-                    stop.check()?;
+            for base in (0..ds.samples.len()).step_by(2048) {
+                stop.check()?;
+                points.clear();
+                points.extend(ds.samples[base..].iter().take(2048).map(load));
+                for p in &mut points {
+                    let center = &stations[p.source as usize];
+                    p.distance = geodesic.inverse(center.lat, center.lon, p.lat, p.lon);
                 }
-                let s = &mut ds.samples[i];
-                let r = &ds.table.rows[s.index];
-                let (lon, lat, n) = sums[r.source];
-                let center = Point(lon / n as f64, lat / n as f64);
-                s.zone = Zone(r.source as i64 + 1, 0);
-                let d: f64 = geodesic.inverse(center.1, center.0, s.xy.1, s.xy.0);
-                if !d.is_finite() || d > c.coverage.radius_m {
-                    if last_rejected != Some(s.index) {
-                        radius_counts[r.source].1 += 1;
-                        diag.outside_radius += 1;
-                        diag.note(&paths[r.source], r.original, "mimo polomeru stanovišťa");
-                        last_rejected = Some(s.index);
+                blood::station_zones(
+                    &mut points,
+                    &mut stations,
+                    c.coverage.radius_m,
+                    &mut last_accepted,
+                    &mut last_rejected,
+                );
+                for (offset, p) in points.iter().enumerate() {
+                    let i = base + offset;
+                    if p.zone == 0 {
+                        if p.report != 0 {
+                            let r = &ds.table.rows[ds.samples[i].index];
+                            diag.outside_radius += 1;
+                            diag.note(&paths[r.source], r.original, "mimo polomeru stanovišťa");
+                        }
+                        continue;
                     }
-                    continue;
+                    ds.samples[i].zone = Zone(p.zone, 0);
+                    sites.entry(ds.samples[i].zone).or_insert_with(|| {
+                        let center = &stations[p.source as usize];
+                        Site::new(Point(center.lon, center.lat))
+                    });
+                    ds.samples.swap(i, keep);
+                    keep += 1;
                 }
-                if last_accepted != Some(s.index) {
-                    radius_counts[r.source].0 += 1;
-                    last_accepted = Some(s.index);
-                }
-                sites.entry(s.zone).or_insert_with(|| Site::new(center));
-                ds.samples.swap(i, keep);
-                keep += 1;
             }
             ds.samples.truncate(keep);
             for (Zone(id, _), site) in &mut sites {
-                site.radius_counts = Some(radius_counts[*id as usize - 1]);
+                let s = &stations[*id as usize - 1];
+                site.radius_counts = Some((s.accepted as usize, s.rejected as usize));
             }
         }
         Mode::Coverage => {
-            let mut segment_sources = BTreeMap::new();
             ds.samples
-                .par_iter_mut()
-                .enumerate()
-                .try_for_each(|(i, s)| -> Result<()> {
-                    if i.is_multiple_of(4096) {
-                        stop.check()?;
-                    }
-                    s.xy = projection::forward(s.xy);
+                .par_chunks_mut(2048)
+                .try_for_each(|chunk| -> Result<()> {
+                    stop.check()?;
+                    let mut points: Vec<_> = chunk
+                        .iter()
+                        .map(|s| blood::SurveyPosition {
+                            x: s.xy.0,
+                            y: s.xy.1,
+                            ..Default::default()
+                        })
+                        .collect();
                     ensure!(
-                        s.xy.0.is_finite() && s.xy.1.is_finite(),
+                        blood::survey_project(&mut points, c.zone_size_m, line.into()) != 0,
                         "Chyba transformácie GPS."
                     );
-                    if !line {
-                        let (u, v) = s.xy.cell(c.zone_size_m);
-                        s.zone = Zone(u, v);
+                    for (s, p) in chunk.iter_mut().zip(points) {
+                        s.xy = Point(p.x, p.y);
+                        if !line {
+                            s.zone = Zone(p.a, p.b);
+                        }
                     }
                     Ok(())
                 })?;
@@ -200,61 +320,32 @@ pub(super) fn locate(
                     ));
                 }
                 diag.route_starts = starts;
-                if paths.len() > 1 {
-                    // Each route starts with a measured segment. Retain the
-                    // local schema even after excluding times or a route prefix.
-                    for s in &ds.samples {
-                        segment_sources
-                            .entry(s.zone)
-                            .or_insert(ds.table.rows[s.index].source);
-                    }
-                }
-                timing::cut(ds, c, &windows, out);
-                let start = c.coverage.start_segment.unwrap_or_default();
-                let end = c.coverage.end_segment.unwrap_or(u64::MAX);
-                let selected = |z: Zone| (start..=end).contains(&(z.0 as u64));
-                let (n, m) = (ds.samples.len(), ds.points.len());
-                ds.points.retain(|z, _| selected(*z));
-                ds.samples.retain(|s| selected(s.zone));
-                out.excluded_zones += m - ds.points.len();
-                out.excluded_measurements += n - ds.samples.len();
-                for s in &ds.samples {
-                    if let Some(t) = ds.table.rows[s.index].time {
-                        let span = out
-                            .segment_times
-                            .entry(s.zone.0)
-                            .or_default()
-                            .entry(ds.table.rows[s.index].source)
-                            .or_insert((t, t));
-                        span.0 = span.0.min(t);
-                        span.1 = span.1.max(t);
-                    }
-                }
+                segment_sites(ds, c, &windows, out, &mut sites, stop)?;
             } else {
                 for s in &ds.samples {
                     ds.points.entry(s.zone).or_insert_with(|| {
-                        if c.zone_mode == "original" {
-                            s.xy
-                        } else {
-                            let Point(x, y) = s.zone.corner(c);
-                            Point(x + c.zone_size_m / 2., y + c.zone_size_m / 2.)
-                        }
+                        let mut marker = s.xy;
+                        blood::survey_marker(
+                            s.zone.0,
+                            s.zone.1,
+                            c.zone_size_m,
+                            u8::from(c.zone_mode == "original"),
+                            &mut marker.0,
+                            &mut marker.1,
+                        );
+                        marker
                     });
                 }
-            }
-            for (&z, &xy) in &ds.points {
-                sites.insert(
-                    z,
-                    Site {
-                        xy,
-                        gps: projection::inverse(xy),
-                        signal_source: segment_sources
-                            .range(..=z)
-                            .next_back()
-                            .map_or(0, |(_, &i)| i),
-                        ..Default::default()
-                    },
-                );
+                for (&z, &xy) in &ds.points {
+                    sites.insert(
+                        z,
+                        Site {
+                            xy,
+                            gps: projection::inverse(xy),
+                            ..Default::default()
+                        },
+                    );
+                }
             }
         }
         _ => unreachable!(),
@@ -267,31 +358,6 @@ pub(super) fn locate(
         site.first.get_or_insert_with(|| Stamp::from(batch, s));
         if site.heading.is_none() {
             site.heading = batch.ds.heading(s.index);
-        }
-    }
-    if line {
-        // Keep fully empty segments distinct from a single absent network.
-        // A cut in the route must also break the run of empty segments.
-        let diag = out.diagnostics.as_mut().unwrap();
-        let mut run: Option<[u64; 2]> = None;
-        for (&Zone(id, _), site) in &sites {
-            if site.first.is_some() {
-                run = None;
-                continue;
-            }
-            diag.empty_segments += 1;
-            let end = id as u64;
-            let start = match run {
-                Some([first, previous]) if previous + 1 == end => first,
-                _ => end,
-            };
-            run = Some([start, end]);
-            if diag
-                .longest_empty_range
-                .is_none_or(|[a, b]| end - start > b - a)
-            {
-                diag.longest_empty_range = run;
-            }
         }
     }
     Ok(sites)
@@ -355,7 +421,8 @@ pub(super) fn synchronize(
     let rules = (0..paths.len())
         .map(|i| filters::Rules::new(&t, loader.rules, Some(i)))
         .collect::<Result<Vec<_>>>()?;
-    let mut lookup = HashMap::<Network, mobile::Lookup>::new();
+    let network = |(mcc, mnc): Network| u32::from(mcc) * 1000 + u32::from(mnc);
+    let mut anchors = Vec::new();
     let mut targets = Vec::new();
     diag.read += t.rows.len();
     for (i, r) in t.rows.iter().enumerate() {
@@ -393,26 +460,34 @@ pub(super) fn synchronize(
                 "chýba platný operátor",
             );
         }
-        for &op in &targets {
-            lookup.entry(op).or_default().add(time, flag == "yes");
-        }
+        anchors.extend(targets.iter().map(|&op| blood::SurveyAnchor {
+            ms: time,
+            network: network(op),
+            yes: u8::from(flag == "yes"),
+            timed: 1,
+        }));
     }
-    for v in lookup.values_mut() {
-        v.sort();
-    }
+    loader.progress.stop.check()?;
+    let n = blood::survey_anchors(&mut anchors);
+    anchors.truncate(n as usize);
     let mut missing_time = 0;
-    for (i, s) in batch.ds.samples.iter().enumerate() {
-        if i.is_multiple_of(4096) {
-            loader.progress.stop.check()?;
+    let mut queries = Vec::with_capacity(batch.ds.samples.len().min(4096));
+    for chunk in batch.ds.samples.chunks(4096) {
+        loader.progress.stop.check()?;
+        queries.clear();
+        queries.extend(chunk.iter().map(|s| {
+            let time = batch.ds.table.rows[s.index].time;
+            blood::SurveyAnchor {
+                ms: time.unwrap_or_default(),
+                timed: time.is_some().into(),
+                yes: 0,
+                network: network(batch.data[s.datum].network),
+            }
+        }));
+        missing_time += blood::survey_sync(&anchors, &mut queries, c.mobile_time_tolerance_ms);
+        for (s, v) in chunk.iter().zip(&queries) {
+            batch.data[s.datum].nr = v.yes != 0;
         }
-        let d = &mut batch.data[s.datum];
-        let time = batch.ds.table.rows[s.index].time;
-        missing_time += usize::from(time.is_none());
-        d.nr = time.and_then(|time| {
-            lookup
-                .get(&d.network)?
-                .check(time, c.mobile_time_tolerance_ms)
-        }) == Some(true);
     }
     if missing_time > 0 {
         diag.warnings.push(format!(
@@ -420,4 +495,78 @@ pub(super) fn synchronize(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn interleaved_files_keep_first_schema_times_and_gap_runs_across_batches() {
+        let stop = Cancellation::default();
+        let mut ds = Dataset {
+            table: Table::default(),
+            samples: Vec::new(),
+            headings: Vec::new(),
+            points: (0..=4210)
+                .filter(|&i| i != 108)
+                .map(|id| (Zone(id, 0), Point(-573686.657, -1280322.097)))
+                .collect(),
+        };
+        let mut expected = BTreeMap::<i64, BTreeMap<usize, (i64, i64)>>::new();
+        let mut first = BTreeMap::new();
+        for index in 0..25001 {
+            let id = [21, 90, 90, 121, 4140, 90, 4195, 4210][index % 8];
+            let source = (index * 13 + 2) % 5;
+            let time = (id != 121 && index % 7 != 0).then_some((index as i64 * 7919) % 100_003);
+            first.entry(id).or_insert(source);
+            if let Some(t) = time
+                && (22..=4195).contains(&id)
+            {
+                let span = expected
+                    .entry(id)
+                    .or_default()
+                    .entry(source)
+                    .or_insert((t, t));
+                span.0 = span.0.min(t);
+                span.1 = span.1.max(t);
+            }
+            ds.table.rows.push(Row {
+                source,
+                time,
+                ..Default::default()
+            });
+            ds.samples.push(Sample {
+                index,
+                zone: Zone(id, 0),
+                ..Default::default()
+            });
+        }
+        let mut c = Config {
+            mode: Some(Mode::Coverage),
+            ..Default::default()
+        };
+        c.coverage.start_segment = Some(22);
+        c.coverage.end_segment = Some(4195);
+        let mut out = Summary {
+            diagnostics: Some(Diagnostics::default()),
+            ..Default::default()
+        };
+        let mut sites = Sites::new();
+        segment_sites(&mut ds, &c, &[], &mut out, &mut sites, &stop).unwrap();
+        assert_eq!(out.segment_times, expected);
+        for (&Zone(id, _), site) in &sites {
+            assert_eq!(
+                site.signal_source,
+                *first.range(..=id).next_back().unwrap().1,
+                "zone {id}"
+            );
+        }
+        let d = out.diagnostics.unwrap();
+        assert_eq!(sites.len(), 4195 - 22);
+        assert_eq!(d.empty_segments, sites.len() - 4);
+        assert_eq!(d.longest_empty_range, Some([122, 4139]));
+        assert!(!sites.contains_key(&Zone(108, 0)));
+        assert_eq!(sites[&Zone(22, 0)].signal_source, 2);
+        assert_eq!(sites[&Zone(90, 0)].signal_source, 0);
+    }
 }

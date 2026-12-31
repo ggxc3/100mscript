@@ -23,17 +23,23 @@ pub(in crate::desktop) struct Form {
     scope: CoverageExport,
 }
 
+fn protocol_field(kind: u8, value: &str) -> Result<String> {
+    let mut bytes = vec![0; value.len() + 160];
+    let n = blood::pdf_form(kind, value.as_bytes(), &mut bytes);
+    bytes.truncate(n.unsigned_abs() as usize);
+    let text = String::from_utf8(bytes)?;
+    ensure!(n >= 0, "{text}");
+    Ok(text)
+}
+
 impl Form {
     fn new(done: &Finished, w: &mut Window, cx: &mut Cx) -> Self {
         let c = done.config();
         let base = engine::outputs(c);
         let path = Path::new(&base[0]);
         let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-        let stem = stem
-            .strip_suffix("_zones")
-            .or_else(|| stem.strip_suffix("_frequencies_5g"))
-            .unwrap_or(&stem);
-        let target = path.with_file_name(format!("{stem}_protokol.pdf"));
+        let name = protocol_field(5, &stem).expect("PDF target name");
+        let target = path.with_file_name(name);
         Self {
             path: field(&target.to_string_lossy(), "Cesta k súboru .pdf", w, cx),
             saved: None,
@@ -54,23 +60,12 @@ impl Form {
     }
 
     fn info(&self, cx: &App) -> Result<Info> {
-        let read = |field: &Field, limit: usize, title: &str| -> Result<String> {
-            let v = value(field, cx)
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            ensure!(
-                v.chars().count() <= limit,
-                "Pole „{title}“ môže mať najviac {limit} znakov, aby sa zmestilo do protokolu."
-            );
-            Ok(v)
-        };
         Ok(Info {
-            organization: read(&self.organization, 74, "Organizácia")?,
-            author: read(&self.author, 48, "Vyhotovil / vyhotovila")?,
-            reference: read(&self.reference, 36, "Číslo protokolu")?,
-            location: read(&self.location, 52, "Miesto merania")?,
-            measured: read(&self.measured, 46, "Termín merania")?,
+            organization: protocol_field(0, &value(&self.organization, cx))?,
+            author: protocol_field(1, &value(&self.author, cx))?,
+            reference: protocol_field(2, &value(&self.reference, cx))?,
+            location: protocol_field(3, &value(&self.location, cx))?,
+            measured: protocol_field(4, &value(&self.measured, cx))?,
             issued: jiff::ZonedDateTime::now().strftime("%d.%m.%Y").to_string(),
             sources: self.sources,
             scope: self.scope,
@@ -435,5 +430,24 @@ impl Desktop {
             )
             .child(self.copy_button("pdf-copy", path.to_owned(), cx))
             .child(self.folder_button("pdf-folder", path.to_owned()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn report_fields_validate_normalized_characters_and_supply_pdf_paths() {
+        assert_eq!(
+            protocol_field(0, " \n Prvý  \t úsek ").unwrap(),
+            "Prvý úsek"
+        );
+        assert_eq!(protocol_field(2, &"ž".repeat(36)).unwrap(), "ž".repeat(36));
+        let err = protocol_field(2, &"ž".repeat(37)).unwrap_err();
+        assert!(err.to_string().contains("Číslo protokolu") && err.to_string().contains("36"));
+        assert_eq!(
+            protocol_field(5, "Cesta pri Mýte_zones").unwrap(),
+            "Cesta pri Mýte_protokol.pdf"
+        );
     }
 }

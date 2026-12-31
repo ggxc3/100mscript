@@ -1,0 +1,323 @@
+namespace measure
+
+// QGIS schema for the detailed rows and the summary. All indices are
+// zero-based, with 0 (the reserved ID field) also denoting an absent group.
+@repr(C) @derive(Copy)
+pub struct ReportSchema {
+    power_missing: f64, quality_missing: f64, gsm_missing: f64,
+    width: u64, stats: u64, grid: u64, indication: u64, route: u64, gsm: u64, beam: u64,
+    segmented: u8, extended: u8
+}
+@repr(C) @derive(Copy)
+pub struct ReportSource { power: u64, quality: u64, channel: u8, tech: u8 }
+
+fn report_text(bytes: [u8], ends: [u64], i: u64) -> str {
+    let first = if i == 0 { 0u64 } else { ends[i-1] }
+    std.text.from_utf8_slice(bytes[first..ends[i]]) ?? ""
+}
+fn report_extended(name: str) -> bool {
+    name == "Networks_measured" || name == "Networks_outside" || name == "Networks_inside" || name == "Scope"
+}
+
+// Preserve the six standard NR pairs. Custom columns are appended only when
+// their normalized spelling has no existing home. Names that would overwrite
+// ID, Scope, or any of the fixed fields must use a qualified label.
+fn report_signal(mut columns: Vec<str>, start: u64, metric: str, name: str) -> u64 {
+    if name.len() == 0 { return 0 }
+    let key = col_key(name)
+    if key == col_key(metric) {
+        for i in 0..start { if columns[i] == metric { return i } }
+    }
+    for i in start..columns.len() { if col_key(columns[i]) == key { return i } }
+    let reserved = report_extended(name)
+    for i in 0..start { if columns[i] == name { reserved = true } }
+    let title = if reserved { "$metric ($name)" } else { name.clone() }
+    for i in 0..columns.len() { if columns[i] == title { return i } }
+    columns.push(title)
+    columns.len()-1
+}
+
+@export("measure_report_schema")
+pub fn report_schema(limits: Thresholds, mut layout: ReportSchema, names: [u8], ends: [u64],
+                     mut sources: [ReportSource], mut text: [u8], mut offsets: [u64]) -> u64 {
+    let columns = "ID|Technology|MCC|MNC|X_SJTSK|Y_SJTSK|Latitude|Longitude|PCI|Frequency|Channel|RSRP|SINR|5G NR|Samples|Generated|Outside|Inside|LTE_Outside|LTE_Inside|Date|Time|Source|Row|Power_column|SINR_column|Power_threshold|SINR_threshold|Antenna_dB|Building_dB|Use_SINR".split("|")
+    let lte = false
+    let gsm = false
+    for s in sources {
+        lte = lte || s.tech == LTE
+        gsm = gsm || s.tech == GSM
+    }
+    // Five canonical grid labels and six NR signal names are supplied by
+    // the reader in their native column order, before the source triplets.
+    if limits.mode == AREA {
+        layout.grid = columns.len()
+        columns.push("POCET_OBYV")
+        columns.push("X_UTM")
+        columns.push("Y_UTM")
+        for i in 0..5 { columns.push(report_text(names,ends,i)) }
+        if lte {
+            layout.indication = columns.len()
+            columns.push("NR_from_LTE_Outside")
+            columns.push("NR_from_LTE_Inside")
+        }
+    }
+    if limits.mode == LINE && layout.segmented != 0 {
+        layout.route = columns.len()
+        columns.push("Route")
+        columns.push("Route_segment")
+    }
+    if gsm {
+        layout.gsm = columns.len()
+        columns.push("TotalPower")
+        columns.push("SCHPower")
+        columns.push("GSM_dBm")
+    }
+    let first_pair = columns.len()
+    if limits.technology == SA || limits.technology == NSA {
+        layout.beam = columns.len()
+        for i in 5..11 {
+            let prefix = report_text(names,ends,i)
+            columns.push("$prefix-RSRP")
+            columns.push("$prefix-SINR")
+        }
+    }
+    for i in 0..sources.len() {
+        let index = 11+3*i
+        let frequency = col_key(report_text(names,ends,index+2))
+        sources[i].channel = if frequency == "earfcn" || frequency == "nrarfcn" || frequency == "arfcn" { 1 } else { 0 }
+        if sources[i].tech != GSM {
+            sources[i].power = report_signal(mut columns,first_pair,"RSRP",report_text(names,ends,index))
+            sources[i].quality = report_signal(mut columns,first_pair,"SINR",report_text(names,ends,index+1))
+        }
+    }
+    if layout.extended != 0 {
+        columns.push("Networks_measured")
+        columns.push("Networks_outside")
+        columns.push("Networks_inside")
+        columns.push("Scope")
+    }
+    layout.width = columns.len()
+    let stats = "Technology|MCC|MNC|Zones|Missing|Outside|Outside_uncovered|Outside_percent|Inside|Inside_uncovered|Inside_percent|Residents|Residents_outside|Residents_outside_uncovered|Residents_outside_percent|Residents_inside|Residents_inside_uncovered|Residents_inside_percent".split("|")
+    columns.append_move(move stats)
+    if layout.extended != 0 {
+        columns.push("KOD_OBEC")
+        columns.push("Scope")
+    }
+    layout.stats = columns.len() - layout.width
+    if columns.len() > offsets.len() { return 0 }
+    let end = 0u64
+    for i in 0..columns.len() {
+        let s = columns[i]
+        if s.len() > text.len()-end { return 0 }
+        for j in 0..s.len() { text[end+j] = s.byte(j) }
+        end = end+s.len()
+        offsets[i] = end
+    }
+    end
+}
+
+test "report aliases, protected names and optional quality" {
+    let columns = "ID|RSRP|SINR|SSS-RSRP|SSS-SINR".split("|")
+    assert report_signal(mut columns,3,"RSRP","SSS RSRP") == 3
+    assert report_signal(mut columns,3,"SINR","") == 0
+    assert report_signal(mut columns,3,"RSRP","rsrp") == 1
+    assert report_signal(mut columns,3,"RSRP","Scope") == 5
+    assert columns[5] == "RSRP (Scope)"
+    assert report_signal(mut columns,3,"SINR","ID") == 6
+    assert columns[6] == "SINR (ID)"
+}
+
+// Column values cross the boundary as scalars. Only presentation (decimal
+// formatting and CSV escaping) is delegated to the host. Text IDs borrow
+// existing, correctly encoded names, timestamps, and grid metadata.
+@repr(C) @derive(Copy)
+pub struct ReportCell { payload: u64, kind: u8 }
+@repr(C) @derive(Copy)
+pub struct ReportSite {
+    x: f64, y: f64, latitude: f64, longitude: f64,
+    residents: u32, east: i32, north: i32, route: u64, local: u64
+}
+@repr(C) @derive(Copy)
+pub struct ReportDatum {
+    network: u32, pci: u32, hz: f64, frequency: u64, power: f64, quality: f64,
+    samples: u64, row: u64, measured: u64, outside: u64, inside: u64,
+    nr: u8, pass: u8, anchor: u8, indication: u8, combined: u8
+}
+@repr(C) @derive(Copy)
+pub struct ReportDisplay { nr: u8, anchor: u8, derived: u8, combined: u8 }
+fn report_display(tech: u8, combined: u8, indication: u8) -> ReportDisplay {
+    let derived = if tech == LTE { indication } else { 0u8 }
+    ReportDisplay {
+        nr: if tech == LTE || tech == NSA { 1 } else { 0 },
+        anchor: if tech == NSA { 1 } else { 0 },
+        derived,
+        combined: if combined == 0 { 0 } else { 1 + derived },
+    }
+}
+@export("measure_report_map")
+pub fn report_map(tech: u8, combined: u8, indication: u8, mut display: ReportDisplay) {
+    display = report_display(tech,combined,indication)
+}
+
+fn report_empty() -> ReportCell { ReportCell { payload: 0, kind: 0 } }
+fn report_number(n: u64) -> ReportCell { ReportCell { payload: n, kind: 1 } }
+fn report_float(v: f64, kind: u8) -> ReportCell {
+    if !std.f64.is_finite(v) { return report_empty() }
+    ReportCell { payload: v.to_bits(), kind }
+}
+fn report_fixed(v: f64) -> ReportCell { report_float(v,2) }
+fn report_raw(v: f64) -> ReportCell { report_float(v,5) }
+fn report_ref(index: u64) -> ReportCell { ReportCell { payload: index, kind: 6 } }
+fn report_flag(v: bool) -> ReportCell { ReportCell { payload: if v { 1 } else { 0 }, kind: 7 } }
+fn report_scope(scope: u8) -> ReportCell { ReportCell { payload: scope.to_u64(), kind: 8 } }
+fn report_network(network: u32, mut cells: [ReportCell], i: u64) {
+    if network != 0 {
+        cells[i] = report_number((network/1000).to_u64())
+        cells[i+1] = report_number((network%1000).to_u64())
+    }
+}
+fn report_check(mask: u8, mut cells: [ReportCell], i: u64) {
+    cells[i] = report_flag(mask & OUTSIDE != 0)
+    cells[i+1] = report_flag(mask & INSIDE != 0)
+}
+
+@export("measure_report_row")
+pub fn report_row(schema: ReportSchema, p: Thresholds, src: ReportSource, site: ReportSite,
+                  v: ReportDatum, extra: [f64], mut cells: [ReportCell]) {
+    for cell in mut cells { cell = report_empty() }
+    let missing = v.samples == 0
+    let flags = report_display(p.technology,0,if schema.indication != 0 { 1 } else { 0 })
+    let gsm = p.technology == GSM
+    let nr = p.technology == NSA || p.technology == SA
+    cells[0] = report_ref(0) // zone ID
+    cells[1] = report_ref(1) // technology
+    report_network(v.network,mut cells,2)
+    cells[4] = report_float(site.x,3)
+    cells[5] = report_float(site.y,3)
+    cells[6] = report_float(site.latitude,4)
+    cells[7] = report_float(site.longitude,4)
+    if !missing {
+        if v.pci != 0 { cells[8] = report_number((v.pci-1).to_u64()) }
+        cells[9] = report_raw(v.hz)
+        if src.channel != 0 { cells[10] = report_number(v.frequency) }
+        if !gsm { cells[11] = report_fixed(v.power) }
+        cells[12] = report_fixed(v.quality)
+        cells[23] = report_number(v.row)
+    }
+    if flags.nr != 0 && v.network != 0 { cells[13] = report_flag(v.nr != 0) }
+    cells[14] = report_number(v.samples)
+    cells[15] = report_flag(missing)
+    report_check(v.pass,mut cells,16)
+    if flags.anchor != 0 && v.network != 0 { report_check(v.anchor,mut cells,18) }
+    cells[20] = report_ref(2) // date
+    cells[21] = report_ref(3) // local time
+    if !missing || p.mode == POINTS { cells[22] = report_ref(4) } // source file
+    cells[24] = report_ref(5) // power column
+    cells[25] = report_ref(6) // quality column
+    cells[26] = report_raw(p.power)
+    cells[27] = report_raw(p.quality)
+    cells[28] = report_raw(p.antenna)
+    cells[29] = report_raw(p.building)
+    cells[30] = report_flag(std.f64.is_finite(p.quality))
+    if schema.grid != 0 {
+        let i = schema.grid
+        cells[i] = report_number(site.residents.to_u64())
+        cells[i+1] = report_raw(site.east.to_f64())
+        cells[i+2] = report_raw(site.north.to_f64())
+        for j in 0..5 { cells[i+3+j] = report_ref(7+j) }
+    }
+    if flags.derived != 0 { report_check(v.indication,mut cells,schema.indication) }
+    if schema.route != 0 {
+        cells[schema.route] = report_number(site.route)
+        cells[schema.route+1] = report_number(site.local)
+    }
+    if gsm {
+        for j in 0..2 {
+            cells[schema.gsm+j] = report_fixed(if missing { schema.gsm_missing } else { extra[j] })
+        }
+        cells[schema.gsm+2] = report_fixed(if missing { schema.gsm_missing } else { v.power })
+    }
+    if schema.beam != 0 && nr && !missing {
+        for i in 0..12 { cells[schema.beam+i] = report_fixed(extra[i]) }
+    }
+    // Generated measurements populate only the actual selected pair.
+    // Measured averages in standard or additional columns take precedence.
+    if src.power != 0 && cells[src.power].kind == 0 {
+        cells[src.power] = report_fixed(if missing { schema.power_missing } else { v.power })
+    }
+    if src.quality != 0 && cells[src.quality].kind == 0 {
+        cells[src.quality] = report_fixed(if missing { schema.quality_missing } else { v.quality })
+    }
+    if schema.extended != 0 {
+        let i = schema.width-4
+        if v.combined != 0 {
+            cells[i] = report_number(v.measured)
+            cells[i+1] = report_number(v.outside)
+            cells[i+2] = report_number(v.inside)
+        }
+        cells[i+3] = report_scope(v.combined)
+    }
+}
+
+@export("measure_report_total")
+pub fn report_total(schema: ReportSchema, t: Totals, network: u32, scope: u8, mut cells: [ReportCell]) {
+    for cell in mut cells { cell = report_empty() }
+    cells[0] = report_ref(0) // technology
+    report_network(network,mut cells,1)
+    cells[3] = report_number(t.zones)
+    cells[4] = report_number(t.missing)
+    cells[5] = report_number(t.outside)
+    cells[6] = report_number(t.zones-t.outside)
+    cells[7] = report_fixed(t.pct_out)
+    cells[8] = report_number(t.inside)
+    cells[9] = report_number(t.zones-t.inside)
+    cells[10] = report_fixed(t.pct_in)
+    if schema.grid != 0 {
+        cells[11] = report_number(t.people)
+        cells[12] = report_number(t.outside_people)
+        cells[13] = report_number(t.people-t.outside_people)
+        cells[14] = report_fixed(t.pct_out_people)
+        cells[15] = report_number(t.inside_people)
+        cells[16] = report_number(t.people-t.inside_people)
+        cells[17] = report_fixed(t.pct_in_people)
+    }
+    if schema.extended != 0 {
+        cells[18] = report_ref(1) // municipality code
+        cells[19] = report_scope(scope)
+    }
+}
+
+test "LTE indication layers remain distinct from direct NR and antenna confirmation" {
+    let lte = report_display(LTE,1,1)
+    assert lte.nr == 1 && lte.anchor == 0 && lte.derived == 1 && lte.combined == 2
+    let nsa = report_display(NSA,1,1)
+    assert nsa.nr == 1 && nsa.anchor == 1 && nsa.derived == 0 && nsa.combined == 1
+    let sa = report_display(SA,0,1)
+    assert sa.nr == 0 && sa.anchor == 0 && sa.derived == 0 && sa.combined == 0
+}
+
+test "selected signal receives generated values and does not leak into the next operator" {
+    let schema = ReportSchema { power_missing: -175.0, quality_missing: -20.0, gsm_missing: -120.0,
+        width: 49, stats: 20, grid: 0, indication: 0, route: 0, gsm: 0, beam: 31, segmented: 0, extended: 1 }
+    let p = Thresholds { power: -100.0, quality: -5.0, antenna: 0.0, building: 20.0, speed: 0.0,
+        outside: -100.0, inside: -80.0, technology: NSA, mode: LINE, prefer: 1 }
+    let src = ReportSource { power: 43, quality: 44, channel: 0, tech: NSA }
+    let site = ReportSite { x: 1.0, y: 1.0, latitude: 48.0, longitude: 17.0, residents: 0,
+                            east: 0, north: 0, route: 0, local: 0 }
+    let v = ReportDatum { network: 0, pci: 0, hz: 0.0, frequency: 0, power: 0.0, quality: 0.0,
+        samples: 0, row: 0, measured: 0, outside: 0, inside: 0, nr: 0, pass: 0, anchor: 0, indication: 0, combined: 1 }
+    let extra = Vec.filled<f64>(12,std.f64.NAN)
+    let cells = Vec.filled<ReportCell>(49, report_empty())
+    report_row(schema,p,src,site,v,extra,mut cells)
+    assert cells[2].kind == 0 && cells[11].kind == 0 && cells[12].kind == 0
+    assert cells[43].payload == schema.power_missing.to_bits() && cells[44].payload == schema.quality_missing.to_bits()
+    assert cells[45].kind != 0 && cells[48].payload == 1
+    v.network = 231003
+    v.samples = 2
+    v.power = -95.0
+    v.quality = std.f64.NAN
+    v.combined = 0
+    report_row(schema,p,src,site,v,extra,mut cells)
+    assert cells[2].payload == 231 && cells[3].payload == 3 && cells[43].payload == v.power.to_bits()
+    assert cells[44].kind == 0 && cells[45].kind == 0 && cells[48].payload == 0
+}

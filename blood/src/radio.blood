@@ -1,0 +1,353 @@
+namespace measure
+
+fn field(text: [u8], ends: [u16], wide: [u32], i: u64) -> [u8] from { text } {
+    if i < ends.len() {
+        let start = if i == 0 { 0u64 } else { ends[i-1].to_u64() }
+        return text[start..ends[i].to_u64()]
+    }
+    if i < wide.len() {
+        let start = if i == 0 { 0u64 } else { wide[i-1].to_u64() }
+        return text[start..wide[i].to_u64()]
+    }
+    text[0..0]
+}
+fn value(data: [u8]) -> f64 {
+    let v = input_trim(data)
+    if v.len() == 0 { return std.f64.NAN }
+    let n = decimal(v)
+    if std.f64.is_finite(n) { n } else { std.f64.NAN }
+}
+
+@repr(C) @derive(Copy)
+pub struct Predicate {
+    rule: u64, count: u64, column: u64, kind: u64, low: f64, high: f64
+}
+// Each AND group stores its width. Ignore shorter groups and leave an equal
+// match with the earlier file. Frequency probes operate in physical Hz.
+fn select_rule(text: [u8], ends: [u16], wide: [u32], tests: [Predicate], hz: f64, source_hz: u64) -> u64 {
+    let best = 0u64
+    let size = 0u64
+    let start = 0u64
+    while start < tests.len() {
+        let count = tests[start].count
+        assert count != 0
+        if count > size {
+            let yes = for i in start..(start + count) {
+                let t = tests[i]
+                let index = if t.kind == 2 { source_hz } else { t.column }
+                let x = if t.kind == 1 { hz } else { value(field(text, ends, wide, index)) }
+                let ok = if t.low == t.high { x == t.low } else { x >= t.low && x < t.high }
+                if !ok { break false }
+            } else { true }
+            if yes {
+                best = tests[start].rule + 1
+                size = count
+            }
+        }
+        start = start + count
+    }
+    best
+}
+@export("measure_select")
+pub fn choose_rule(text: [u8], ends: [u16], wide: [u32], tests: [Predicate], hz: f64, source_hz: u64) -> u64 {
+    select_rule(text, ends, wide, tests, hz, source_hz)
+}
+
+@repr(C) @derive(Copy)
+pub struct Assignment { rule: u64, column: u64, expected: f64 }
+fn accepts(text: [u8], ends: [u16], wide: [u32], tests: [Predicate], assignments: [Assignment], hz: f64) -> bool {
+    if tests.len() == 0 { return true }
+    let rule = select_rule(text, ends, wide, tests, hz, std.u64.MAX)
+    if rule == 0 { return false }
+    for a in assignments {
+        if a.rule + 1 == rule && a.expected != value(field(text,ends,wide,a.column)) { return false }
+    }
+    true
+}
+@export("measure_bandwidth")
+pub fn bandwidth(text: [u8], ends: [u16], wide: [u32], tests: [Predicate], assignments: [Assignment], hz: f64, width: f64) -> u8 {
+    if !accepts(text, ends, wide, tests, assignments, hz) { return 0 }
+    if width == 0.0 || (accepts(text, ends, wide, tests, assignments, hz - width) &&
+        accepts(text, ends, wide, tests, assignments, hz + width)) { 2 } else { 1 }
+}
+
+fn valid_id(x: f64, minimum: f64, maximum: f64) -> bool {
+    x >= minimum && x <= maximum && std.f64.trunc(x) == x
+}
+
+// A normalized pair is kept once even when several rule assignments or
+// network sharing lead to it. Never fabricate a missing MCC or MNC.
+@export("measure_networks")
+pub fn networks(raw_mcc: f64, raw_mnc: f64, keep: u8, assigned: u8, countries: [f64], operators: [f64], mut targets: [u32]) -> i64 {
+    let mcc = if valid_id(raw_mcc, 1.0, 999.0) { raw_mcc } else { std.f64.NAN }
+    let mnc = if valid_id(raw_mnc, 0.0, 999.0) { raw_mnc } else { std.f64.NAN }
+    let n = 0u64
+    if (keep != 0 || assigned == 0) && std.f64.is_finite(mcc) && std.f64.is_finite(mnc) {
+        targets[n] = mcc.to_u32() * 1000 + mnc.to_u32()
+        n = n + 1
+    }
+    if assigned != 0 {
+        for i in 0..std.num.max(1u64, countries.len()) {
+            let x = if countries.len() == 0 { mcc } else { countries[i] }
+            for j in 0..std.num.max(1u64, operators.len()) {
+                let y = if operators.len() == 0 { mnc } else { operators[j] }
+                if std.f64.is_nan(x) || std.f64.is_nan(y) { continue }
+                if !valid_id(x, 1.0, 999.0) { return -1 }
+                if !valid_id(y, 0.0, 999.0) { return -2 }
+                let network = x.to_u32() * 1000 + y.to_u32()
+                let present = false
+                for pos in 0..n { if targets[pos] == network { present = true } }
+                if !present { targets[n] = network
+                    n = n + 1
+                }
+            }
+        }
+    }
+    n.to_i64()
+}
+
+// Keep the fast radio path allocation-free for ordinary scanner flags.
+// The affirmative Slovak spelling also accepts an uppercase accented Á.
+fn flag_value(raw: [u8]) -> u8 {
+    let v = input_trim(raw)
+    let n = v.len()
+    if n == 1 {
+        return match std.text.ascii_lower(v[0]) {
+            49 | 121 | 116 | 97 => 2,
+            48 | 110 | 102 => 1,
+            _ => 0,
+        }
+    }
+    if n == 2 && std.bytes.eq_ignore_ascii_case(v,0,n,"no") { return 1 }
+    if n == 3 && (std.bytes.eq_ignore_ascii_case(v,0,n,"yes") || std.bytes.eq_ignore_ascii_case(v,0,n,"ano")) { return 2 }
+    if n == 4 && (std.bytes.eq_ignore_ascii_case(v,0,n,"true") ||
+        (v[0] == 195 && (v[1] == 161 || v[1] == 129) && std.bytes.eq_ignore_ascii_case(v,2,4,"no"))) { return 2 }
+    if n == 5 && std.bytes.eq_ignore_ascii_case(v,0,n,"false") { return 1 }
+    0
+}
+@export("measure_flag")
+pub fn nr_flag(input: [u8]) -> u8 { flag_value(input) }
+
+fn hit(times: [i64], low: i64, high: i64) -> bool {
+    let l = 0u64
+    let h = times.len()
+    while l < h {
+        let i = l + (h - l) / 2
+        if times[i] < low { l = i + 1 } else { h = i }
+    }
+    l < times.len() && times[l] <= high
+}
+fn match_flag(yes: [i64], no: [i64], t: i64, w: i64) -> u8 {
+    let low = t.saturating_sub(w)
+    let high = t.saturating_add(w)
+    if hit(yes, low, high) { 2 } else if hit(no, low, high) { 1 } else { 0 }
+}
+
+const GSM: u8 = 0
+const LTE: u8 = 1
+const SA: u8 = 2
+const NSA: u8 = 3
+
+@repr(C) @derive(Copy)
+pub struct RadioSchema {
+    lat: u64, lon: u64, power: u64, quality: u64, speed: u64,
+    pci: u64, channel: u64, hz: u64, total: u64, sch: u64,
+    mcc: u64, mnc: u64, nr: u64, max_speed: f64, technology: u8, require_quality: u8, require_both: u8
+}
+@repr(C) @derive(Copy)
+pub struct RadioData {
+    lon: f64, lat: f64, power: f64, quality: f64, hz: f64, channel: u64,
+    mcc: f64, mnc: f64, pci: u16, nr: u8
+}
+
+// The first failed input is part of the user-visible diagnostics contract.
+// A channel number and a physical frequency have different validity rules.
+@export("measure_radio")
+pub fn radio(text: [u8], ends: [u16], wide: [u32], c: RadioSchema, mut out: RadioData) -> u8 {
+    out.lat = value(field(text,ends,wide,c.lat))
+    if !(std.f64.abs(out.lat) <= 90.0) { return 1 }
+    out.lon = value(field(text,ends,wide,c.lon))
+    if !(std.f64.abs(out.lon) <= 180.0) { return 2 }
+    if out.lon == 0.0 && out.lat == 0.0 { return 3 }
+    out.power = value(field(text,ends,wide,c.power))
+    if !std.f64.is_finite(out.power) { return 4 }
+    if (c.technology == GSM || c.technology == LTE) && out.power >= 40.0 { return 5 }
+    if c.technology == GSM && c.require_both != 0 {
+        if !(value(field(text,ends,wide,c.total)) < 40.0) { return 6 }
+        if !(value(field(text,ends,wide,c.sch)) < 40.0) { return 7 }
+    }
+    if std.f64.is_finite(c.max_speed) {
+        let speed = field(text,ends,wide,c.speed)
+        if input_trim(speed).len() != 0 {
+            let v = value(speed)
+            if !(v >= 0.0 && v <= c.max_speed) { return 8 }
+        }
+    }
+    out.quality = value(field(text,ends,wide,c.quality))
+    if c.require_quality != 0 && !std.f64.is_finite(out.quality) { return 9 }
+    if c.technology != GSM {
+        let pci = value(field(text,ends,wide,c.pci))
+        if !valid_id(pci, 0.0, 65535.0) { return 10 }
+        out.pci = pci.to_u16()
+    }
+    let channel = value(field(text,ends,wide,c.channel))
+    if !valid_id(channel, 0.0, 9007199254740991.0) { return 11 }
+    out.channel = channel.to_u64()
+    let hz = if c.hz == c.channel { channel } else { value(field(text,ends,wide,c.hz)) }
+    if c.hz == c.channel && !(hz > 0.0) { return 12 }
+    out.hz = if hz > 0.0 { hz } else { std.f64.NAN }
+    out.mcc = value(field(text,ends,wide,c.mcc))
+    out.mnc = value(field(text,ends,wide,c.mnc))
+    out.nr = if c.technology == LTE && flag_value(field(text,ends,wide,c.nr)) == 2 { 1 } else { 0 }
+    0
+}
+
+test "half-open frequency ranges and specificity" {
+    let rules: Vec<Predicate> = [
+        Predicate { rule: 0, count: 1, column: 0, kind: 1, low: 10.0, high: 12.0 },
+        Predicate { rule: 1, count: 2, column: 0, kind: 1, low: 10.0, high: 12.0 },
+        Predicate { rule: 1, count: 2, column: 0, kind: 0, low: 231.0, high: 231.0 },
+    ]
+    let cols: Vec<u16> = [3]
+    let wide = Vec.new<u32>()
+    assert select_rule("231", cols, wide, rules, 10.0, 0) == 2
+    assert select_rule("230", cols, wide, rules, 10.0, 0) == 1
+    assert select_rule("231", cols, wide, rules, 12.0, 0) == 0
+}
+
+// The legacy mobile job permits non-numeric operator labels and a global
+// fallback for missing IDs. Protocol evaluation uses its stricter PLMN
+// model. Keep these paths distinct, including negative-event handling.
+@repr(C) @derive(Copy)
+pub struct MobileSample { time: i64, source: u64, flag: u8 }
+@derive(Copy, Eq, Hash)
+struct MobileNetwork { mcc: u64, mnc: u64 }
+struct MobileHits {
+    yes: Vec<i64> = Vec.new<i64>()
+    no: Vec<i64> = Vec.new<i64>()
+}
+struct MobileIndex {
+    names: Map<str,u64> = Map.new<str,u64>()
+    ids: Map<MobileNetwork,u64> = Map.new<MobileNetwork,u64>()
+    events: Vec<MobileHits> = Vec.new<MobileHits>()
+    global: MobileHits = MobileHits {}
+}
+
+fn MobileHits.add(mut h: MobileHits, t: i64, flag: u8) {
+    if flag == 2 { h.yes.push(t) } else { h.no.push(t) }
+}
+fn MobileHits.finish(mut h: MobileHits) {
+    h.yes.sort_unstable()
+    h.no.sort_unstable()
+}
+fn mobile_code(data: [u8], mut names: Map<str,u64>, add: bool) -> u64 {
+    let v = input_trim(data)
+    if v.len() == 0 { return NO_COLUMN }
+    let n = decimal(v)
+    // Equal finite decimal values share an ID; signed zero remains distinct
+    // because the legacy text representation distinguishes -0 and 0.
+    if std.f64.is_finite(n) { return n.to_bits() }
+    let raw = std.text.from_utf8_slice(v) ?? ""
+    let label = std.text.replace_ascii_byte(raw,44,46)
+    // Non-numeric labels use the otherwise unused non-finite bit range.
+    let first = 0x7ff0000000000000u64
+    if names.lookup(label) is .Some(id) { return first+id }
+    if !add { return first }
+    let id = names.len()+1
+    names.insert(label,id)
+    first+id
+}
+
+@export("measure_mobile_fields")
+pub fn mobile_fields(data: [u8], ends: [u64], mut ids: [u64]) -> u8 {
+    let keys = col_keys(data,ends)
+    ids[0] = col_index(keys,"mcc")
+    ids[1] = col_index(keys,"mnc")
+    ids[2] = rr_first(keys,["5gnr","nr"])
+    if ids[0] == NO_COLUMN || ids[1] == NO_COLUMN || ids[2] == NO_COLUMN { 0 } else { 1 }
+}
+
+@export("measure_mobile_open")
+pub fn mobile_open() -> u64 { std.hot.box_new(MobileIndex {}) }
+@export("measure_mobile_close")
+pub fn mobile_close(handle: u64) {
+    let _released = std.hot.try_box_drop<MobileIndex>(handle)
+}
+
+// Before filtering, each file must contain one complete LTE event. Only
+// filtered events enter the join. When no filters are enabled one pass
+// suffices for both checks.
+@export("measure_mobile_anchors")
+pub fn mobile_anchors(handle: u64, data: [u8], ends: [u64], rows: [MobileSample],
+                      record: u8, mut usable: [u8]) {
+    let state = std.hot.box_take<MobileIndex>(handle)
+    for i in 0..rows.len() {
+        let row = rows[i]
+        if row.time == std.i64.MIN { continue }
+        let a = col_bytes(data,ends,i*3)
+        let b = col_bytes(data,ends,i*3+1)
+        let flag = flag_value(col_bytes(data,ends,i*3+2))
+        if flag == 0 || input_trim(a).len() == 0 || input_trim(b).len() == 0 { continue }
+        usable[row.source] = 1
+        if record == 0 { continue }
+        let x = mobile_code(a,mut state.names,true)
+        let y = mobile_code(b,mut state.names,true)
+        let k = MobileNetwork { mcc:x, mnc:y }
+        let index = state.ids.get(k) ?? state.events.len()
+        if index == state.events.len() {
+            state.ids.insert(k,index)
+            state.events.push(MobileHits {})
+        }
+        state.events[index].add(row.time,flag)
+        state.global.add(row.time,flag)
+    }
+    std.hot.box_put(handle,move state)
+}
+@export("measure_mobile_ready")
+pub fn mobile_ready(handle: u64) -> u8 {
+    let state = std.hot.box_take<MobileIndex>(handle)
+    let available = state.global.yes.len() != 0
+    state.global.finish()
+    for events in mut state.events { events.finish() }
+    std.hot.box_put(handle,move state)
+    if available { 1 } else { 0 }
+}
+
+@export("measure_mobile_match")
+pub fn mobile_match(handle: u64, data: [u8], ends: [u64], mut rows: [MobileSample],
+                    tolerance: i64, mut matched: [u8]) {
+    let state = std.hot.box_take<MobileIndex>(handle)
+    let w = std.num.max(0i64,tolerance)
+    for i in 0..rows.len() {
+        let t = rows[i].time
+        rows[i].flag = 0
+        if t == std.i64.MIN { continue }
+        let x = mobile_code(col_bytes(data,ends,i*2),mut state.names,false)
+        let y = mobile_code(col_bytes(data,ends,i*2+1),mut state.names,false)
+        let k = MobileNetwork { mcc:x, mnc:y }
+        let flag = if x == NO_COLUMN || y == NO_COLUMN {
+            match_flag(state.global.yes,state.global.no,t,w)
+        } else if state.ids.lookup(k) is .Some(j) {
+            match_flag(state.events[j].yes,state.events[j].no,t,w)
+        } else { 0u8 }
+        if flag != 0 { matched[rows[i].source] = 1 }
+        rows[i].flag = flag
+    }
+    std.hot.box_put(handle,move state)
+}
+
+test "mobile matching preserves operators, inclusive edges and global fallback" {
+    let id = mobile_open()
+    let a = MobileSample { time: 100, source: 0, flag: 0 }
+    let events = [a,MobileSample { time: 120, ..a },MobileSample { time: 110, ..a }]
+    let valid = [0u8]
+    mobile_anchors(id,"23101no2311YES2312no",[3,5,7,10,11,14,17,18,20],events,1,mut valid)
+    assert valid[0] == 1 && mobile_ready(id) == 1
+    let probes = [a,a,a,a,MobileSample { time: std.i64.MIN, ..a }]
+    let files = [0u8]
+    mobile_match(id,"2311231223132312311",[3,4,7,8,11,12,15,15,18,19],mut probes,20,mut files)
+    assert files[0] == 1 && probes[0].flag == 2 && probes[1].flag == 1
+    assert probes[2].flag == 0 && probes[3].flag == 2 && probes[4].flag == 0
+    assert nr_flag(" ÁNO ") == 2 && nr_flag(" no ") == 1
+    mobile_close(id)
+}

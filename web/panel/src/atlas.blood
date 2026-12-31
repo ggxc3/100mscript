@@ -1,0 +1,64 @@
+namespace panel
+
+// Each feature occupies four u32 header fields then one packed (x,y) per
+// vertex. This never requires more words than the input contains bytes.
+@export("panel_features")
+pub fn features(data: [u8], units: i32, kinds: u32, mut words: [u32]) -> i32 {
+    if words.len() < data.len() { return -1 }
+    let at = 0u64
+    let f = cartography.Feature { at:0 }
+    while f.at < data.len() {
+        let status = cartography.begin(data,mut f,units,kinds.to_u64())
+        if status != 0 { return -status.to_i32() }
+        words[at] = f.kind.to_u32()
+        words[at+1] = f.label.to_u32()
+        words[at+2] = f.size.to_u32()
+        words[at+3] = f.count.to_u32()
+        at = at+4
+        for i in 0..f.count {
+            let code = cartography.vertex(data,mut f,i,units)
+            if code != 0 { return -code.to_i32() }
+            words[at] = f.east.to_u32() | (f.north.to_u32() << 16)
+            at = at+1
+        }
+    }
+    at.to_i32()
+}
+
+@export("panel_texture")
+pub fn texture(data: [u8], colors: [u32], mut rgba: [u8]) -> u32 {
+    cartography.texture(data,colors,true,mut rgba).to_u32()
+}
+
+@export("panel_ranges")
+pub fn ranges(area: [f64], scale: f64, sides: [u32], mut out: [i32]) -> u32 {
+    let levels = [0u8,0u8,0u8,0u8]
+    let n = cartography.map_levels(scale,mut levels)
+    let national = 0u8
+    let relief = cartography.map_relief_level(scale,mut national)
+    if national != 0 {
+        levels[n] = 8
+        n = n+1
+    }
+    levels[n] = 5+relief
+    let count = 0u64
+    for i in 0..(n+1) {
+        let z = levels[i].to_u64()
+        let at = count*5
+        if z >= sides.len() || at+5 > out.len() { return 0 }
+        if cartography.map_tiles(area,[-605000.0,-1353000.0,-145000.0,-1132000.0],
+                                 sides[z].to_f64(),mut out[at+1..at+5]) != 0 {
+            out[at] = z.to_i32()
+            count = count+1
+        }
+    }
+    count.to_u32()
+}
+
+test "packed coordinates use signed deltas and reject truncated input" {
+    let data = [1u8,0u8,2u8,0u8,8u8,0u8,10u8,0u8,1u8,8u8]
+    let output = Vec.filled(10,0u32)
+    assert features(data,8192,2,mut output) == 6
+    assert output[4] == 655368 && output[5] == 917511
+    assert features(data[..9],8192,2,mut output) < 0
+}

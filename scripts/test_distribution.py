@@ -17,6 +17,10 @@ class SourcePackage(unittest.TestCase):
                 shutil.copyfile(ROOT / name, root / name)
             required = {
                 "src/main.rs", "src/lib.rs", "src/cli.rs", "tests/regression.rs",
+                "workspace.blood", "blood/build.py", "blood/windows.rs", "blood/package.blood",
+                "blood/src/measure.blood", "blood/workflow/src/navigation.blood",
+                "blood/cartography/src/atlas.blood", "web/panel/src/form.blood",
+                "scripts/setup_blood.py", "scripts/blood_reference.txt", "assets/Blood-LICENSE.txt",
                 "assets/icon.icns", "assets/icon.ico", "assets/icon.png",
                 "assets/area.svg", "assets/route.svg", "assets/points.svg", "assets/hills.svg",
                 "assets/tunely.json", "scripts/build_tunnels.py", "docs/mapa.md",
@@ -30,6 +34,8 @@ class SourcePackage(unittest.TestCase):
             }
             private = {
                 "data/measurements.csv", "data/results/audit.json", "data/notes.txt",
+                "filters/old.txt", "filtre_5G/old.txt", "blood/src/example.txt", "web/dist/measure.wasm",
+                "target/benchmarks/none.json", "target/toolchain/local/bin/blood",
                 "examples/meranie_lte_zones.csv", "examples/own.csv", "examples/custom.json",
                 "examples/meranie_lte_zones.xlsx", "docs/private.docx",
                 "assets/freemap/own.zip", "assets/freemap/freemap-private.zip",

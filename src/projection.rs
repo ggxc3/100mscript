@@ -1,5 +1,5 @@
 //! EPSG:5514, Krovak east/north after the inverse of S-JTSK to WGS 84 (4).
-use std::f64::consts::{FRAC_PI_2, FRAC_PI_4 as Q, PI};
+use crate::blood;
 use std::sync::LazyLock;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Point(pub f64, pub f64);
@@ -17,135 +17,24 @@ impl Point {
         )
     }
 }
-struct Ellipsoid {
-    a: f64,
-    b: f64,
-    e2: f64,
-}
-impl Ellipsoid {
-    const fn new(a: f64, rf: f64) -> Self {
-        let f = 1. / rf;
-        Self {
-            a,
-            b: a * (1. - f),
-            e2: 2. * f - f * f,
-        }
-    }
-    fn radius(&self, lat: f64) -> f64 {
-        self.a / (1. - self.e2 * lat.sin().powi(2)).sqrt()
-    }
-}
-const WGS: Ellipsoid = Ellipsoid::new(6378137., 298.257223563);
-const BES: Ellipsoid = Ellipsoid::new(6377397.155, 299.1528128);
 
-fn bessel(lon: f64, lat: f64) -> Point {
-    let n = WGS.radius(lat);
-    let x = n * lat.cos() * lon.cos() - 485.;
-    let y = n * lat.cos() * lon.sin() - 169.5;
-    let z = n * (1. - WGS.e2) * lat.sin() - 483.8;
-    const SEC: f64 = PI / (180. * 3600.);
-    let (a, b, c) = (7.786 * SEC, 4.398 * SEC, 4.103 * SEC);
-    let det = 1. + a * a + b * b + c * c;
-    let u = ((1. + a * a) * x + (a * b + c) * y + (a * c - b) * z) / det;
-    let v = ((a * b - c) * x + (1. + b * b) * y + (a + b * c) * z) / det;
-    let w = ((b + a * c) * x + (b * c - a) * y + (1. + c * c) * z) / det;
-    let p = u.hypot(v);
-    let theta = (w * BES.a).atan2(p * BES.b);
-    let ep = (BES.a * BES.a - BES.b * BES.b) / (BES.b * BES.b);
-    let mut phi =
-        (w + ep * BES.b * theta.sin().powi(3)).atan2(p - BES.e2 * BES.a * theta.cos().powi(3));
-    for _ in 0..3 {
-        let r = BES.radius(phi);
-        let next = w.atan2(p * (1. - BES.e2 * (r / (p / phi.cos()))));
-        if (next - phi).abs() < 1e-14 {
-            phi = next;
-            break;
-        }
-        phi = next;
-    }
-    Point(v.atan2(u), phi)
-}
-struct Krovak {
-    alpha: f64,
-    e: f64,
-    k: f64,
-    n: f64,
-    r: f64,
-    ad: f64,
-}
-fn asin(x: f64) -> f64 {
-    x.clamp(-1., 1.).asin()
-}
-fn tan_half(x: f64) -> f64 {
-    (x / 2. + Q).tan()
-}
-const LON: f64 = 24.8333333333333 * PI / 180.;
-static PROJ: LazyLock<Krovak> = LazyLock::new(|| {
-    let lat = 49.5 * PI / 180.;
-    let s = 78.5 * PI / 180.;
-    let e = BES.e2.sqrt();
-    let alpha = (1. + BES.e2 * lat.cos().powi(4) / (1. - BES.e2)).sqrt();
-    let v = e * lat.sin();
-    let k = tan_half(asin(lat.sin() / alpha)) / tan_half(lat).powf(alpha)
-        * ((1. + v) / (1. - v)).powf(alpha * e / 2.);
-    let n = s.sin();
-    let r = 0.9999 * (BES.a * (1. - BES.e2).sqrt() / (1. - BES.e2 * lat.sin().powi(2))) / s.tan()
-        * tan_half(s).powf(n);
-    Krovak {
-        alpha,
-        e,
-        k,
-        n,
-        r,
-        ad: FRAC_PI_2 - 1.04216856380474,
-    }
+pub(crate) static PROJ: LazyLock<blood::Krovak> = LazyLock::new(|| {
+    let mut params = blood::Krovak::default();
+    blood::projection(&mut params);
+    params
 });
-pub fn forward(Point(lon, lat): Point) -> Point {
-    let p = &*PROJ;
-    let Point(lon, lat) = bessel(lon * PI / 180., lat * PI / 180.);
-    let v = p.e * lat.sin();
-    let g = ((1. + v) / (1. - v)).powf(p.alpha * p.e / 2.);
-    let u = 2. * ((p.k * tan_half(lat).powf(p.alpha) / g).atan() - Q);
-    let dv = (LON - lon) * p.alpha;
-    let s = asin(p.ad.cos() * u.sin() + p.ad.sin() * u.cos() * dv.cos());
-    let eps = p.n * asin(u.cos() * dv.sin() / s.cos());
-    let r = p.r / tan_half(s).powf(p.n);
-    Point(-r * eps.sin(), -r * eps.cos())
+
+fn transform(Point(x, y): Point, inverse: bool) -> Point {
+    let mut p = Point::default();
+    blood::sjtsk(&PROJ, x, y, inverse.into(), &mut p.0, &mut p.1);
+    p
 }
-pub fn inverse(Point(x, y): Point) -> Point {
-    let p = &*PROJ;
-    let d = (-x).atan2(-y) / p.n;
-    let s = 2. * ((p.r / x.hypot(y)).powf(1. / p.n).atan() - Q);
-    let u = asin(p.ad.cos() * s.sin() - p.ad.sin() * s.cos() * d.cos());
-    let mut lon = (LON - asin(s.cos() * d.sin() / u.cos()) / p.alpha).to_degrees();
-    let mut lat = u;
-    for _ in 0..15 {
-        let v = p.e * lat.sin();
-        lat = 2.
-            * (((tan_half(u) / p.k) * ((1. + v) / (1. - v)).powf(p.alpha * p.e / 2.))
-                .powf(1. / p.alpha)
-                .atan()
-                - Q);
-    }
-    lat = lat.to_degrees();
-    // Refine from the Bessel estimate against the complete forward transformation.
-    let h = 1e-6;
-    for _ in 0..8 {
-        let Point(a, b) = forward(Point(lon, lat));
-        let (dx, dy) = (x - a, y - b);
-        if dx.hypot(dy) < h {
-            break;
-        }
-        let Point(c, d) = forward(Point(lon + h, lat));
-        let Point(e, f) = forward(Point(lon, lat + h));
-        let det = (c - a) * (f - b) - (e - a) * (d - b);
-        if det.abs() < 1e-24 {
-            break;
-        }
-        lon += h * (dx * (f - b) - dy * (e - a)) / det;
-        lat += h * (dy * (c - a) - dx * (d - b)) / det;
-    }
-    Point(lon, lat)
+
+pub fn forward(point: Point) -> Point {
+    transform(point, false)
+}
+pub fn inverse(point: Point) -> Point {
+    transform(point, true)
 }
 
 /// CSV coordinates use six decimals. A GPS sample exactly halfway between
@@ -153,13 +42,7 @@ pub fn inverse(Point(x, y): Point) -> Point {
 /// trip. Snap only the round-off at a decimal midpoint (5e-13 degrees,
 /// below 0.06 micrometres), without changing the actual geometry.
 pub(super) fn coordinate(degrees: f64) -> String {
-    let units = degrees * 1_000_000.;
-    let half = units.floor() + 0.5;
-    let rounded = if (units - half).abs() <= 5e-7 {
-        half.round_ties_even() / 1_000_000.
-    } else {
-        degrees
-    };
+    let rounded = blood::coordinate(degrees);
     format!("{rounded:.6}")
 }
 

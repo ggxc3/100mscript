@@ -1,3 +1,5 @@
+import { panel } from '../panel'
+import { rotation, shapes } from './geo'
 import { PL, RAW, GRID, bounds, screen, world, colors, inBox, outcomes, rawNames, samePick } from './data'
 import type { Box, XY, View, Pick, Scene, SymbolStyle, Shape, Raw } from './data'
 import type { Backdrop } from './atlas'
@@ -7,8 +9,7 @@ import type { Tunnel } from './tunnels'
 import { number } from '../types'
 
 type Context = CanvasRenderingContext2D
-export const powerKey = (n: number) =>
-  !Number.isFinite(n) ? 10 : n >= -90 ? 6 : n >= -105 ? 7 : n >= -120 ? 8 : 9
+export const powerKey = (n: number) => panel().panel_power(n)
 export const labels = [...outcomes, ...rawNames]
 export const current = (s: Scene) => (s.data.indoor ? 4 : 3)
 export function coords(s: Scene, p: Pick): XY {
@@ -49,12 +50,7 @@ export function stamp(
     ctx.stroke()
   }
   ctx.save()
-  if (rotate)
-    ctx.rotate(
-      angle +
-        (sym.orientation === 'across' ? Math.PI / 2 : 0) +
-        (shape === 'triangle' || shape === 'diamond' || (shape === 'ellipse' && ry > rx) ? Math.PI / 2 : 0),
-    )
+  if (rotate) ctx.rotate(rotation(angle, sym.orientation === 'across', shape, rx, ry))
   ctx.beginPath()
   if (shape === 'circle' || shape === 'ellipse') ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2)
   else if (shape === 'triangle') {
@@ -193,11 +189,7 @@ function overdraw(ctx: Context, s: Scene, palette: string[]) {
   }
   ctx.restore()
 }
-function barSize(scale: number) {
-  const raw = 100 / scale,
-    unit = 10 ** Math.floor(Math.log10(raw))
-  return (raw >= 5 * unit ? 5 : raw >= 2 * unit ? 2 : 1) * unit
-}
+const barSize = (scale: number) => panel().panel_bar(scale)
 function scaleBar(ctx: Context, v: View, dark: boolean) {
   const metres = barSize(v.scale),
     w = metres * v.scale
@@ -378,7 +370,6 @@ export function hits(s: Scene, x: number, y: number): Pick[] {
     s,
     (a, b, p, _k, angle) => {
       if (s.cutMode && !p.raw) return
-      const d = Math.hypot(x - a, y - b)
       const sym = p.raw ? st.raw : st.results
       const shape = effective(sym, !!p.raw || origin.segmented || origin.points)
       const w = sym.width ? sym.width / 2 : sym.shape === 'ellipse' ? 6 : 4
@@ -386,25 +377,12 @@ export function hits(s: Scene, x: number, y: number): Pick[] {
       const rot =
         sym.orientation === 'fixed' || !Number.isFinite(angle) || (!p.raw && origin.points)
           ? 0
-          : angle +
-            (sym.orientation === 'across' ? Math.PI / 2 : 0) +
-            (shape === 'triangle' || shape === 'diamond' || (shape === 'ellipse' && h > w) ? Math.PI / 2 : 0)
-      const u = ((x - a) * Math.cos(rot) + (y - b) * Math.sin(rot)) / (w + sym.border + 1)
-      const v = ((y - b) * Math.cos(rot) - (x - a) * Math.sin(rot)) / (h + sym.border + 1)
-      const within =
-        d <= 12 ||
-        (shape === 'circle' || shape === 'ellipse'
-          ? u * u + v * v <= 1
-          : shape === 'diamond'
-            ? Math.abs(u) + Math.abs(v) <= 1
-            : shape === 'triangle'
-              ? v <= 1 && 2 * Math.abs(u) <= 1 + v
-              : Math.abs(u) <= 1 && Math.abs(v) <= 1)
-      if (
-        within ||
-        (!p.raw && (origin.points ? d < zone / 2 : Math.abs(x - a) < zone / 2 && Math.abs(y - b) < zone / 2))
+          : rotation(angle, sym.orientation === 'across', shape, w, h)
+      const d = panel().panel_hit(
+        x - a, y - b, w + sym.border + 1, h + sym.border + 1, rot, shapes[shape],
+        p.raw ? 0 : zone, Number(origin.points),
       )
-        list.push({ dist: d, p })
+      if (d >= 0) list.push({ dist: d, p })
     },
     [lo[0], lo[1], hi[0], hi[1]],
   )

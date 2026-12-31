@@ -1,0 +1,289 @@
+namespace measure
+
+// Work with one acquisition block at a time. The index borrows original
+// observations. A filter stores only the rows it retained, never GPS copies.
+@repr(C) @derive(Copy)
+pub struct MapEntry { x: f64, y: f64, network: u64, timed: u8 }
+
+@export("measure_map_subset")
+pub fn map_subset(points: [MapEntry], network: u64, mut area: MapBox,
+                  mut rows: [u16], mut timed: u64) -> u64 {
+    let n = 0u64
+    for i in 0..points.len() {
+        let p = points[i]
+        if network != std.u64.MAX && p.network != network { continue }
+        rows[n] = i.to_u16()
+        n = n+1
+        timed = timed+p.timed.to_u64()
+        map_include(mut area,p.x,p.y)
+    }
+    n
+}
+
+@export("measure_map_block")
+pub fn map_block(area: MapBox, block: MapBox) -> u8 {
+    if !map_overlap(area,block) { return 0 }
+    if map_in(area,block.x0,block.y0) && map_in(area,block.x1,block.y1) { return 2 }
+    1
+}
+@export("measure_map_inside")
+pub fn map_inside(area: MapBox, points: [MapXY], mut hits: [u16]) -> u64 {
+    let n = 0u64
+    for i in 0..points.len() {
+        let p = points[i]
+        if !map_in(area,p.x,p.y) { continue }
+        hits[n] = i.to_u16()
+        n = n+1
+    }
+    n
+}
+
+@export("measure_map_print_stream")
+pub fn map_print_stream(source: u64, file: u64, technology: [u8], stream: [u8]) -> u8 {
+    if file != std.u64.MAX && file != source { return 0 }
+    if technology.len() == 0 { return 1 }
+    if std.bytes.eq(technology,"NR z LTE") {
+        return if std.bytes.eq(stream,"LTE") { 1 } else { 0 }
+    }
+    if std.bytes.eq(technology,stream) { 1 } else { 0 }
+}
+
+@export("measure_map_time_count")
+pub fn map_time_count(times: [i64], start: i64, end: i64) -> u64 {
+    let lo = std.num.min(start,end)
+    let hi = std.num.max(start,end)
+    let n = 0u64
+    for ms in times { if ms >= lo && ms <= hi { n = n+1 } }
+    n
+}
+
+fn map_next(index: u64, length: u64, step: i64) -> u64 {
+    if length == 0 { return 0 }
+    if step >= 0 {
+        if index >= length-1 || step.to_u64() >= length-1-index { return length-1 }
+        return index+step.to_u64()
+    }
+    let distance = (-(step+1)).to_u64()+1
+    if index <= distance { return 0 }
+    std.num.min(index-distance,length-1)
+}
+
+@export("measure_map_move")
+pub fn map_move(index: u64, length: u64, step: i64) -> u64 {
+    map_next(index,length,step)
+}
+
+@export("measure_map_time_step")
+pub fn map_time_step(mut active: [u64], sizes: [u64], next: u64, paired: u8, delta: i64) {
+    let which = if sizes[1] == 0 { 0u64 } else { next }
+    for i in 0..2 {
+        if sizes[i] != 0 && (i == which || paired != 0) {
+            active[i] = map_next(active[i],sizes[i],delta)
+        }
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct MapMoment { x: f64, y: f64, time: i64, row: u64, timed: u8 }
+
+// Absolute distance on an ordered unsigned time axis, including opposite
+// signed endpoints that cannot be subtracted in a signed timestamp.
+fn map_tick(t: i64) -> u64 {
+    if t >= 0 { return 0x8000000000000000+t.to_u64() }
+    (t-std.i64.MIN).to_u64()
+}
+fn map_elapsed(a: i64, b: i64) -> u64 {
+    if a >= b { map_tick(a)-map_tick(b) } else { map_tick(b)-map_tick(a) }
+}
+
+// Ignore symbols outside the frame. The nearest point without a timestamp
+// is a diagnostic of its own. Never silently choose a more distant point.
+@export("measure_map_near")
+pub fn map_near(mut points: [MapMoment], v: MapView, x: f32, y: f32,
+                other: i64, has_other: u8, mut selected: u64) -> u64 {
+    let nearest = 15.0f32
+    let at_x = 0.0
+    let at_y = 0.0
+    let found = false
+    let n = 0u64
+    provide { MapMath } {
+        for i in 0..points.len() {
+            let p = points[i]
+            let (sx,sy) = map_pixel(v,p.x,p.y)
+            if !map_on_screen(v,sx,sy) { continue }
+            let d = MapMath.hypotf(x-sx,y-sy)
+            if d < nearest {
+                nearest = d
+                found = true
+                at_x = p.x
+                at_y = p.y
+                n = 0
+            }
+            if found && at_x == p.x && at_y == p.y && p.timed != 0 {
+                points[n] = p
+                n = n+1
+            }
+        }
+    }
+    if !found { return 0 }
+    if n == 0 { return std.u64.MAX }
+    std.sort.sort_by_key(mut points[..n]) { p => (p.time,p.row) }
+    selected = 0
+    let count = 0u64
+    for i in 0..n {
+        let p = points[i]
+        if count > 0 && points[count-1].time == p.time { continue }
+        if has_other != 0 && count > 0 && p.time != other {
+            let t = points[selected].time
+            if t == other || map_elapsed(p.time,other) < map_elapsed(t,other) { selected = count }
+        }
+        points[count] = p
+        count = count+1
+    }
+    count
+}
+
+// A streaming picker handles long tracks and coincident raw/result
+// symbols without building a second hit list or storing all layer points.
+@repr(C) @derive(Copy)
+pub struct MapProbe {
+    x: f64, y: f64, index: u64, east: f32, north: f32, heading: u8, cell: u8
+}
+@repr(C) @derive(Copy)
+pub struct MapChoice {
+    x: f64, y: f64, current: u64, chosen: u64, sx: f32, sy: f32,
+    distance: f32, reach: f32, inspect_raw: u8, raw: u8, advance: u8
+}
+
+@export("measure_map_pick")
+pub fn map_pick(mut points: [MapProbe], v: MapView, stamp: MapStamp, raw: u8,
+                size: f64, stations: u8, mut pick: MapChoice) {
+    provide { GeoMath, MapMath } {
+        for p in mut points {
+            p.cell = 0
+            // A station has a metric radius. The caller supplies projected
+            // corners only for nearby grid cells, never for a whole country.
+            if size > 0.0 && std.f64.abs(p.x-pick.x) <= size*1.1 &&
+               std.f64.abs(p.y-pick.y) <= size*1.1 {
+                if stations != 0 {
+                    if GeoMath.hypot(p.x-pick.x,p.y-pick.y) <= size/2.0 { p.cell = 1 }
+                } else { p.cell = 2 }
+            }
+            let (sx,sy) = map_pixel(v,p.x,p.y)
+            if !map_on_screen(v,sx,sy) { continue }
+            let dx = pick.sx-sx
+            let dy = pick.sy-sy
+            let distance = MapMath.hypotf(dx,dy)
+            if distance > pick.reach { continue }
+            if distance > 15.0 {
+                let st = stamp
+                if p.heading != 0 { map_rotate(p.east,p.north,mut st) }
+                if !map_hit(st,dx,dy) { continue }
+            }
+            if distance+0.01 < pick.distance {
+                pick.chosen = std.u64.MAX
+                pick.distance = distance
+                pick.advance = 0
+            }
+            if distance <= pick.distance+0.01 {
+                if pick.chosen == std.u64.MAX || pick.advance != 0 {
+                    pick.chosen = p.index
+                    pick.raw = raw
+                }
+                pick.advance = if pick.inspect_raw == raw && pick.current == p.index { 1 } else { 0 }
+            }
+        }
+    }
+}
+
+@export("measure_map_closest")
+pub fn map_closest(points: [MapProbe], x: f64, y: f64, square: f64,
+                   mut best: f64, mut selected: u64) {
+    provide { GeoMath } {
+        for p in points {
+            let d = GeoMath.hypot(p.x-x,p.y-y)
+            if !(d < best) { continue }
+            if square > 0.0 && std.f64.is_finite(square) {
+                let a = survey_cell(p.x,square).to_f64()*square
+                let b = survey_cell(p.y,square).to_f64()*square
+                if x < a || x > a+square || y < b || y > b+square { continue }
+            }
+            best = d
+            selected = p.index
+        }
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct MapBadge { x: f32, y: f32, cx: f32, cy: f32, shown: u8 }
+
+@export("measure_map_badges")
+pub fn map_badges(view: MapView, mut badges: [MapBadge]) {
+    let offsets = [(0.0f32,-27.0f32),(0.0f32,27.0f32),(27.0f32,0.0f32),
+                   (-27.0f32,0.0f32),(-21.0f32,-21.0f32),(21.0f32,21.0f32)]
+    for p in mut badges {
+        if !map_on_screen(view,p.x,p.y) { p.shown = 0 }
+    }
+    provide { MapMath } {
+        for i in 0..2 {
+            let at = badges[i]
+            if at.shown == 0 { continue }
+            let other = badges[1-i]
+            let side = if i == 0 { -16.0f32 } else { 16.0f32 }
+            badges[i].cx = std.f32.min(std.f32.max(at.x+side,view.left+15.0),view.right-15.0)
+            badges[i].cy = std.f32.max(at.y-27.0,view.top+15.0)
+            for delta in offsets {
+                let x = at.x+delta.0
+                let y = at.y+delta.1
+                if x < view.left+15.0 || x > view.right-15.0 ||
+                   y < view.top+15.0 || y > view.bottom-38.0 ||
+                   (x >= view.right-56.0 && y <= view.top+46.0) { continue }
+                if other.shown != 0 {
+                    if i != 0 && MapMath.hypotf(x-other.cx,y-other.cy) <= 30.0 { continue }
+                    if MapMath.hypotf(x-other.x,y-other.y) <= 22.0 { continue }
+                }
+                badges[i].cx = x
+                badges[i].cy = y
+                break
+            }
+        }
+    }
+}
+
+test "repeat visits choose nearest distinct time and respect frame and untimed symbols" {
+    let v = MapView { x: 0.0, y: 0.0, scale: 1.0, ox: 50.0, oy: 50.0,
+                      left: 0.0, top: 0.0, right: 100.0, bottom: 100.0 }
+    let a = MapMoment { x: 0.0, y: 0.0, time: 100, row: 3, timed: 1 }
+    let rows = [a,MapMoment { row: 1, ..a },MapMoment { time: 101, ..a },
+                MapMoment { time: 99, ..a },MapMoment { x: 50.0, ..a },
+                MapMoment { x: -9.0, timed: 0, ..a }]
+    let index = 3u64
+    assert map_near(mut rows,v,50.0,50.0,100,1,mut index) == 3 && index == 0
+    assert rows[0].time == 99 && rows[1].row == 1
+    assert map_near(mut rows,v,41.0,50.0,0,0,mut index) == std.u64.MAX
+    assert map_near(mut rows,v,99.0,50.0,0,0,mut index) == 0
+    assert map_elapsed(std.i64.MIN,std.i64.MAX) == std.u64.MAX
+    assert map_move(2,7,std.i64.MIN) == 0 && map_move(3,7,std.i64.MAX) == 6
+    let badge = MapBadge { x: 50.0,y: 50.0,cx: 0.0, cy: 0.0, shown: 1 }
+    let badges = [badge,badge]
+    map_badges(v,mut badges)
+    assert badges[0].cx == 77.0 && badges[1].cx == 23.0
+}
+
+test "coincident symbol navigation continues across batches and wraps to the first point" {
+    let v = MapView { x: 0.0, y: 0.0, scale: 1.0, ox: 50.0, oy: 50.0,
+                      left: 0.0, top: 0.0, right: 100.0, bottom: 100.0 }
+    let stamp = MapStamp { rx: 5.0, ry: 5.0, c: 1.0, s: 0.0, border: 0.0, shape: 1, turn: 0 }
+    let p = MapProbe { x: 2.0, y: 0.0, index: 5, east: 0.0, north: 0.0, heading: 0, cell: 0 }
+    let a = [MapProbe { x: 11.0, index: 2, ..p },p]
+    let b = [MapProbe { index: 3, ..p }]
+    for raw in [0u8,1u8] {
+        let q = MapChoice { x: 0.0,y: 0.0,sx: 50.0,sy: 50.0,reach: 15.0,distance: 15.0,
+            inspect_raw: raw, current: if raw == 1 { 5 } else { 3 },
+            chosen: std.u64.MAX,raw: 0, advance: 0 }
+        map_pick(mut a,v,stamp,1,0.0,0,mut q)
+        map_pick(mut b,v,stamp,0,100.0,1,mut q)
+        assert q.raw != raw && b[0].cell == 1
+        assert q.chosen == (if raw == 1 { 3u64 } else { 5u64 })
+    }
+}

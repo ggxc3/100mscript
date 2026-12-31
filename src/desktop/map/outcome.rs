@@ -11,38 +11,38 @@ pub(super) enum Outcome {
 }
 impl Outcome {
     pub(super) fn of(reading: Reading, filters: bool, indoor: bool) -> Self {
-        match reading {
-            Reading::Generated => Self::Gap,
-            Reading::Combined { measured: 0, .. } => Self::Gap,
+        let (channel, measured, outside, inside) = match reading {
+            Reading::Generated => (0, 0, 0, 0),
             Reading::Combined {
-                outside, inside, ..
-            } => {
-                if (if indoor { inside } else { outside }) > 0 {
-                    Self::Good
-                } else {
-                    Self::Poor
-                }
-            }
+                measured,
+                outside,
+                inside,
+            } => (0, measured as u64, outside as u64, inside as u64),
             Reading::Indication { outside, inside }
             | Reading::Coverage {
                 outside, inside, ..
-            } => {
-                if if indoor { inside } else { outside } {
-                    Self::Good
-                } else {
-                    Self::Poor
-                }
-            }
-            Reading::Signal { good: true, .. } => Self::Good,
-            Reading::Signal { good: false, .. } => Self::Poor,
-            Reading::Frequencies { .. } if !filters => Self::Measured,
-            Reading::Frequencies { matching_bw: 0, .. } => Self::Poor,
+            } => (0, 1, u64::from(outside), u64::from(inside)),
+            Reading::Signal { good, .. } => (0, 1, u64::from(good), u64::from(good)),
             Reading::Frequencies {
                 channels,
                 matching_bw,
                 ..
-            } if channels == matching_bw => Self::Good,
-            Reading::Frequencies { .. } => Self::Partial,
-        }
+            } => (1, channels as u64, matching_bw as u64, 0),
+        };
+        let kind = measurements::blood::map_outcome(
+            channel,
+            measured,
+            outside,
+            inside,
+            indoor.into(),
+            filters.into(),
+        );
+        [
+            Self::Good,
+            Self::Partial,
+            Self::Poor,
+            Self::Gap,
+            Self::Measured,
+        ][kind as usize]
     }
 }

@@ -1,0 +1,88 @@
+namespace measure
+
+// The offline atlas has one label and a delta-coded S-JTSK path for each
+// feature. The host owns the ZIP, UTF-8 strings and GPUI image allocation.
+@repr(C) @derive(Copy)
+pub struct MapFeature {
+    x0: f64, y0: f64, x1: f64, y1: f64, offset: u64, count: u64,
+    label: u64, kind: u8, size: u8
+}
+
+// The common path decodes into a reusable buffer. On status 6 the host
+// grows it to the declared path length and retries at the same offset.
+@export("measure_map_decode")
+pub fn map_decode(data: [u8], x: i32, y: i32, size: f64, units: i32, kinds: u64,
+                  mut feature: MapFeature, mut path: [MapXY]) -> u8 {
+    let f = cartography.Feature { at:feature.offset }
+    let status = cartography.begin(data,mut f,units,kinds)
+    if status != 0 { return status }
+    if !std.f64.is_finite(size) || size <= 0.0 { return 3 }
+    feature.kind = f.kind
+    feature.size = f.size
+    feature.count = f.count
+    feature.label = f.label
+    if feature.count > path.len() { return 6 }
+    let x0 = x.to_f64()*size
+    let y0 = y.to_f64()*size
+    let step = size/units.to_f64()
+    for i in 0..feature.count {
+        let err = cartography.vertex(data,mut f,i,units)
+        if err != 0 { return err }
+        let e = x0+f.east.to_f64()*step
+        let n = y0+f.north.to_f64()*step
+        path[i] = MapXY { x:e, y:n }
+        if i == 0 {
+            feature.x0 = e
+            feature.x1 = e
+            feature.y0 = n
+            feature.y1 = n
+        } else {
+            feature.x0 = std.f64.min(feature.x0,e)
+            feature.x1 = std.f64.max(feature.x1,e)
+            feature.y0 = std.f64.min(feature.y0,n)
+            feature.y1 = std.f64.max(feature.y1,n)
+        }
+    }
+    feature.offset = f.at
+    0
+}
+
+@export("measure_map_levels")
+pub fn map_levels(scale: f64, mut levels: [u8]) -> u64 {
+    cartography.map_levels(scale,mut levels)
+}
+
+@export("measure_map_relief_level")
+pub fn map_relief_level(scale: f64, mut national: u8) -> u8 {
+    cartography.map_relief_level(scale,mut national)
+}
+
+@export("measure_map_tiles")
+pub fn map_tiles(area: MapBox, country: MapBox, side: f64, mut ranges: [i32]) -> u8 {
+    if !map_valid(area) || !map_valid(country) { return 0 }
+    cartography.map_tiles([area.x0,area.y0,area.x1,area.y1],
+                          [country.x0,country.y0,country.x1,country.y1],side,mut ranges)
+}
+
+@export("measure_map_texture")
+pub fn map_texture(samples: [u8], colors: [u32], mut bgra: [u8]) -> u8 {
+    cartography.texture(samples,colors,false,mut bgra)
+}
+
+test "offline features decode signed deltas and reject truncated paths without consuming input" {
+    let f = MapFeature {x0:0.0,y0:0.0,x1:0.0,y1:0.0,offset:0,count:0,label:0,kind:0,size:0}
+    let path = Vec.filled(3,MapXY {x:0.0,y:0.0})
+    let tile = [1u8,1u8,3u8,0u8,65u8,8u8,0u8,10u8,0u8,1u8,8u8,128u8,1u8,1u8]
+    assert map_decode(tile,-2,-5,1000.0,2000,2,mut f,mut path[..2]) == 6
+    assert f.offset == 0 && f.count == 3
+    assert map_decode(tile[..13],-2,-5,1000.0,2000,2,mut f,mut path) == 5 && f.offset == 0
+    assert map_decode(tile,-2,-5,1000.0,2000,2,mut f,mut path) == 0 && f.offset == tile.len()
+    assert f.x0 == -1996.5 && f.x1 == -1964.5 && f.y0 == -4995.0 && f.y1 == -4993.0
+    let samples = [0u8,16u8,32u8]
+    let pixels = Vec.filled(12,0u8)
+    let colors = Vec.new<u32>()
+    assert map_texture(samples,colors,mut pixels) == 1
+    assert pixels[0] == 55 && pixels[3] == 96 && pixels[7] == 0 && pixels[11] == 96
+    assert map_texture([63u8,64u8,0u8],[0x123456u32,0x765432u32],mut pixels) == 1
+    assert pixels[0] == 86 && pixels[2] == 18 && pixels[3] == 255 && pixels[4] == 50 && pixels[7] == 0
+}
