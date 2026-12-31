@@ -1,4 +1,4 @@
-# Cargo builds and desktop packages
+# Local builds, compiler and desktop packages
 /target/
 /web/node_modules/
 /web/dist/

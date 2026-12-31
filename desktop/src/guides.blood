@@ -60,7 +60,13 @@ fn about_page(mut v:ui.View<Msg>,s:Desk,p:Palette) {
     note(mut v,p,"Jakub Vysocan  ·  Blood")
     for i in 0..s.credits.len() {
         line(mut v,"line-$i",p)
-        heading(mut v,p,if i == 0 { "Písmo Inter v protokoloch PDF" } else if i == 1 { "Blood" } else { "Freemap Slovensko" })
+        heading(mut v,p,match i {
+            0 => "Písmo Inter v protokoloch PDF",
+            1 => "Blood",
+            2 => "Freemap Slovensko",
+            3 => "GeographicLib",
+            _ => "Zóny App"
+        })
         note(mut v,p,s.credits[i])
     }
 }

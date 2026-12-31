@@ -104,9 +104,12 @@ fn Atlas.backdrop(mut a:Atlas,mut p:Pen,v:measure.MapView,dark:bool,names:bool,m
 
 test "Freemap at four scales with labels, relief, places, roads, tunnels and local details" {
     provide { std.sys.Host } {
+        let view0 = transform(-375000.0,-1242500.0,0.002,1000,620)
+        let area = extent(view0)
+        assert area.x0 < SK.x0 && area.x1 > SK.x1 && area.y0 < SK.y0 && area.y1 > SK.y1
         if (try std.os.env("MEASURE_RESOURCES")) is .Ok(path) {
             let a = Atlas.open(path)?
-            let views = [transform(-375000.0,-1242500.0,0.002,1000,620),
+            let views = [view0,
                 transform(-574297.75,-1281221.30,0.125,1000,620),
                 transform(-289769.90,-1206255.25,0.56,1000,620),
                 transform(-574297.75,-1281221.30,2.8,1000,620)]

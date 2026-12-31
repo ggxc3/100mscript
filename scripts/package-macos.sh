@@ -2,8 +2,8 @@
 # Build the standalone Mac application with its original icon.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cargo build --release --locked --bins
-version=$(awk -F '"' '/^\[/ { pkg = $0 == "[package]" } pkg && /^version = "/ { print $2; exit }' Cargo.toml)
+python3 scripts/build.py desktop
+version=$(python3 scripts/distribution.py version)
 test -n "$version"
 mkdir -p target/dist
 stage=$(mktemp -d "target/release/package.XXXXXX")
@@ -11,7 +11,7 @@ app="$stage/100mscript.app"
 contents="$app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources"
 cp target/release/100mscript "$contents/MacOS/"
-cp assets/icon.icns "$contents/Resources/"
+cp assets/icon.icns target/release/100mscript.pack "$contents/Resources/"
 cat > "$contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -33,7 +33,7 @@ plutil -lint "$contents/Info.plist"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 cp target/release/measure "$stage/measure"
-cp assets/Blood-LICENSE.txt "$stage/"
+cp assets/Blood-LICENSE.txt assets/fonts/Inter-LICENSE licenses/geographiclib.txt licenses/zony-app.txt "$stage/"
 mkdir "$stage/examples"
 cp examples/AKO_ZACAT.txt examples/meranie_{lte,5g}.csv examples/{pokrytie,zony,frekvencie}.json "$stage/examples/"
 zip="target/dist/100mscript_${version}_macos_$(uname -m).zip"

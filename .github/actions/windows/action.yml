@@ -1,0 +1,44 @@
+name: Build and verify Windows
+description: Compile the desktop and command line programs and verify the actual portable package
+runs:
+  using: composite
+  steps:
+    - name: Check desktop and command line sources
+      shell: pwsh
+      run: |
+        blood check --frozen --offline
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        python -m unittest discover -s scripts -p 'test_*.py'
+    - name: Build Windows x64 with the offline atlas
+      shell: pwsh
+      run: python scripts/build.py desktop
+    - name: Test drag and drop with Unicode file names
+      shell: pwsh
+      run: |
+        clang -Wall -Wextra -Werror desktop/host/test_windows.c -luser32 -lshell32 -lcomctl32 -o target/test-drop.exe
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        ./target/test-drop.exe
+    - name: Verify native workflows and the embedded resources
+      shell: pwsh
+      env:
+        BLOOD_UI_FORCE_WARP: '1'
+      run: |
+        $env:MEASURE_FIXTURES = Join-Path $PWD 'target/cases'
+        $env:MEASURE_RESOURCES = Join-Path $PWD 'target/release/100mscript.exe'
+        $env:MEASURE_UI_OUT = Join-Path $PWD 'target/verified-native'
+        python tests/synthetic.py $env:MEASURE_FIXTURES
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        blood test --frozen --offline --release
+    - name: Audit the command line program going into the portable ZIP
+      shell: bash
+      run: |
+        set -euo pipefail
+        python scripts/audit_coverage.py
+        python scripts/audit_zone_outputs.py
+        python scripts/audit_exports.py --generated 20 --tracks 15
+    - name: Check both packaged programs and render two desktop views
+      shell: pwsh
+      run: |
+        python scripts/distribution.py windows
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        python scripts/smoke_package.py --screenshots

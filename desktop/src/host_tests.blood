@@ -42,10 +42,12 @@ test "drops on the map do not replace a time selection" {
     assert s.destination(win,100.0,300.0) is .None
 }
 
+@target(os: "macos", os: "windows")
 test "the native file bridge attaches to a live window and preserves rendering" {
     provide { std.sys.Host, measure.GeoMath, measure.MapMath, ui.WindowHost, WindowFiles } {
         let shots = std.os.env("MEASURE_LIVE_WINDOW") ?? ""
-        if shots != "" && (std.os.macos() || std.os.windows()) {
+        assert WindowFiles.open_pdf("https://example.invalid/test.pdf") == 0
+        if shots != "" {
             let r = ui.app.Runner.open<u8,Msg>()
             defer r.close()
             defer WindowFiles.clear()

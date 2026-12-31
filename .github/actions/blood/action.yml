@@ -5,18 +5,21 @@ runs:
   steps:
     - name: Install Blood 0.0.28
       shell: bash
-      run: python scripts/setup_blood.py --github
+      run: |
+        args=()
+        if [[ "$RUNNER_OS" == 'Linux' ]]; then args+=(--web); fi
+        python scripts/setup_blood.py --github "${args[@]}"
     - name: Locate Windows LLVM tools
       if: runner.os == 'Windows'
       shell: pwsh
       run: |
         $llvm = Join-Path $env:ProgramFiles "LLVM\bin"
-        foreach ($tool in "clang", "llvm-ar", "llvm-nm", "llvm-objcopy", "lld-link") {
+        foreach ($tool in "clang", "llvm-rc", "lld-link") {
           if (!(Test-Path "$llvm\$tool.exe")) { throw "Missing $tool in $llvm" }
         }
         "LLVM_BIN=$llvm" >> $env:GITHUB_ENV
         $llvm >> $env:GITHUB_PATH
-    - name: Install LLVM 21 for WASI
+    - name: Install LLVM 21 for Linux and WebAssembly
       if: runner.os == 'Linux'
       shell: bash
       run: |

@@ -24,16 +24,9 @@ jobs:
         with:
           python-version: "3.12"
       - uses: ./.github/actions/blood
-      - run: blood check --offline
+      - run: blood check --offline --frozen
       - run: blood lint
-      - run: blood test --release --offline
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-wasip1
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: web-wasi
+      - run: blood test --offline --frozen --release
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -41,9 +34,8 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm --prefix web ci --ignore-scripts --no-audit --no-fund
       - run: npm --prefix web run check
-      - run: cargo clippy --locked --target wasm32-wasip1 --bin measure-web --no-default-features --features web -- -D warnings
       - run: npm --prefix web run build
-      - run: cargo build --locked --no-default-features --bin measure
+      - run: python scripts/build.py native
       - run: npm --prefix web test
       - name: Install system libraries for browser tests
         run: node web/node_modules/playwright-core/cli.js install-deps chromium firefox

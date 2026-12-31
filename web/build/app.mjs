@@ -45,6 +45,7 @@ const assets = [
   'fonts/Inter-LICENSE',
   'Blood-LICENSE.txt',
   '../licenses/geographiclib.txt',
+  '../licenses/zony-app.txt',
 ]
 for (const name of assets) copyFileSync('../assets/' + name, 'dist/' + name.split('/').pop())
 const common = {

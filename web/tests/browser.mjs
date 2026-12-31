@@ -36,6 +36,7 @@ const assets = new Set([
   'InterReport-440.ttf',
   'InterReport-675.ttf',
   'geographiclib.txt',
+  'zony-app.txt',
   'Inter-LICENSE',
   'Blood-LICENSE.txt',
   'atlas/index.json',

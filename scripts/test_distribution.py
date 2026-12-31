@@ -1,11 +1,11 @@
 """Regression tests for versioning and the contents of source packages."""
 import shutil
-import subprocess
+import zipfile
 import tempfile
 import unittest
 from pathlib import Path
 
-from distribution import ROOT, bump, current
+from distribution import ROOT, VERSION_FILE, bump, current, label, package_source, source_files
 
 
 class SourcePackage(unittest.TestCase):
@@ -13,21 +13,20 @@ class SourcePackage(unittest.TestCase):
         # A local project copy may have no repository or .gitignore.
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
-            for name in ("Cargo.toml", "Cargo.lock", "build.rs", "README.md"):
-                shutil.copyfile(ROOT / name, root / name)
             required = {
-                "src/main.rs", "src/lib.rs", "src/cli.rs", "tests/regression.rs",
-                "workspace.blood", "blood/build.py", "blood/windows.rs", "blood/package.blood",
+                "README.md", "workspace.blood", "package.lock", "blood/package.blood",
                 "blood/src/measure.blood", "blood/workflow/src/navigation.blood",
                 "blood/cartography/src/atlas.blood", "web/panel/src/form.blood",
-                "scripts/setup_blood.py", "scripts/blood_reference.txt", "assets/Blood-LICENSE.txt",
+                "scripts/setup_blood.py", "scripts/build.py", "assets/Blood-LICENSE.txt",
+                "native/package.blood", "web/engine/package.blood", "desktop/package.blood",
+                "desktop/host/100mscript.manifest", "desktop/src/main.blood", "desktop/host/windows.c",
                 "assets/icon.icns", "assets/icon.ico", "assets/icon.png",
                 "assets/area.svg", "assets/route.svg", "assets/points.svg", "assets/hills.svg",
                 "assets/tunely.json", "scripts/build_tunnels.py", "docs/mapa.md",
                 *(f"assets/freemap/freemap-{n}.zip" for n in range(9)),
-                *(f"scripts/freemap/{name}.rs" for name in
+                *(f"scripts/freemap/src/{name}.blood" for name in
                   ("main", "features", "geometry", "mapsforge", "overview", "relief")),
-                "src/desktop/map/basemap/format.rs",
+                "web/src/app.tsx", "web/src/map/map.css", "web/build/app.mjs", "tests/synthetic.py",
                 "examples/meranie_lte.csv", "examples/meranie_5g.csv",
                 "examples/pokrytie.json", "examples/zony.json", "examples/frekvencie.json",
                 "examples/AKO_ZACAT.txt",
@@ -47,12 +46,11 @@ class SourcePackage(unittest.TestCase):
                 path = root / name
                 path.parent.mkdir(exist_ok=True, parents=True)
                 path.touch()
-            result = subprocess.run(
-                ["cargo", "package", "--list", "--locked", "--offline", "--allow-dirty"],
-                cwd=root, capture_output=True, encoding="utf-8", timeout=60,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            contents = {Path(p).as_posix() for p in result.stdout.splitlines()}
+            (root / VERSION_FILE).write_bytes((ROOT / VERSION_FILE).read_bytes())
+            contents = set(source_files(root))
+            package_source(root)
+            with zipfile.ZipFile(root / "target/dist" / f"100mscript_{label(root)}_source.zip") as zipped:
+                self.assertEqual(set(zipped.namelist()), contents)
             self.assertTrue(required <= contents, required - contents)
             self.assertFalse(private & contents, private & contents)
 
@@ -62,8 +60,8 @@ class Versions(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        for f in ("Cargo.toml", "Cargo.lock"):
-            shutil.copyfile(ROOT / f, self.root / f)
+        (self.root / VERSION_FILE).parent.mkdir(parents=True)
+        shutil.copyfile(ROOT / VERSION_FILE, self.root / VERSION_FILE)
 
     def test_bump(self):
         major, minor, patch = current(self.root)[0]
@@ -79,19 +77,18 @@ class Versions(unittest.TestCase):
                 bump("patch", value, self.root)
         self.assertEqual(current(self.root)[0], (10000, 23, 456))
 
-    def test_mismatch_leaves_manifest_untouched(self):
-        manifest = self.root / "Cargo.toml"
-        before = manifest.read_bytes()
-        (self.root / "Cargo.lock").write_text("")
-        with self.assertRaises(ValueError):
-            bump("patch", root=self.root)
-        self.assertEqual(manifest.read_bytes(), before)
+    def test_missing_or_duplicate_version_does_not_change_files(self):
+        manifest = self.root / VERSION_FILE
+        first = manifest.read_bytes()
+        for content in [b"", first + first, b'pub const VERSION:str = "1.1.201000"\n']:
+            manifest.write_bytes(content)
+            with self.assertRaises(ValueError):
+                bump("patch", root=self.root)
+            self.assertEqual(manifest.read_bytes(), content)
 
-    def test_dependency_versions_are_ignored_in_normalized_manifests(self):
-        manifest = self.root / "Cargo.toml"
-        dependency = '\n[dependencies.sample_library]\nversion = "1.2.3"\n'
-        with manifest.open("a", encoding="utf-8") as file:
-            file.write(dependency)
-        major, minor, patch = current(self.root)[0]
-        self.assertEqual(bump("patch", root=self.root), f"{major}.{minor}.{patch+1}")
-        self.assertTrue(manifest.read_text(encoding="utf-8").endswith(dependency))
+    def test_changes_only_the_version_even_on_windows(self):
+        manifest = self.root / VERSION_FILE
+        contents = b'namespace measure\r\npub const VERSION: str = "4.0.0"\r\n// 4.0.0\r\n'
+        manifest.write_bytes(contents)
+        self.assertEqual(bump("minor", root=self.root), "4.1.0")
+        self.assertEqual(manifest.read_bytes(), contents.replace(b"4.0.0", b"4.1.0", 1))

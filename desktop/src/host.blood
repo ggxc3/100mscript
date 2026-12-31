@@ -3,14 +3,19 @@ namespace desktop
 // Integrations missing in ui.desktop 0.0.28. Only the OS file-drop and
 // default document viewer contracts live on the other side of this ABI.
 extern service WindowFiles {
-    @target(os = "macos", os = "windows")
+    @target(os: "macos", os: "windows")
     fn attach(host:u64) -> i32 = "measure_ui_attach"
-    @target(os = "macos", os = "windows")
+    @target(os: "macos", os: "windows")
     fn paths(host:u64,mut x:f32,mut y:f32,mut data:[u8]) -> u64 = "measure_ui_paths"
-    @target(os = "macos", os = "windows")
+    @target(os: "macos", os: "windows")
     fn clear() = "measure_ui_clear"
-    @target(os = "macos", os = "windows")
+    @target(os: "macos", os: "windows")
     fn open_pdf(path:[u8]) -> i32 = "measure_ui_open_pdf"
+}
+
+fn clear_drop() needs { WindowFiles } {
+    if std.os.target() is .Linux { return }
+    WindowFiles.clear()
 }
 
 fn Desk.open_saved_pdf(s:Desk) needs { std.sys.Fs,WindowFiles } fails { measure.Problem } {
@@ -22,7 +27,7 @@ fn Desk.open_saved_pdf(s:Desk) needs { std.sys.Fs,WindowFiles } fails { measure.
     let header = [0u8;5]
     disk.read(path,0,mut header)?
     measure.require(std.bytes.eq(header,"%PDF-"),failure)?
-    if std.os.macos() || std.os.windows() {
+    if !(std.os.target() is .Linux) {
         measure.require(WindowFiles.open_pdf(path) != 0,failure)?
     } else { fail measure.Problem { message:failure } }
 }
@@ -60,7 +65,7 @@ fn Desk.dropped(mut s:Desk,w:ui.Scene<Msg>,x:f32,y:f32,paths:[str]) {
 }
 
 fn Desk.file_events(mut s:Desk,mut r:ui.app.Runner<u8,Msg>) -> bool needs { WindowFiles } {
-    if !(std.os.macos() || std.os.windows()) { return false }
+    if std.os.target() is .Linux { return false }
     let host = r.window_handle(0)
     let x = 0.0f32
     let y = 0.0f32

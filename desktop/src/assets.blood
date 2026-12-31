@@ -97,10 +97,13 @@ test "asset directory rejects gaps, duplicate names, truncated and oversized off
 }
 test "packaged desktop assets carry original vector tiles, relief, fonts and attribution" {
     provide { std.sys.Host } {
+        assert (try Resources.open("")) is .Err(_)
         if (try std.os.env("MEASURE_RESOURCES")) is .Ok(path) {
             let res = Resources.open(path)?
             assert res.index.len() > 30000
-            assert res.read("ODbL.txt")?.len() > 0
+            for name in ["ODbL.txt","Blood-LICENSE.txt","fonts/Inter-LICENSE","geographiclib.txt","zony-app.txt"] {
+                assert res.read(name)?.len() > 0
+            }
             assert res.read("fonts/InterReport-440.ttf")?.len() > 10000
             assert res.read("tunely.json")?.len() > 100
             assert res.read("8/-5/-11")?.len() > 0

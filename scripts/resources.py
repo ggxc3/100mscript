@@ -44,8 +44,13 @@ def assemble(stream):
         directory.extend(name)
         stream.write(raw)
 
-    for name in (*SYS_FILES, "ODbL.txt"):
-        data = license_text if name == "ODbL.txt" else (ASSETS / name).read_bytes()
+    extra = {
+        "ODbL.txt": license_text,
+        "geographiclib.txt": (ROOT / "licenses/geographiclib.txt").read_bytes(),
+        "zony-app.txt": (ROOT / "licenses/zony-app.txt").read_bytes(),
+    }
+    for name in (*SYS_FILES, *extra):
+        data = extra[name] if name in extra else (ASSETS / name).read_bytes()
         put(name, deflate(data), len(data), zlib.crc32(data))
     with ExitStack() as stack:
         files = {path: stack.enter_context(path.open("rb")) for path in {t[1] for t in tiles}}

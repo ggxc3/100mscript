@@ -13,8 +13,10 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+import zlib
 
-from distribution import ROOT, current
+from distribution import NOTICES, ROOT, current
+from resources import SYS_FILES, TAG
 
 
 def require(ok, message):
@@ -34,16 +36,67 @@ def pe64(path, subsystem):
         require(struct.unpack_from("<H", pe, 24 + 68)[0] == subsystem, f"Wrong subsystem in {path}")
 
 
-def embedded_freemap(desktop):
-    # Check the final executable byte for byte. A build from a checkout
-    # with missing data or a stale map should never pass the portable test.
-    with desktop.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as app:
+def embedded_freemap(path, windows):
+    # Read the final indexed asset stream independently of the writer, then
+    # compare all tiles to their uncompressed source archives.
+    with path.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as app:
+        tag, size, packed, plain, crc = struct.unpack_from("<16sIIII", app, len(app) - 32)
+        start = len(app) - 32 - packed - size
+        require(tag == TAG and (start > 0 if windows else start == 0), "Invalid asset trailer")
+        index = zlib.decompress(app[start + size:-32], -15)
+        require(len(index) == plain and zlib.crc32(index) == crc, "Damaged asset directory")
+        files = {}
+        pos = at = 0
+        while at < plain:
+            offset, length, count, checksum, n = struct.unpack_from("<IIIII", index, at)
+            at += 20
+            key = index[at:at + n].decode("utf-8")
+            at += n
+            require(offset == pos and pos + length <= size and key not in files, key)
+            files[key] = (start + pos, length, count, checksum)
+            pos += length
+        require(at == plain and pos == size, "Incomplete asset directory")
+
+        def compare(key, expected):
+            offset, length, count, checksum = files.pop(key)
+            data = zlib.decompress(app[offset:offset + length], -15)
+            require(data == expected and len(data) == count and zlib.crc32(data) == checksum, key)
+
+        licenses = set()
         for n in range(9):
-            part = ROOT / f"assets/freemap/freemap-{n}.zip"
-            require(zipfile.is_zipfile(part), f"Invalid Freemap data: {part.name}")
-            require(app.find(part.read_bytes()) >= 0, f"Missing offline map: {part.name}")
-        tunnels = (ROOT / "assets/tunely.json").read_bytes().rstrip()
-        require(tunnels and app.find(tunnels) >= 0, "Missing tunnel overlay")
+            with zipfile.ZipFile(ROOT / f"assets/freemap/freemap-{n}.zip") as archive:
+                licenses.add(archive.read("ODbL.txt"))
+                for key in archive.namelist():
+                    if key != "ODbL.txt":
+                        compare(key, archive.read(key))
+        compare("ODbL.txt", b"\n".join(sorted(licenses)))
+        for key in SYS_FILES:
+            compare(key, (ROOT / "assets" / key).read_bytes())
+        for name in NOTICES:
+            if not name.startswith("assets/"):
+                compare(Path(name).name, (ROOT / name).read_bytes())
+        require(not files, f"Unexpected packaged assets: {list(files)[:3]}")
+
+
+def screenshot_test(exe, root):
+    cwd = root / "Snímky obrazovky"
+    cwd.mkdir()
+    results = set()
+    for name, args in [("home", []), ("meranie", ["--dark", "--compact", root / "examples/meranie_lte.csv"])]:
+        output = cwd / (name + ".png")
+        env = dict(os.environ, BLOOD_UI_FORCE_WARP="1")
+        subprocess.run([exe, "--screenshot", output, *args], cwd=cwd, check=True, env=env, timeout=60)
+        data = output.read_bytes()
+        require(data.startswith(b"\x89PNG\r\n\x1a\n") and len(data) > 4000, "Empty desktop frame")
+        width, height = struct.unpack_from(">II", data, 16)
+        require(width >= 500 and height >= 350, "Incorrect window size")
+        results.add(zlib.crc32(data))
+    require(len(results) == 2, "The file selection did not change the screen")
+    for args in ([], [""], [cwd / "home.png"], [cwd / "meranie.csv"]):
+        invalid = subprocess.run([exe, "--screenshot", *args], cwd=cwd, env=env, timeout=15, capture_output=True)
+        require(invalid.returncode == 2, "Refuse a missing, invalid or existing screenshot path")
+    require(not (cwd / "meranie.csv").exists() and zlib.crc32((cwd / "home.png").read_bytes()) in results,
+            "An invalid screenshot call modified the filesystem")
 
 
 def examples(exe, root, version, wine=None):
@@ -113,7 +166,7 @@ def examples(exe, root, version, wine=None):
     require((lte["rows"], lte["matching"], lte["matching_bw"]) == (3, 0, 0), lte)
 
 
-def check(windows):
+def check(windows, screenshots=False):
     version = ".".join(map(str, current()[0]))
     kind = "windows_x64" if windows else "macos_" + platform.machine()
     path = ROOT / f"target/dist/100mscript_{version}_{kind}.zip"
@@ -121,8 +174,8 @@ def check(windows):
         root = Path(tmp)
         with zipfile.ZipFile(path) as z:
             require(z.testzip() is None, "Damaged archive")
-            require(z.read("Blood-LICENSE.txt") == (ROOT / "assets/Blood-LICENSE.txt").read_bytes(),
-                    "Blood notices missing from package")
+            for notice in NOTICES:
+                require(z.read(Path(notice).name) == (ROOT / notice).read_bytes(), f"Missing notice: {notice}")
             csv_files = {name for name in z.namelist() if name.lower().endswith(".csv")}
             require(csv_files == {"examples/meranie_lte.csv", "examples/meranie_5g.csv"},
                     "Only the two synthetic CSVs belong in a release")
@@ -144,7 +197,9 @@ def check(windows):
             subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
             desktop = app / "Contents/MacOS/100mscript"
             exe = root / "measure"
-        embedded_freemap(desktop)
+        embedded_freemap(desktop if windows else app / "Contents/Resources/100mscript.pack", windows)
+        if screenshots:
+            screenshot_test(desktop, root)
         expected = {"AKO_ZACAT.txt", "meranie_5g.csv", "meranie_lte.csv",
                     "pokrytie.json", "zony.json", "frekvencie.json"}
         require({f.name for f in (root / "examples").iterdir()} == expected, "Unexpected example set")
@@ -159,5 +214,6 @@ def check(windows):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--windows", action="store_true", help="Inspect a Windows cross-build from macOS")
+    parser.add_argument("--screenshots", action="store_true", help="Render the native app without opening a window")
     args = parser.parse_args()
-    check(args.windows or sys.platform == "win32")
+    check(args.windows or sys.platform == "win32", args.screenshots)

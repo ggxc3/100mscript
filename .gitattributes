@@ -1,0 +1,8 @@
+# Keep compiler sources, fixtures and notices byte-identical on Windows.
+* text=auto eol=lf
+*.csv -text
+*.ttf binary
+*.png binary
+*.zip binary
+*.icns binary
+*.ico binary

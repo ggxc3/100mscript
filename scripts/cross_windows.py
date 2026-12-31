@@ -1,194 +1,158 @@
 #!/usr/bin/env python3
-"""Optional local Windows x64 build from macOS using LLVM and Zig.
+"""Build a native Windows x64 release or the same targets on macOS with Zig.
 
-The primary Windows build runs natively with MSVC and the Windows SDK.
-GPUI's D3D11 renderer needs Microsoft's fxc.exe for release shaders. For a
-cross-build only, embed its HLSL and compile once per pipeline on Windows
-unless GPUI_SHADERS_DIR is supplied. All changes use a disposable copy. Neither
-the Cargo cache nor the project's manifest and lockfile are modified.
+Emit Blood's normal Windows entry point and runtime, including all native
+sources. Own the final link so both programs have the product resources and
+only the command line has a console. No installed compiler files are changed.
 """
 import argparse
-from hashlib import sha256
-import json
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 
-from distribution import ROOT, package_windows
+from distribution import ROOT, label, package_windows
+from resources import assemble
 
-TARGET = "x86_64-pc-windows-gnu"
-TOOLCHAIN = "x86_64-w64-mingw32"
-RENDERER = "gpui_renderer_d3d11"
-RENDERER_SHA = "3c4bc2f83bde9d953d20f3f9543a3133ee67281f42c0e98d90864bae07269423"
-SHADERS_SHA = "2ad091dc17a94084f160656f1bedd7fb76dbe0691e6a2908bd952cd94695b8e2"
-
-# Keep GPUI's match on module and stage. Each expansion owns its bytecode
-# for the life of the process, just as include_bytes! does in a native build.
-SHADERS = r'''
-    fn compile_shader(name: &str) -> Result<Vec<u8>> {
-        use anyhow::Context;
-        use windows::{core::PCSTR, Win32::Graphics::Direct3D::{
-            Fxc::{D3DCompile, D3DCOMPILE_OPTIMIZATION_LEVEL3}, ID3DBlob,
-        }};
-        let (module, stage) = name.rsplit_once('_').context("Invalid GPUI shader name")?;
-        let (suffix, profile) = match stage {
-            "vs" => ("vertex", c"vs_4_1"),
-            "ps" => ("fragment", c"ps_4_1"),
-            _ => anyhow::bail!("Unknown shader stage {stage}"),
-        };
-        let entry = std::ffi::CString::new(format!("{module}_{suffix}"))?;
-        let source = include_bytes!("shaders.hlsl");
-        let (mut code, mut errors): (Option<ID3DBlob>, Option<ID3DBlob>) = (None, None);
-        // All pointers refer to live inputs for the duration of D3DCompile.
-        // Copy the resulting bytecode before releasing the COM blob.
-        let status = unsafe {
-            D3DCompile(
-                source.as_ptr().cast(), source.len(), PCSTR::null(), None, None,
-                PCSTR::from_raw(entry.as_ptr().cast()), PCSTR::from_raw(profile.as_ptr().cast()),
-                D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &mut code, Some(&mut errors),
-            )
-        };
-        fn bytes(blob: &ID3DBlob) -> &[u8] {
-            // A nonempty ID3DBlob owns one contiguous buffer until release.
-            unsafe {
-                let (ptr, len) = (blob.GetBufferPointer(), blob.GetBufferSize());
-                if ptr.is_null() || len == 0 { return &[]; }
-                std::slice::from_raw_parts(ptr.cast(), len)
-            }
-        }
-        status.with_context(|| {
-            let log = errors.as_ref().map(bytes).unwrap_or_default();
-            format!("Compiling {name}: {}", String::from_utf8_lossy(log))
-        })?;
-        let blob = code.context("Empty shader from D3DCompile")?;
-        Ok(bytes(&blob).to_vec())
-    }
-
-    macro_rules! compiled_shader {
-        ($name:literal) => {{
-            static BYTECODE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-            if BYTECODE.get().is_none() {
-                let _ = BYTECODE.set(compile_shader($name)?);
-            }
-            BYTECODE.get().unwrap().as_slice()
-        }};
-    }
-
-'''
-
-# Rust passes the MSVC name for GPUI's COFF manifest and MinGW names for
-# pthreads, synchronization and the C runtime. Give Zig the corresponding
-# objects/import libraries. Strip only ELF/linker options Zig does not use.
-LINKER = r'''#!/bin/bash
-set -eu
-args=()
-for arg in "$@"; do
-    dir=${arg#-L}
-    if [[ -f "$dir/gpui.lib" ]]; then gpui="$dir/gpui.lib"; fi
-done
-for arg in "$@"; do
-    case "$arg" in
-      -lgpui) args+=("${gpui:?missing GPUI manifest}");;
-      -lsynchronization) args+=(-lapi-ms-win-core-synch-l1-2-0);;
-      -l:libpthread.a) args+=(-lpthread);;
-      -lmsvcrt) args+=(-lc);;
-      -Wl,--disable-auto-image-base|-Wl,-O1) ;;
-      *) args+=("$arg");;
-    esac
-done
-exec zig cc -target x86_64-windows-gnu "${args[@]}"
-'''
+TRIPLE = "x86_64-pc-windows-msvc"
+GUI_LIBS = ("d3d12", "dxgi", "dwrite", "dcomp", "dwmapi", "imm32", "ole32", "oleaut32",
+            "dxguid", "user32", "gdi32", "shell32", "uuid", "comctl32")
 
 
-def compiler_tools(llvm, work):
-    if not shutil.which("zig"):
-        raise SystemExit("Zig is required on PATH")
-    tools = work / "bin"
-    tools.mkdir()
-    for name in ("ar", "dlltool", "windres"):
-        source = llvm / f"llvm-{name}"
-        if not source.exists():
-            raise SystemExit(f"Missing {source}. Set --llvm-bin to your LLVM bin directory.")
-        (tools / f"{TOOLCHAIN}-{name}").symlink_to(source)
-    for name, body in [("gcc", LINKER), ("g++", '#!/bin/bash\nexec zig c++ -target x86_64-windows-gnu "$@"\n')]:
-        path = tools / f"{TOOLCHAIN}-{name}"
-        path.write_text(body)
-        path.chmod(0o755)
-    cache = ROOT / "target/cross"
-    return dict(os.environ,
-                PATH=f"{tools}:{llvm}:{os.environ['PATH']}",
-                ZIG_GLOBAL_CACHE_DIR=str(cache / "cache"),
-                ZIG_LOCAL_CACHE_DIR=str(cache / "local"),
-                CARGO_TARGET_DIR=str(ROOT / "target"),
-                CC_x86_64_pc_windows_gnu=TOOLCHAIN + "-gcc",
-                CXX_x86_64_pc_windows_gnu=TOOLCHAIN + "-g++",
-                AR_x86_64_pc_windows_gnu=TOOLCHAIN + "-ar",
-                CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=TOOLCHAIN + "-gcc")
+def metadata(folder, product):
+    number = label()
+    words = number.replace(".", ",") + ",0"
+    shutil.copyfile(ROOT / "desktop/host/100mscript.manifest", folder / "app.manifest")
+    shutil.copyfile(ROOT / "assets/icon.ico", folder / "app.ico")
+    (folder / "app.rc").write_text(f"""
+1 ICON "app.ico"
+1 24 "app.manifest"
+1 VERSIONINFO
+FILEVERSION {words}
+PRODUCTVERSION {words}
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0
+FILEOS 0x40004L
+FILETYPE 1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", "100mscript"
+      VALUE "CompanyName", "Jakub Vysocan"
+      VALUE "ProductName", "100mscript"
+      VALUE "FileVersion", "{number}"
+      VALUE "ProductVersion", "{number}"
+      VALUE "InternalName", "{product}"
+      VALUE "OriginalFilename", "{product}.exe"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END
+""", encoding="ascii")
 
 
-def copy_renderer(work):
-    metadata = json.loads(subprocess.check_output(
-        ["cargo", "metadata", "--offline", "--locked", "--format-version", "1",
-         "--filter-platform", TARGET], cwd=ROOT))
-    pkg = next((p for p in metadata["packages"] if p["name"] == RENDERER), None)
-    if not pkg or pkg["version"] != "0.3.0":
-        raise SystemExit("Review the cross-build shader adapter for this GPUI version.")
-    crate = work / pkg["name"]
-    shutil.copytree(Path(pkg["manifest_path"]).parent, crate)
-    renderer = crate / "src/directx_renderer.rs"
-    hlsl = crate / "src/shaders.hlsl"
-    if (sha256(renderer.read_bytes()).hexdigest() != RENDERER_SHA or
-            sha256(hlsl.read_bytes()).hexdigest() != SHADERS_SHA):
-        raise SystemExit("Review the cross-build shader adapter for this GPUI version.")
-    manifest = crate / "Cargo.toml"
-    # No fxc build step in this copy. The Windows SDK is still used by
-    # native builds, where the registry crate is left intact.
-    manifest.write_text(manifest.read_text().replace('build = "build.rs"', 'build = false')
-                        .replace('"Win32_Graphics_Direct3D",',
-                                 '"Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D_Fxc",'))
-    src = renderer.read_text()
-    renderer.write_text(src[:src.index("    macro_rules! compiled_shader")] + SHADERS
-                        + src[src.index("    pub(crate) fn shader_bytes("):])
-    return hlsl.read_bytes()
+def sources(folder):
+    """Use the per-package flags paired with each source by the compiler."""
+    flags = native = None
+    for line in (folder / "MANIFEST.txt").read_text(encoding="utf-8").splitlines():
+        if line.startswith("cflags: "):
+            flags = line.split()[1:]
+        elif line.startswith("native-cflags: "):
+            native = line.split()[1:]
+        elif line.startswith("native-src: "):
+            if native is None:
+                raise ValueError("Missing native build flags")
+            yield line.split()[1], native
+    if not flags or f"--target={TRIPLE}" not in flags:
+        raise ValueError("Expected Windows x64 IR")
+    for path in sorted(folder.glob("*.ll")):
+        yield path.name, flags
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--llvm-bin", type=Path, default=Path("/opt/homebrew/opt/llvm@21/bin"))
-    args = parser.parse_args()
-    llvm = args.llvm_bin.absolute()
-    out = ROOT / "target" / TARGET / "release"
-    out.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=ROOT / "target", prefix="windows-build-") as tmp:
-        work = Path(tmp)
-        env = compiler_tools(llvm, work)
-        patch = ""
-        hlsl = None
-        if not env.get("GPUI_SHADERS_DIR"):
-            hlsl = copy_renderer(work)
-            patch = f'\n[patch.crates-io]\n{RENDERER} = {{ path = "{RENDERER}" }}\n'
+def link(folder, env, gui):
+    product = "100mscript" if gui else "measure"
+    native = os.name == "nt"
+    exe = product + ".exe"
+
+    def run(*cmd):
+        subprocess.run(cmd, check=True, cwd=folder, env=env)
+
+    metadata(folder, product)
+    run("llvm-rc", "/no-preprocess", "/FO", "app.res", "app.rc")
+
+    def compile_unit(item):
+        i, (src, flags) = item
+        dst = f"{i}.obj"
+        if native:
+            run("clang", *flags, "-c", src, "-o", dst)
+        elif src.endswith(".ll"):
+            run("clang", "--target=x86_64-w64-windows-gnu", "-O3", "-march=x86-64", "-ffp-contract=off",
+                "-Wno-override-module", "-ffunction-sections", "-fdata-sections", "-c", src, "-o", dst)
         else:
-            env["GPUI_SHADERS_DIR"] = str(Path(env["GPUI_SHADERS_DIR"]).resolve(strict=True))
-        for folder in ("src", "assets", "blood", "web"):
-            (work / folder).symlink_to(ROOT / folder, target_is_directory=True)
-        for file in ("Cargo.lock", "build.rs", "workspace.blood"):
-            shutil.copyfile(ROOT / file, work / file)
-        (work / "Cargo.toml").write_text((ROOT / "Cargo.toml").read_text() + patch)
-        subprocess.run(["cargo", "build", "--release", "--offline", "--bins", "--target", TARGET],
-                       cwd=work, env=env, check=True)
-    resources = subprocess.check_output([llvm / "llvm-readobj", "--coff-resources", out / "100mscript.exe"])
-    for kind in (b"ICON", b"VERSIONINFO", b"MANIFEST"):
-        if b"Type: " + kind not in resources:
-            raise SystemExit(f"Missing Windows resource {kind}")
-    if hlsl is not None:
-        exe = out / "100mscript.exe"
-        imports = subprocess.check_output([llvm / "llvm-readobj", "--coff-imports", exe])
-        if hlsl not in exe.read_bytes() or b"D3DCompile " not in imports:
-            raise SystemExit("Missing GPUI shader source or D3DCompile import")
-    package_windows(out)
+            cflags = [f for f in flags if f.startswith(("-D", "-std=", "-W"))]
+            run("zig", "cc", "-target", "x86_64-windows-gnu", "-O2", *cflags, "-c", src, "-o", dst)
+        return dst
+
+    with ThreadPoolExecutor(max_workers=min(6, os.cpu_count() or 2)) as pool:
+        objects = list(pool.map(compile_unit, enumerate(sources(folder))))
+    libs = ["kernel32", "bcrypt", "ws2_32"]
+    if gui:
+        libs.extend(GUI_LIBS)
+    if native:
+        libs.extend(["synchronization", "legacy_stdio_definitions", "msvcrt", "ucrt", "vcruntime"])
+        sub = "windows" if gui else "console"
+        driver = ["clang", f"--target={TRIPLE}", "-fms-runtime-lib=dll", "-fuse-ld=lld",
+                  "-Wl,/Brepro", "-Wl,/NODEFAULTLIB:libcmt", "-Wl,/STACK:8388608", "-Wl,/OPT:REF",
+                  "-Wl,/OPT:SAFEICF", "-Wl,/DEBUG:NONE", "-Wl,/MANIFEST:NO", f"-Wl,/SUBSYSTEM:{sub}",
+                  "-Wl,/ENTRY:mainCRTStartup"]
+    else:
+        libs.append("api-ms-win-core-synch-l1-2-0")
+        sub = "windows" if gui else "console"
+        driver = ["zig", "cc", "-target", "x86_64-windows-gnu", "-s", "-Wl,--stack,8388608",
+                  "-Wl,--gc-sections", f"-Wl,--subsystem,{sub}"]
+    run(*driver, *objects, "app.res", *("-l" + name for name in libs), "-o", exe)
+    path = folder / exe
+    if gui:
+        # Attach once, to a freshly linked image. Distribution copies this
+        # exact file into both the standalone download and the portable ZIP.
+        with path.open("ab") as dest:
+            assemble(dest)
+    return path
+
+
+def binaries(blood, env, out, *, gui=True):
+    env = dict(env, BLOOD_CPU=env.get("BLOOD_CPU", "x86-64"))
+    if env.get("LLVM_BIN"):
+        env["PATH"] = env["LLVM_BIN"] + os.pathsep + env["PATH"]
+    if os.name != "nt":
+        env.update(ZIG_GLOBAL_CACHE_DIR=str(ROOT / "target/cross/cache"),
+                   ZIG_LOCAL_CACHE_DIR=str(ROOT / "target/cross/local"))
+    out.mkdir(parents=True, exist_ok=True)
+    for project in (["native", "desktop"] if gui else ["native"]):
+        with tempfile.TemporaryDirectory(dir=out) as tmp:
+            folder = Path(tmp) / "ir"
+            subprocess.run([blood, "build", "--release", "--frozen", "--offline", "--target", TRIPLE,
+                            "--emit", "ir", "-o", folder], cwd=ROOT / project, env=env, check=True)
+            result = link(folder, env, project == "desktop")
+            result.replace(out / result.name)
 
 
 if __name__ == "__main__":
-    main()
+    from build import environment
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--llvm-bin", type=Path)
+    args = parser.parse_args()
+    compiler, env = environment()
+    if args.llvm_bin:
+        env["LLVM_BIN"] = str(args.llvm_bin.resolve(strict=True))
+    output = ROOT / "target/x86_64-pc-windows-gnu/release"
+    binaries(compiler, env, output)
+    package_windows(output)

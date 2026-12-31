@@ -38,13 +38,19 @@ def tool(name):
     raise SystemExit(f"Missing {exe}. Install LLVM 21 with LLD.")
 
 
-def build(target):
+def environment():
     env = dict(os.environ, BLOOD_TOOLCHAIN="local", BLOOD_OFFLINE="1")
     blood = compiler()
     version = subprocess.check_output([blood, "--version"], env=env, text=True)
     if not version.startswith(f"blood {VERSION} "):
         raise SystemExit(f"Expected Blood {VERSION}, found {version}")
     subprocess.run([blood, "pkg", "fetch", "--offline", "--frozen"], cwd=ROOT, env=env, check=True)
+
+    return blood, env
+
+
+def build(target):
+    blood, env = environment()
 
     def compile_package(package, dest, flags=()):
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -53,8 +59,19 @@ def build(target):
             cwd=ROOT / package, env=env, check=True,
         )
 
-    if target in ("native", "all"):
-        compile_package("native", RELEASE / ("measure" + SUFFIX))
+    if target in ("desktop", "all", "native"):
+        gui = target == "desktop" or (target == "all" and sys.platform in ("darwin", "win32"))
+        if os.name == "nt":
+            from cross_windows import binaries
+            binaries(blood, env, RELEASE, gui=gui)
+        else:
+            compile_package("native", RELEASE / "measure")
+            if gui:
+                from resources import pack
+                compile_package("desktop", RELEASE / "100mscript")
+                pack(RELEASE / "100mscript.pack")
+    if target == "freemap":
+        compile_package("scripts/freemap", RELEASE / ("build_freemap" + SUFFIX))
     if target in ("panel", "wasm", "all"):
         env["BLOOD_WASM_LD"] = tool("wasm-ld")
         cache = ROOT / "web/.cache"
@@ -72,5 +89,5 @@ def build(target):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("target", nargs="?", choices=("native", "panel", "wasm", "all"), default="all")
+    parser.add_argument("target", nargs="?", choices=("native", "desktop", "freemap", "panel", "wasm", "all"), default="all")
     build(parser.parse_args().target)

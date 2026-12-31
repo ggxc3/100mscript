@@ -45,7 +45,7 @@ fn Inspection.reject(mut review: Inspection, cols: [str], paths: [str], r: Row, 
         RowIssue { file:paths[r.source].clone(), reason:why.clone(),
             column:if i < cols.len() { cols[i].clone() } else { "" },
             expected:expected.clone(), count:0, examples:[] }
-    },|mut issue: RowIssue| {})
+    },|mut _issue: RowIssue| {})
     let entries = review.issues.values_view_mut()
     entries[index].count += 1
     if entries[index].examples.len() < 3 {

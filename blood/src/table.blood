@@ -15,8 +15,8 @@ fn find_name(cols: [str], names: [str]) -> u64 {
 fn resolve_input(cols: [str], names: Map<str,str>, physical: bool, frequency: str) -> [u64;8] fails { Problem } {
     let labels = packed(cols)
     for i in 0..FIELD_COUNT {
-        let v = if i == RR_FREQ && physical { frequency.clone() } else { names.lookup_str(COLUMN_KEYS[i]) ?? "" }
-        let _ = labels.add(v)
+        if i == RR_FREQ && physical { let _ = labels.add(frequency) }
+        else { let _ = labels.add(names.lookup_str(COLUMN_KEYS[i]) ?? "") }
     }
     let ids = [NO_COLUMN;8]
     let status = resolve_columns(labels.data,labels.ends,yes(physical),mut ids)

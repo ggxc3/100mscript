@@ -257,6 +257,8 @@ fn run_wizard(task:u8,files:str,dir:str,shots:str)
 
 test "all seven native workflows through review, calculation, save and confirmed overwrite" {
     provide { std.sys.Host, measure.GeoMath, measure.MapMath, ui.WindowHost } {
+        let start = Desk {}
+        assert start.page == HOME && start.active.result is .None && start.busy is .None
         let files = std.os.env("MEASURE_FIXTURES") ?? ""
         if files != "" {
             let shots = std.os.env("MEASURE_UI_SHOTS") ?? ""

@@ -13,7 +13,7 @@ on:
         default: patch
         options: [patch, minor, major]
       version_override:
-        description: "Voliteľná verzia X.Y.Z vyššia ako v Cargo.toml. Má prednosť pred automatickým zvýšením."
+        description: "Voliteľná verzia X.Y.Z vyššia ako v blood/src/version.blood. Má prednosť pred automatickým zvýšením."
         type: string
         required: false
         default: ""
@@ -57,15 +57,8 @@ jobs:
         with:
           python-version: "3.12"
       - uses: ./.github/actions/blood
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: windows-2022
       - run: python scripts/distribution.py bump patch --version ${{ needs.prepare.outputs.version }}
-      - run: cargo test --locked --all-targets --all-features
-      - run: cargo build --release --locked --bins
-      - run: python scripts/distribution.py windows
-      - run: python scripts/smoke_package.py
+      - uses: ./.github/actions/windows
       - uses: actions/upload-artifact@v4
         with:
           name: 100mscript-windows-2022-${{ needs.prepare.outputs.version }}
@@ -103,7 +96,7 @@ jobs:
           python scripts/distribution.py bump patch --version "$VERSION"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Cargo.toml Cargo.lock
+          git add blood/src/version.blood
           git commit -m "Release $TAG [skip ci]"
           git tag -a "$TAG" -m "Release $TAG"
           git push --atomic origin HEAD:main "$TAG"

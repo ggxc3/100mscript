@@ -110,7 +110,7 @@ fn Atlas.visible(mut a:Atlas,area:measure.MapBox,scale:f64,dark:bool) -> FrameTi
         while x <= ranges[1] {
             let y = ranges[2]
             while y <= ranges[3] {
-                a.fetch(mut frame,z,x,y,dark) catch { _ => frame.missed += 1 }
+                if (try a.fetch(mut frame,z,x,y,dark)) is .Err(_) { frame.missed += 1 }
                 y += 1
             }
             x += 1

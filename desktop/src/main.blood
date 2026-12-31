@@ -13,22 +13,24 @@ fn shell(s:Desk,mut sh:ui.app.Shell<u8,Msg>) {
 }
 
 fn artwork(mut r:ui.app.Runner<u8,Msg>,mut s:Desk) needs { std.sys.Fs,ui.WindowHost } {
-    let pack = Resources.open(s.resources) catch { _ => {
+    let pack = Resources.open(s.resources) catch { err => {
+        s.log(err.message)
         s.problem(invalid_pack().message)
         s.art = Vec.filled(4,ui.ImageId.none())
         return
     } }
     s.credits.clear()
-    for file in ["fonts/Inter-LICENSE","Blood-LICENSE.txt","ODbL.txt"] {
+    for file in ["fonts/Inter-LICENSE","Blood-LICENSE.txt","ODbL.txt","geographiclib.txt","zony-app.txt"] {
         s.credits.push(measure.utf(pack.read(file) ?? []))
     }
     let _ = r.with_window(0) { mut sh =>
         for name in ["area","route","points","hills"] {
             let bytes = pack.read("$name.svg") ?? []
-            let tile = svg.render(bytes,if name == "hills" { 600 } else { 356 },0) catch { _ => {
+            let .Ok(tile) = try svg.render(bytes,if name == "hills" { 600 } else { 356 },0) else {
+                s.log("Ilustráciu $name.svg sa nepodarilo zobraziť.")
                 s.art.push(ui.ImageId.none())
                 continue
-            } }
+            }
             let image = sh.upload_image(tile.pixels,tile.width,tile.height)
             s.art.push(image)
         }
@@ -43,7 +45,7 @@ fn run(mut s:Desk,shot:str,jobs:std.sync.Channel<Job>,out:std.sync.Channel<Compl
     let headless = shot != ""
     let r = if headless { ui.app.Runner.open_headless<u8,Msg>(.Scale1x) } else { ui.app.Runner.open<u8,Msg>() }
     defer r.close()
-    defer { if std.os.macos() || std.os.windows() { WindowFiles.clear() } }
+    defer clear_drop()
     r.set_quit_policy(.Ask)
     let opened = false
     let frames = 0u64
@@ -52,8 +54,10 @@ fn run(mut s:Desk,shot:str,jobs:std.sync.Channel<Job>,out:std.sync.Channel<Compl
         if r.has_open_error(0) { return 2 }
         if !opened {
             artwork(mut r,mut s)
-            if !headless && (std.os.macos() || std.os.windows()) && WindowFiles.attach(r.window_handle(0)) == 0 {
-                s.log("Presúvanie súborov nie je dostupné. Použite tlačidlo Vybrať.")
+            if !(std.os.target() is .Linux) {
+                if !headless && WindowFiles.attach(r.window_handle(0)) == 0 {
+                    s.log("Presúvanie súborov nie je dostupné. Použite tlačidlo Vybrať.")
+                }
             }
             opened = true
         }
@@ -114,16 +118,21 @@ fn desktop_app(args:[str]) -> u8
     let inputs = Vec.new<str>()
     let next = false
     for arg in args {
-        if next { shot = arg.clone()
+        if next {
+            if arg == "" || !measure.has_extension(arg,"png") { std.sys.Stdio.eprintln("Za --screenshot zadajte nový súbor PNG.")
+                return 2 }
+            shot = arg.clone()
             next = false }
         else if arg == "--compact" { s.compact = true }
         else if arg == "--screenshot" { next = true }
         else if arg == "--dark" { s.dark = true }
         else { inputs.push(arg.clone()) }
     }
+    if next { std.sys.Stdio.eprintln("Za --screenshot zadajte nový súbor PNG.")
+        return 2 }
     if (try Resources.locate()) is .Ok(pack) { s.resources = pack.path }
     if shot != "" {
-        if !measure.has_extension(shot,"png") || (try disk.metadata(shot)) is .Ok(_) {
+        if (try disk.metadata(shot)) is .Ok(_) {
             std.sys.Stdio.eprintln("Snímku uložte do nového súboru PNG.")
             return 2
         }
