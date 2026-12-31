@@ -1,0 +1,116 @@
+namespace desktop
+
+@derive(Copy)
+struct CalendarPage { row:u64,field:u8,month:std.time.Date }
+
+fn calendar_day(raw:str) -> Option<std.time.Date> {
+    let c = measure.WallClock.default()
+    if measure.parse_date(raw,mut c) == 0 { return .None }
+    let time = measure.civil_second(c)
+    if time == std.i64.MIN { return .None }
+    .Some(std.time.civil_from_days(std.i64.div_floor(time,86400)))
+}
+
+fn as_date(d:std.time.Date) -> str {
+    "${measure.two_digits(d.day.to_i64())}.${measure.two_digits(d.month.to_i64())}.${d.year}"
+}
+
+fn Desk.open_calendar(mut s:Desk,row:u64,field:u8) {
+    if row >= s.active.e.cuts.len() { return }
+    if s.calendar is .Some(c) && c.row == row && c.field == field { s.calendar = .None
+        return }
+    let span = s.active.e.cuts[row]
+    let text = if field == 0 { span.from_date.clone() } else { span.to_date.clone() }
+    let d = calendar_day(text) ?? s.today
+    let month = std.time.Date { year:d.year,month:d.month,day:std.time.Day(1) }
+    s.calendar = .Some(CalendarPage { row,field,month })
+}
+fn month_view(mut v:ui.View<Msg>,p:Palette,c:CalendarPage,selection:str) {
+    let d = c.month
+    let m = ["január","február","marec","apríl","máj","jún","júl","august","september","október","november","december"]
+    let index = d.month.to_u64()-1
+    let start = match std.time.weekday(d) { .Mon => 0u64,.Tue => 1u64,.Wed => 2u64,.Thu => 3u64,.Fri => 4u64,.Sat => 5u64,.Sun => 6u64 }
+    let n = std.time.days_in_month(d.year,d.month).to_u64()
+    let b = block(mut v,p.panel,12.0,5.0)
+    v.col("calendar",b) { mut v =>
+        v.row("month",ui.Box.row(8.0)) { mut v =>
+            btn(mut v,p,"prev","‹",.Month(-1))
+            heading(mut v,p,"${m[index]} ${d.year}")
+            btn(mut v,p,"next","›",.Month(1))
+            v.space()
+            btn(mut v,p,"close","Zavrieť",.CloseDate)
+        }
+        v.row("weekday",ui.Box.row(4.0)) { mut v =>
+            for k in ["Po","Ut","St","Št","Pi","So","Ne"] { centered(mut v,k,k,p.sub,12.0) }
+        }
+        for r in 0..((n+start+6)/7) {
+            v.row_ix(r,ui.Box.row(4.0)) { mut v =>
+                for j in 0..7 {
+                    let ix = r*7+j
+                    if ix < start || ix >= n+start { v.space()
+                        continue }
+                    let num = ix-start+1
+                    let date = as_date(std.time.add_days(d,num.to_i64()-1))
+                    tab(mut v,p,"day-$num","$num",date == selection,.Day(date),true)
+                }
+            }
+        }
+    }
+}
+
+fn time_page(mut v:ui.View<Msg>,s:Desk,p:Palette) {
+    let e = s.active.e
+    title(mut v,p,"Časové intervaly","Vyberte časti merania, ktoré sa pri výpočte vynechajú. Pri úsekoch trasy vynecháme celý zasiahnutý úsek.")
+    v.row("controls",ui.Box.row(8.0)) { mut v =>
+        if e.sources.len() != 0 { button(mut v,p,"map","Vybrať na mape",.Active,.TimeMap(.None)) }
+        btn(mut v,p,"add","+  Zadať čas ručne",.AddCut)
+        v.space()
+        if e.cuts.len() > 0 { button(mut v,p,"clear","Vymazať všetky",.Plain,.ClearCuts) }
+    }
+    if e.cuts.len() == 0 {
+        note(mut v,p,"Zatiaľ sa použije celá trasa. Na mape stačí označiť začiatok a koniec vynechanej časti.")
+        return
+    }
+    toggle(mut v,p,"apply","Použiť potvrdené intervaly",!e.paused,.Paused)
+    if e.paused { warning(mut v,p,"Použije sa celá trasa. Zadané intervaly ostávajú v okne.")
+        return }
+    for i in 0..e.cuts.len() {
+        let span = e.cuts[i]
+        let confirmed = span.applied() is .Some(_)
+        let b = panel(mut v,p)
+        v.col("cut-$i",b) { mut v =>
+            v.row("header",ui.Box.row(8.0)) { mut v =>
+                heading(mut v,p,"Interval ${i+1}")
+                label(mut v,if confirmed { "Potvrdený" } else { "Nepotvrdený" },if confirmed { p.accent } else { p.warn },13.0,true)
+                v.space()
+                if e.sources.len() > 0 { btn(mut v,p,"edit","Zmeniť na mape",.TimeMap(.Some(i))) }
+                button(mut v,p,"delete","Odstrániť",.Plain,.RemoveCut(i))
+            }
+            for j in 0..2 {
+                let key = (j*2).to_u8()
+                let date = if j == 0 { span.from_date.clone() } else { span.to_date.clone() }
+                let clock = if j == 0 { span.from_time.clone() } else { span.to_time.clone() }
+                v.row("period-$j",ui.Box.row(10.0)) { mut v =>
+                    label(mut v,if j == 0 { "Od" } else { "Do" },p.ink,14.0,true)
+                    input(mut v,p,"date","DD.MM.RRRR",date,.Cut { i,k:key })
+                    btn(mut v,p,"calendar","Kalendár",.Calendar { row:i,field:key })
+                    input(mut v,p,"clock","hh:mm:ss",clock,.Cut { i,k:key+1 })
+                }
+                if s.calendar is .Some(c) && c.row == i && c.field == key { month_view(mut v,p,c,date) }
+            }
+            v.row("commit",ui.Box.row(8.0)) { mut v =>
+                note(mut v,p,"Slovenský čas · možno zadať aj milisekundy.")
+                v.space()
+                if !confirmed { btn(mut v,p,"approve","Použiť interval",.ApproveCut(i)) }
+            }
+        }
+    }
+}
+
+test "calendar uses Slovak dates, real month boundaries and a leap day" {
+    let .Some(d) = calendar_day("29.02.2024") else { assert false
+        return }
+    assert as_date(d) == "29.02.2024"
+    assert calendar_day("29.02.2025") is .None
+    assert as_date(std.time.add_days(d,1)) == "01.03.2024"
+}

@@ -1,0 +1,204 @@
+namespace desktop
+
+fn display_column(name:str,index:u64) -> str {
+    if name == "" { return "Stĺpec č. ${index+1}" }
+    let key = measure.col_key(searchable(name))
+    let help = match key {
+        "id" => "číslo miesta",
+        "zona" => "označenie zóny",
+        "usek" => "číslo úseku",
+        "zonalatitude" | "useklatitude" => "zemepisná šírka stredu",
+        "zonalongitude" | "useklongitude" => "zemepisná dĺžka stredu",
+        "riadkyvzone" => "počet riadkov v zóne",
+        "frekvencievzone" => "frekvencie v zóne",
+        "ostatnepci" => "ďalšie bunky na frekvencii",
+        "technology" | "technologia" => "technológia siete",
+        "mcc" => "kód krajiny",
+        "mnc" => "kód operátora",
+        "scope" => "druh výsledku",
+        "xsjtsk" | "ysjtsk" => "súradnica pre QGIS",
+        "latitude" | "lat" => "zemepisná šírka",
+        "longitude" | "lon" | "lng" => "zemepisná dĺžka",
+        "pci" => "identifikátor bunky",
+        "frequency" => "frekvencia",
+        "frekvenciahz" => "frekvencia v Hz",
+        "channel" | "nrarfcn" | "earfcn" | "arfcn" => "číslo kanála",
+        "5gnr" => "indikácia NR",
+        "samples" | "pocetmerani" => "počet meraní",
+        "generated" => "bez vlastného merania",
+        "outside" => "pokryté vonku",
+        "inside" => "pokryté vnútri",
+        "lteoutside" => "potvrdenie LTE vonku",
+        "lteinside" => "potvrdenie LTE vnútri",
+        "nrfromlteoutside" => "indikácia NR vonku",
+        "nrfromlteinside" => "indikácia NR vnútri",
+        "date" => "dátum",
+        "time" => "čas",
+        "source" | "zdrojovysubor" => "zdrojový súbor",
+        "row" | "originalexcelrow" => "pôvodný riadok",
+        "powercolumn" => "zdroj výkonu",
+        "sinrcolumn" => "zdroj kvality",
+        "powerthreshold" => "prah výkonu",
+        "sinrthreshold" => "prah kvality",
+        "antennadb" => "korekcia antény",
+        "buildingdb" => "útlm budovy",
+        "usesinr" => "kontrola kvality",
+        "pocetobyv" | "residents" => "počet obyvateľov",
+        "kodobec" => "kód obce",
+        "networksmeasured" => "merané siete",
+        "networksoutside" => "vyhovujúce siete vonku",
+        "networksinside" => "vyhovujúce siete vnútri",
+        "zones" => "hodnotené miesta",
+        "missing" => "bez merania",
+        "outsideuncovered" => "nepokryté vonku",
+        "insideuncovered" => "nepokryté vnútri",
+        "outsidepercent" => "pokrytie vonku v %",
+        "insidepercent" => "pokrytie vnútri v %",
+        "residentsoutside" => "obyvatelia pokrytí vonku",
+        "residentsinside" => "obyvatelia pokrytí vnútri",
+        "residentsoutsideuncovered" => "nepokrytí vonku",
+        "residentsinsideuncovered" => "nepokrytí vnútri",
+        "residentsoutsidepercent" => "obyvatelia vonku v %",
+        "residentsinsidepercent" => "obyvatelia vnútri v %",
+        "operatorsedi" => "zhoda stredu pásma",
+        "operatorsedibw" => "zhoda celého pásma",
+        "route" => "číslo trasy",
+        "routesegment" => "úsek na trase",
+        _ => if key.ends_with("rsrp") { "výkon signálu" } else if key.ends_with("sinr") && key != "usesinr" { "kvalita signálu" } else { return name.clone() }
+    }
+    "$name  ·  $help"
+}
+
+fn Projection.valid(p:Projection,headers:[measure.CsvHeader]) -> bool {
+    for i in 0..headers.len() {
+        if p.columns(headers[i]).len() > 0 && p.selected(i,headers[i]) == 0 { return false }
+    }
+    true
+}
+fn Finished.save_label(r:Finished) -> str {
+    if workflow.protocol(r.task) { return "Uložiť protokol XLSX" }
+    if !workflow.coverage(r.task) { return "Uložiť oba súbory" }
+    match r.csv.scope { 1 => "Uložiť CSV s najlepšou sieťou", 2 => "Uložiť obe hodnotenia",_ => "Uložiť CSV po operátoroch" }
+}
+fn export_scope(mut v:ui.View<Msg>,p:Palette,r:Finished) {
+    let c = r.csv
+    let stats = r.data.summary.clone()
+    stats.exported_rows = 0
+    stats.generated_rows = 0
+    stats.count_csv(c.scope)
+    let b = panel(mut v,p)
+    v.col("scope",b) { mut v =>
+        v.row("caption",ui.Box { align:.Center }) { mut v =>
+            heading(mut v,p,"Ako zoskupiť výsledky v oboch CSV?")
+            v.space()
+            note(mut v,p,"Riadky v podrobnom CSV · ${count(stats.exported_rows)}")
+        }
+        v.row("choices",ui.Box.row(6.0)) { mut v =>
+            for i in 0..3 {
+                tab(mut v,p,"mode-$i",SCOPE_NAMES[i],c.scope.to_u64() == i,.CsvScope(i.to_u8()),true)
+            }
+        }
+        let unit = if r.task == workflow.STATIONS { "každé stanovište" } else if r.segmented() { "každý úsek" } else { "každú zónu" }
+        let description = match c.scope {
+            1 => "Za $unit a technológiu sa uloží celý riadok jednej siete. Rozhoduje pokrytie vonku a vnútri, pri zhode sila signálu.",
+            2 => "Najlepší riadok sa v súbore objaví aj medzi samostatnými operátormi. Rozlíšite ich podľa stĺpca Scope. Obyvateľov nesčítavajte cez siete.",
+            _ => "Uložia sa všetci operátori v pôvodnom formáte. Každý má vlastné riadky v podrobnom CSV aj v súhrne."
+        }
+        note(mut v,p,description)
+        if c.manual {
+            v.row("manual",ui.Box { align:.Center,gap:6.0 }) { mut v =>
+                note(mut v,p,"Ručný výber zostane aj pri zmene mapy.")
+                v.space()
+                button(mut v,p,"restore","Použiť návrh podľa mapy",.Link,.CsvAuto)
+            }
+        } else { note(mut v,p,if c.suggested == 1 { "Predvolené podľa mapy · Aspoň jedna sieť" } else { "Predvolené · Operátori samostatne" }) }
+    }
+}
+
+fn output_columns(mut v:ui.View<Msg>,p:Palette,r:Finished,i:u64) {
+    let c = r.csv
+    let names = c.columns(r.headers[i])
+    if names.len() == 0 { note(mut v,p,"Súbor neobsahuje stĺpce ani výsledné riadky.")
+        return }
+    let n = c.selected(i,r.headers[i])
+    let open = c.open == .Some(i)
+    v.row("columns",ui.Box { align:.Center }) { mut v =>
+        label(mut v,"Stĺpce v CSV · $n z ${names.len()}",p.ink,14.0,true)
+        v.space()
+        btn(mut v,p,"toggle",if open { "Zavrieť výber" } else { "Vybrať stĺpce" },.CsvOpen(i))
+    }
+    if n == 0 { warning(mut v,p,"Vyberte aspoň jeden stĺpec, aby sa dal súbor uložiť.") }
+    else if c.scope == 2 && c.hidden[i].contains("Scope") {
+        warning(mut v,p,"Ponechajte stĺpec Scope, aby ste rozlíšili najlepšiu sieť od samostatných riadkov operátorov.")
+    }
+    if !open { return }
+    note(mut v,p,"Do CSV sa uložia iba zaškrtnuté stĺpce s pôvodnými názvami. Výpočet a mapa ostanú rovnaké.")
+    if i == 0 && r.data.map.signals.len() > 0 {
+        let signal = ""
+        for name in r.data.map.signals { if signal != "" { signal.push(", ") }
+            signal.push(name) }
+        note(mut v,p,"Zvolené stĺpce signálu · $signal")
+    }
+    v.row("quick",ui.Box { gap:8.0,align:.Center }) { mut v =>
+        input(mut v,p,"search","Nájsť stĺpec",c.search,.Csv)
+        btn(mut v,p,"all","Všetky",.CsvQuick { i,kind:0 })
+        btn(mut v,p,"basic","Základné",.CsvQuick { i,kind:1 })
+        btn(mut v,p,"none","Žiadne",.CsvQuick { i,kind:2 })
+    }
+    let q = searchable(c.search)
+    let matches = 0u64
+    v.scroll("checks",ui.Box { h:fixed(224.0),gap:3.0 }) { mut v =>
+        for j in 0..names.len() {
+            let name = names[j]
+            let text = display_column(name,j)
+            if q != "" && !searchable(text).contains(q) { continue }
+            matches += 1
+            tick(mut v,p,"column-$j",text,!c.hidden[i].contains(name),.CsvColumn { i,name:name.clone() })
+        }
+        if matches == 0 { note(mut v,p,"Nenašiel sa žiadny stĺpec. Skúste kratší názov.") }
+    }
+}
+
+fn output_page(mut v:ui.View<Msg>,s:Desk,p:Palette) {
+    let .Some(r) = s.active.result else { return }
+    let report = workflow.protocol(r.task)
+    let signals = !report && workflow.coverage(r.task)
+    if report { title(mut v,p,"Kam uložiť protokol?","Vyplnenú kópiu XLSX uložíme vedľa prvého merania. Môžete zmeniť názov aj priečinok. Pôvodná šablóna zostane zachovaná.") }
+    else if signals { title(mut v,p,"Export výsledkov do CSV","Export zahŕňa celý výpočet vrátane miest mimo výrezu mapy. Exteriér a interiér majú samostatné stĺpce.") }
+    else { title(mut v,p,"Kam uložiť výsledky?","Oba súbory CSV uložíme vedľa prvého merania. Môžete zmeniť priečinok aj názvy súborov.") }
+    if !s.current { warning(mut v,p,"Ukladáte posledný dokončený výpočet. Neskoršie zmeny v ňom nie sú zahrnuté.") }
+    let f = s.active.e.fields
+    let paths = r.paths(f)
+    if s.collisions.len() > 0 {
+        let b = block(mut v,p.amber)
+        v.col("replace",b) { mut v =>
+            heading(mut v,p,"Tieto súbory už existujú")
+            warning(mut v,p,"Pred prepísaním overte ich názvy alebo zmeňte priečinok.")
+            for i in 0..s.collisions.len() { if s.collisions[i].id != "" { note(mut v,p,paths[i]) } }
+            v.row("actions",ui.Box.row(8.0)) { mut v =>
+                btn(mut v,p,"no","Zmeniť názvy",.Dismiss)
+                button(mut v,p,"yes","Prepísať a uložiť",.Danger,.Save(true))
+            }
+        }
+    }
+    if signals { export_scope(mut v,p,r) }
+    v.row("locations",ui.Box { gap:10.0,align:.Center }) { mut v =>
+        btn(mut v,p,"folder",if report { "Vybrať priečinok" } else { "Vybrať priečinok pre všetky" },.Request(.Folder))
+        button(mut v,p,"reset",if report { "Obnoviť cestu" } else { "Obnoviť cesty" },.Link,.DefaultPaths)
+    }
+    for i in 0..paths.len() {
+        let b = panel(mut v,p)
+        v.col("file-$i",b) { mut v =>
+            let path = paths[i]
+            let key = r.output_key(i)
+            heading(mut v,p,r.title(i))
+            v.row("path",ui.Box { gap:8.0,align:.Center }) { mut v =>
+                input(mut v,p,"path-$i",path,f.get(key),.Field(key))
+                btn(mut v,p,"pick","Vybrať…",.Request(.Output(i)))
+                button(mut v,p,"copy","Kopírovať",.Plain,.Request(.Copy(path.clone())))
+            }
+            note(mut v,p,path)
+            if !report { output_columns(mut v,p,r,i) }
+        }
+    }
+}

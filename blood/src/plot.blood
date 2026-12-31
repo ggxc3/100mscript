@@ -259,6 +259,18 @@ fn raw_observations(path:str,q:std.json.Cursor) -> str needs { Files,GeoMath } f
     let encoding = q.str_or("encoding","auto") ?? "auto"
     let source = q.str_or("tech","") ?? ""
     let names = request_field<Map<str,str>>(q,"names") ?? Map.new<str,str>()
+    let (info,vals) = raw_track(path,encoding,source,names)?
+    let at = 0u64
+    while at < vals.len() {
+        let end = std.num.min(at+8192*12,vals.len())
+        Files.points(vals[at..end])
+        at = end
+    }
+    std.json.encode(info)
+}
+
+pub fn raw_track(path:str,encoding:str,source:str,names:Map<str,str>) -> (Observed,Vec<f64>)
+        needs { Files,GeoMath } fails { Problem } {
     require(source.len() == 0 || slug(tech_code(source)) == source,"Neznáma technológia merania.")?
     let rows = Vec.new<Row>()
     let progress = FileProgress.default()
@@ -304,12 +316,6 @@ fn raw_observations(path:str,q:std.json.Cursor) -> str needs { Files,GeoMath } f
     for i in 0..fixes.len() {
         vals[12*i+2] = heading_angle(Heading { east:fixes[i].east,north:fixes[i].north })
     }
-    let at = 0u64
-    while at < vals.len() {
-        let end = std.num.min(at+8192*12,vals.len())
-        Files.points(vals[at..end])
-        at = end
-    }
-    std.json.encode(Observed { tech:label,power:if cols[4] < schema.columns.len() { schema.columns[cols[4]].clone() } else { "" },
-        frequency:if cols[7] < schema.columns.len() { schema.columns[cols[7]].clone() } else { "" },size:fixes.len(),skipped })
+    (Observed { tech:label,power:if cols[4] < schema.columns.len() { schema.columns[cols[4]].clone() } else { "" },
+        frequency:if cols[7] < schema.columns.len() { schema.columns[cols[7]].clone() } else { "" },size:fixes.len(),skipped },vals)
 }

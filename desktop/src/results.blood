@@ -1,0 +1,342 @@
+namespace desktop
+
+fn pct(x:f64) -> str { "${measure.pdf_decimal(x)} %" }
+fn maybe_pct(x:Option<f64>) -> str { if x is .Some(n) { pct(n) } else { "—" } }
+fn fraction(n:u64,total:u64) -> str {
+    if total == 0 { return "—" }
+    "${count(n)} / ${count(total)}  ·  ${pct(100.0*n.to_f64()/total.to_f64())}"
+}
+
+fn Finished.segmented(r:Finished) -> bool {
+    (r.task == workflow.COVERAGE || r.task == workflow.ZONES) && r.data.config.zone_mode == "segments"
+}
+fn Finished.unit(r:Finished) -> str {
+    if workflow.mode(r.task) == workflow.STATIONS { "stanovíšť" }
+    else if r.segmented() { "úsekov" } else { "zón" }
+}
+fn Finished.layer_for(r:Finished,mcc:str,mnc:str,technology:str) -> Option<u64> {
+    for i in 0..r.data.map.layers.len() {
+        let .Some(l) = r.data.map.layers.get_view(i) else { continue }
+        if l.mcc == mcc && l.mnc == mnc && (technology == "" || l.technology == technology) { return .Some(i) }
+    }
+    .None
+}
+fn Finished.caption(r:Finished) -> str {
+    if workflow.protocol(r.task) && r.saved.len() > 0 { return "Protokol je uložený" }
+    match r.task {
+        workflow.REPORT_AREA => "Protokol obce je pripravený",
+        workflow.REPORT_STATIONS => "Protokol stanovíšť je pripravený",
+        workflow.AREA => "Pokrytie územia",
+        workflow.STATIONS => "Pokrytie stanovíšť",
+        workflow.COVERAGE => if r.segmented() { "Pokrytie trasy" } else { "Pokrytie štvorcov" },
+        workflow.ZONES => "Pôvodné zóny",
+        _ => "Frekvencie LTE + 5G"
+    }
+}
+
+fn result_row(mut v:ui.View<Msg>,p:Palette,key:str,cells:[str],header:bool = false,link:Option<u64> = .None,left:u64 = 1) {
+    let press = link is .Some(_)
+    let style = v.style(ui.Style { bg:if header { .Some(p.panel) } else { .None },
+        hover_bg:if press { .Some(p.tint) } else { .None },radius:6.0 })
+    v.row(key,ui.Box { style,align:.Center,gap:6.0,pad:ui.Insets.xy(8.0,8.0) }) { mut v =>
+        for i in 0..cells.len() {
+            let ink = if header { p.sub } else if press && i == 0 { p.accent } else { p.ink }
+            let st = v.style(ui.Style { color:.Some(ink),font:font(if header { 12.5 } else { 13.5 },i == 0 || !header && i == 1),
+                text_align:if i >= left { .Some(.Right) } else { .None } })
+            let width = if left == 3 && i == 0 { fixed(52.0) } else if left == 3 && i == 1 { fixed(78.0) }
+                else if left == 3 && i == 2 { fixed(82.0) } else if i == 0 { fixed(if p.small { 150.0 } else { 188.0 }) } else { ui.Sizing.Fill }
+            v.text_box("col-$i",cells[i],width,.Hug,st)
+        }
+        if press { arrow(mut v,"arrow",p.accent) }
+        else if left == 1 { v.spacer("end",fixed(14.0),fixed(10.0)) }
+    }
+    if link is .Some(i) { v.on_click(.Layer(i)) }
+}
+
+fn breakdown(mut v:ui.View<Msg>,p:Palette,r:Finished) {
+    let summary = r.data.summary
+    if summary.exported_rows == 0 {
+        heading(mut v,p,"Bez výsledných meraní")
+        note(mut v,p,"Skontrolujte GPS, RSRP, mapovanie a nastavené časové výrezy. Výstupy neobsahujú dátové riadky.")
+        return
+    }
+    let b = panel(mut v,p,12.0,4.0)
+    v.col("breakdown",b) { mut v =>
+        if r.task == workflow.FREQUENCIES {
+            heading(mut v,p,"Kontrola operátora")
+            let off = if r.data.config.filter_paths is .Some(filters) { filters.len() == 0 } else { true }
+            if off { note(mut v,p,"Filtre boli vypnuté.") }
+            else { result_row(mut v,p,"head",["Sieť","Riadky","Stred","Aj okraje","Zhoda s BW"],true) }
+            for i in 0..summary.frequency_stats.len() {
+                let f = summary.frequency_stats[i]
+                let name = std.text.upper(f.technology)
+                if off { note(mut v,p,"$name · ${count(f.rows)}") }
+                else {
+                    let rate = if f.rows > 0 { pct(100.0*f.matching_bw.to_f64()/f.rows.to_f64()) } else { "—" }
+                    result_row(mut v,p,"freq-$i",[name,count(f.rows),count(f.matching),count(f.matching_bw),rate])
+                }
+            }
+        } else {
+            heading(mut v,p,"Pokrytie podľa operátora")
+            result_row(mut v,p,"head",["MCC / MNC","Spolu","Vyhovuje","Nevyhovuje","Podiel"],true)
+            for i in 0..summary.operator_stats.len() {
+                let o = summary.operator_stats[i]
+                let n = o.good+o.bad
+                let rate = if n > 0 { pct(100.0*o.good.to_f64()/n.to_f64()) } else { "—" }
+                result_row(mut v,p,"op-$i",[measure.pdf_operator(o.mcc,o.mnc).replace("\n","   "),count(n),count(o.good),count(o.bad),rate],
+                    false,r.layer_for(o.mcc,o.mnc,""))
+            }
+        }
+    }
+}
+
+@derive(Copy)
+struct Metric { good:u64, rate:f64, people:u64, portion:Option<f64> }
+fn metric(t:measure.CoverageTotals,inside:bool) -> Metric {
+    if inside { Metric { good:t.inside,rate:t.inside_percent,people:t.residents_inside,portion:t.residents_inside_percent } }
+    else { Metric { good:t.outside,rate:t.outside_percent,people:t.residents_outside,portion:t.residents_outside_percent } }
+}
+fn residents(mut v:ui.View<Msg>,p:Palette,m:Metric,t:measure.CoverageTotals) {
+    if m.portion is .Some(rate) {
+        note(mut v,p,"Pokrytí obyvatelia · ${count(m.people)} z ${count(t.residents)} (${pct(rate)})")
+    }
+}
+fn municipalities(mut v:ui.View<Msg>,p:Palette,r:Finished,tech:str) {
+    let towns = r.data.summary.municipal_coverage
+    let ids = Vec.new<u64>()
+    for i in 0..towns.len() { if towns[i].totals.technology == tech { ids.push(i) } }
+    if ids.len() == 0 { return }
+    if ids.len() == 1 {
+        note(mut v,p,"Kód obce · ${towns[ids[0]].code}")
+        return
+    }
+    let start = std.num.min(r.town_page,(ids.len()-1)/6)*6
+    let end = std.num.min(start+6,ids.len())
+    v.row("town-header",ui.Box { align:.Center,gap:8.0 }) { mut v =>
+        label(mut v,"Obce · ${start+1} až $end z ${ids.len()}",p.sub,13.0,true)
+        v.space()
+        if start > 0 { btn(mut v,p,"prev","←",.TownPage(start/6-1)) }
+        if end < ids.len() { btn(mut v,p,"next","→",.TownPage(start/6+1)) }
+    }
+    for i in start..end {
+        let town = towns[ids[i]]
+        let m = metric(town.totals,r.indoor)
+        let people = if town.totals.residents == 0 { "bez obyvateľov" } else { "${fraction(m.people,town.totals.residents)} obyv." }
+        note(mut v,p,"${town.code}      ${fraction(m.good,town.totals.zones)} zón      $people")
+    }
+}
+fn total_row(mut v:ui.View<Msg>,p:Palette,r:Finished,t:measure.CoverageTotals,i:u64) {
+    let m = metric(t,r.indoor)
+    let b = block(mut v,p.tint,14.0,6.0)
+    v.col("all-$i",b) { mut v =>
+        v.row("metric",ui.Box { align:.Center,gap:14.0 }) { mut v =>
+            v.col("legend",ui.Box.col(4.0)) { mut v =>
+                label(mut v,"Aspoň jedna sieť · ${t.technology}",p.ink,16.0,true)
+                note(mut v,p,"${count(m.good)} z ${count(t.zones)} ${r.unit()}")
+            }
+            label(mut v,pct(m.rate),p.accent,24.0,true)
+            if r.layer_for("","",t.technology) is .Some(index) { btn(mut v,p,"map","Na mape",.Layer(index)) }
+        }
+        residents(mut v,p,m,t)
+        municipalities(mut v,p,r,t.technology)
+    }
+}
+fn comparison(mut v:ui.View<Msg>,p:Palette,r:Finished) {
+    let summary = r.data.summary
+    v.row("environment",ui.Box { align:.Center,gap:6.0 }) { mut v =>
+        heading(mut v,p,"Počet ${r.unit()} · ${count(summary.unique_zones)}")
+        v.space()
+        tab(mut v,p,"outside","Vonku",!r.indoor,.Indoor(false))
+        tab(mut v,p,"inside","Vnútri",r.indoor,.Indoor(true))
+    }
+    let entries = summary.coverage_stats
+    let i = 0u64
+    let group = 0u64
+    while i < entries.len() {
+        let tech = entries[i].totals.technology
+        let end = i+1
+        while end < entries.len() && entries[end].totals.technology == tech { end += 1 }
+        if group < summary.overall_coverage.len() { total_row(mut v,p,r,summary.overall_coverage[group],group) }
+        let b = panel(mut v,p,11.0,5.0)
+        v.col("operators-$group",b) { mut v =>
+            result_row(mut v,p,"heading",[tech.clone(),"Pokrytie","Pokryté","Nevyhoveli","Bez meraní"],true)
+            let absent = ""
+            let people = false
+            for j in i..end {
+                let row = entries[j]
+                let a = row.mcc.to_u64()
+                let code = row.mnc.to_u64()
+                let t = row.totals
+                let m = metric(t,r.indoor)
+                let name = network(a,code)
+                let empty = t.zones == t.missing
+                if empty {
+                    if absent != "" { absent.push(", ") }
+                    absent.push(name)
+                }
+                let bad = t.zones-std.num.min(t.zones,m.good+t.missing)
+                let rate = if empty { "Bez meraní" } else { pct(m.rate) }
+                result_row(mut v,p,"op-$j",[name,rate,count(m.good),count(bad),count(t.missing)],false,r.layer_for("$a","$code",tech))
+                if t.residents > 0 { people = true
+                    residents(mut v,p,m,t) }
+                if j+1 < end { line(mut v,"line-$j",p) }
+            }
+            if absent != "" { note(mut v,p,"Bez priradených meraní · $absent. Počítajú sa ako nepokryté. Silu signálu nepoznáme.") }
+            if !people && workflow.mode(r.task) == workflow.AREA { note(mut v,p,"V hodnotených zónach je nulový počet obyvateľov. Podiel pokrytých obyvateľov sa nedá určiť.") }
+        }
+        group += 1
+        i = end
+    }
+}
+
+fn saved_line(mut v:ui.View<Msg>,p:Palette,key:str,path:str,name:str) {
+    let b = block(mut v,p.panel)
+    v.row(key,ui.Box { align:.Center,..b }) { mut v =>
+        v.col("location",ui.Box.col(5.0)) { mut v =>
+            label(mut v,"✓  $name",p.accent,14.0,true)
+            note(mut v,p,path)
+        }
+        btn(mut v,p,"copy","Kopírovať cestu",.Request(.Copy(path.clone())))
+        btn(mut v,p,"reveal","Zobraziť v priečinku",.Request(.Reveal(path.clone())))
+    }
+}
+fn protocol_preview(mut v:ui.View<Msg>,p:Palette,r:Finished) {
+    let o = r.data.config.coverage
+    let db = o.db
+    let area = r.task == workflow.REPORT_AREA
+    let nsa = !area && o.technology == "5g_nsa"
+    let note_text = if db { "DB · Nepokryté zóny a obyvatelia vnútri budov" }
+        else if area { "Podiel pokrytých zón a obyvateľov" }
+        else if r.data.summary.unique_zones > 5 { "Prvých päť stanovíšť. V zošite sú všetky vyhodnotené miesta." }
+        else { "Každý riadok v Exceli obsahuje výsledky všetkých sietí daného miesta." }
+    let h:Vec<str> = if db { ["Riadok","Tabuľka","Sieť","Zóny","Obyvatelia"] }
+        else if area { ["Riadok","Tabuľka","Sieť","Zóny vonku","Zóny vnútri","Obyv. vonku","Obyv. vnútri"] }
+        else { ["Riadok","Miesto","Sieť","RSRP (dBm)","SINR (dB)","MHz"] }
+    if nsa { h.push("NR") }
+    let b = panel(mut v,p,11.0,6.0)
+    v.col("workbook-table",b) { mut v =>
+        heading(mut v,p,"Ukážka zápisu do Excelu")
+        note(mut v,p,note_text)
+        result_row(mut v,p,"head",h,true,.None,3)
+        let empty = false
+        let absent = false
+        for i in 0..r.data.map.workbook_rows.len() {
+            let item = r.data.map.workbook_rows[i]
+            let cells = Vec.new<str>()
+            if item is .Area { row,stats } {
+                let t = stats.totals
+                if t.residents == 0 { absent = true }
+                let name = network(stats.mcc.to_u64(),stats.mnc.to_u64())
+                cells = ["$row",t.technology.clone(),name]
+                if db {
+                    cells.push(fraction(t.zones-t.inside,t.zones))
+                    cells.push(fraction(t.residents-t.residents_inside,t.residents))
+                } else {
+                    cells.push(pct(t.outside_percent))
+                    cells.push(pct(t.inside_percent))
+                    cells.push(maybe_pct(t.residents_outside_percent))
+                    cells.push(maybe_pct(t.residents_inside_percent))
+                }
+            } else if item is .Station { row,station,network,measured,power,quality,mhz,nr } {
+                if station > 5 { continue }
+                if !measured { empty = true }
+                let name = desktop.network(network[0].to_u64(),network[1].to_u64())
+                let q = if quality is .Some(x) { measure.pdf_decimal(x) } else { "—" }
+                cells = ["$row","$station",name,measure.pdf_decimal(power),q,measure.pdf_decimal(mhz)]
+                if nsa { cells.push(if nr == .Some(true) { "Áno" } else if nr == .Some(false) { "Nie" } else { "—" }) }
+            }
+            result_row(mut v,p,"item-$i",cells,false,.None,3)
+        }
+        if empty { note(mut v,p,"Na miestach bez merania sa použili náhradné hodnoty.") }
+        if absent { note(mut v,p,"Pomlčka označuje neurčený podiel pri nulovom počte obyvateľov.") }
+    }
+}
+
+fn details(mut v:ui.View<Msg>,p:Palette,r:Finished) {
+    let a = r.data.summary
+    let c = r.data.config
+    let b = block(mut v,p.panel)
+    v.col("metrics",b) { mut v =>
+        if workflow.protocol(r.task) {
+            let extra = c.coverage.lte.input_file_paths.len()+c.coverage.gsm.input_file_paths.len()
+            label(mut v,"Hlavné merania · ${c.input_file_paths.len()}    Doplnkové merania · $extra    Počet ${r.unit()} · ${count(a.unique_zones)}",p.ink,14.0,true)
+        } else {
+            label(mut v,"Počet ${r.unit()} v CSV · ${count(a.exported_zones)}     Operátori · ${a.unique_operators}     Riadky v CSV · ${count(a.exported_rows)}",p.ink,14.0,true)
+            if a.generated_rows > 0 { note(mut v,p,"Doplnené riadky · ${count(a.generated_rows)}") }
+        }
+        if a.diagnostics is .Some(d) {
+            note(mut v,p,"Načítané riadky · ${count(d.read)}    Neplatné riadky · ${count(d.invalid)}")
+            if d.outside_grid > 0 { note(mut v,p,"Mimo mriežky · ${count(d.outside_grid)}") }
+            if d.outside_municipality > 0 { note(mut v,p,"Mimo obce · ${count(d.outside_municipality)}") }
+            if d.outside_radius > 0 { note(mut v,p,"Mimo polomeru · ${count(d.outside_radius)}") }
+            if d.missing_anchor > 0 { note(mut v,p,"Chýbajúca poloha · ${count(d.missing_anchor)}") }
+        }
+        if a.corrected_mnc > 0 { note(mut v,p,"Opravené MNC · ${count(a.corrected_mnc)}") }
+        if c.time_windows.len() > 0 { note(mut v,p,"Časové intervaly · ${c.time_windows.len()}") }
+        if a.excluded_measurements > 0 { note(mut v,p,"Vyradené merania · ${count(a.excluded_measurements)}") }
+        if a.excluded_zones > 0 { note(mut v,p,"Vyradené zóny alebo úseky · ${count(a.excluded_zones)}") }
+        if a.coverage_percent is .Some(coverage) { note(mut v,p,"Pokrytie mriežky · ${pct(coverage)}") }
+        heading(mut v,p,"Čas jednotlivých krokov")
+        let previous = 0u64
+        for i in 0..r.phases.len() {
+            let phase = r.phases[i]
+            v.row("phase-$i",ui.Box.row(6.0)) { mut v =>
+                note(mut v,p,phase.name)
+                v.space()
+                note(mut v,p,"${seconds(phase.elapsed-previous)} s")
+            }
+            previous = phase.elapsed
+        }
+    }
+    v.row("options",ui.Box.row(8.0)) { mut v =>
+        btn(mut v,p,"again",if workflow.protocol(r.task) { "Späť k podkladom" } else { "Späť k meraniam" },.Go(FILES))
+        btn(mut v,p,"preset","Zapamätať parametre",.Request(.Preset { remove:false }))
+        btn(mut v,p,"tech","Denník",.Go(LOG))
+    }
+}
+fn results_page(mut v:ui.View<Msg>,s:Desk,p:Palette) {
+    let .Some(r) = s.active.result else { title(mut v,p,"Zatiaľ bez výsledkov.","")
+        return }
+    let c = r.data.config
+    let a = r.data.summary
+    let report = workflow.protocol(r.task)
+    v.row("intro",ui.Box { gap:8.0,align:.Center }) { mut v =>
+        title(mut v,p,r.caption(),make_preset(c).caption())
+        if r.data.map.layers.len() > 0 { button(mut v,p,"map","Zobraziť mapu",.Main,.Go(MAP)) }
+    }
+    if !s.current { warning(mut v,p,"Zobrazujete posledný dokončený výpočet. Pre aktuálne vstupy a nastavenia zopakujte kontrolu dát a výpočet.") }
+    if report {
+        let o = c.coverage
+        let b = block(mut v,p.panel)
+        v.col("workbook",b) { mut v =>
+            heading(mut v,p,if r.task == workflow.REPORT_STATIONS { "Počet stanovíšť · ${count(a.unique_zones)}" }
+                else if o.municipality != "" { o.municipality.clone() } else { "Obec bez názvu" })
+            note(mut v,p,"Šablóna · ${base(o.template_path)}")
+            if r.saved.len() == 0 { note(mut v,p,"Po kliknutí na Uložiť protokol si zvolíte názov a priečinok pre kópiu XLSX.") }
+        }
+    }
+    if workflow.coverage(r.task) { comparison(mut v,p,r) } else { breakdown(mut v,p,r) }
+    if r.warnings {
+        let b = block(mut v,p.amber)
+        v.row("warning",ui.Box { align:.Center,..b }) { mut v =>
+            warning(mut v,p,"Pri výpočte ste pokračovali s upozorneniami.")
+            v.space()
+            if s.current { btn(mut v,p,"verify","Skontrolovať dáta",.Go(REVIEW)) }
+        }
+    }
+    if a.diagnostics is .Some(d) {
+        if d.longest_empty_range is .Some(span) && span.len() >= 2 {
+            note(mut v,p,"Úseky bez meraní pre všetky siete · ${count(d.empty_segments)}. Najdlhšia medzera · ${span[0]} až ${span[1]}. Započítali sa ako nepokryté.")
+        }
+        for msg in d.warnings { warning(mut v,p,msg) }
+    }
+    for i in 0..r.saved.len() { saved_line(mut v,p,"saved-$i",r.saved[i],r.title(i)) }
+    if report { protocol_preview(mut v,p,r) }
+    v.row("info",ui.Box { align:.Center,gap:12.0 }) { mut v =>
+        button(mut v,p,"details",if r.details { "Skryť podrobnosti" } else { "Podrobnosti výpočtu" },.Link,.Details)
+        v.space()
+        note(mut v,p,"Vypočítané za ${seconds(r.elapsed)} s")
+        label(mut v,if r.saved.len() == 0 { "Zatiaľ neuložené" } else { "Uložené" },if r.saved.len() == 0 { p.sub } else { p.accent },13.0,true)
+    }
+    if r.details { details(mut v,p,r) }
+}

@@ -15,9 +15,9 @@ OUT = ROOT / "web" / "dist" / "atlas"
 LIMIT = 1024 * 1024
 
 
-def pack():
-    OUT.mkdir(exist_ok=True, parents=True)
-    index, chunks, tiles = {}, [], []
+def sources():
+    """Identify original raw DEFLATE ranges for both native and web builds."""
+    tiles = []
     licenses = set()
     for part in range(9):
         name = SRC / f"freemap-{part}.zip"
@@ -34,8 +34,15 @@ def pack():
                 # Group neighbouring tiles at all levels of detail.
                 step = (64, 8, 2, 1, 2, 16, 16, 16, 64)[level]
                 order = (level not in (0, 5, 8), x * step // 8, y * step // 8, level, x, y)
-                tiles.append((order, name, item.filename, item.header_offset + 30 + n + extra, item.compress_size))
-    (OUT / "ODbL.txt").write_bytes(b"\n".join(sorted(licenses)))
+                tiles.append((order, name, item.filename, item.header_offset + 30 + n + extra, item.compress_size, item.file_size, item.CRC))
+    return sorted(tiles), b"\n".join(sorted(licenses))
+
+
+def pack():
+    OUT.mkdir(exist_ok=True, parents=True)
+    index, chunks = {}, []
+    tiles, license_text = sources()
+    (OUT / "ODbL.txt").write_bytes(license_text)
     files = {path: path.open("rb") for path in SRC.glob("freemap-*.zip")}
 
     def flush(buf):
@@ -47,7 +54,7 @@ def pack():
         chunks.append([name, len(buf)])
 
     block = bytearray()
-    for order, path, key, start, length in sorted(tiles):
+    for _, path, key, start, length, _, _ in tiles:
         if len(block) + length > LIMIT:
             flush(block)
             block.clear()

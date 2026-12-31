@@ -1,0 +1,224 @@
+namespace desktop
+
+// Exercise the real keyed controls rather than invoking the workflow from
+// outside the application. This also runs without a display on CI.
+fn test_draw(s:Desk,mut v:ui.View<Msg>) { draw(0,s,mut v) }
+fn test_on(mut s:Desk,move msg:Msg,move cmds:ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut s,move msg,mut cmds)
+    cmds
+}
+fn activate(mut s:Desk,id:ui.Id) {
+    let w = ui.Scene.open<Msg>(2048,990.0,640.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s,mut sh,ui.OutlineText {},test_draw)
+    w.input_with(mut s,.Activate { id },test_draw,test_on)
+}
+fn main_key() -> ui.Id { ui.key("app").child("main") }
+fn page_key(i:u8) -> ui.Id { main_key().child("page-$i") }
+fn footer_key(k:str) -> ui.Id { main_key().child("footer").child(k) }
+fn select_task(mut s:Desk,task:u8) {
+    let id = page_key(HOME)
+    let area = if task < workflow.COVERAGE { id.child("standard") }
+        else { id.child("groups").child(if workflow.protocol(task) { "reports" } else { "measurements" }) }
+    activate(mut s,area.child("task-$task"))
+    assert s.page == FILES && s.active.e.task == task
+}
+test "native controls open every task, theme and help in a compact window" {
+    for i in 0..7 {
+        let s = Desk {}
+        select_task(mut s,i.to_u8())
+        activate(mut s,main_key().child("tools").child("theme"))
+        assert s.dark
+        activate(mut s,main_key().child("tools").child("help"))
+        assert s.page == HELP
+        activate(mut s,footer_key("back"))
+        assert s.page == FILES && s.active.e.task == i.to_u8()
+        activate(mut s,footer_key("review"))
+        assert s.error != "" && s.page == FILES
+    }
+}
+test "removing a slow source discards its pending preview and late replies" {
+    let s = Desk {}
+    s.choose(workflow.COVERAGE)
+    s.attach(.Main,["bad.sqc"])
+    assert s.busy is .Some(_)
+    s.handle(.Remove { role:.Main,all:true,one:"" })?
+    assert s.busy is .None && s.next is .None
+    s.receive(Completed { id:1,reply:.Failure { message:"unrelated" } })
+    assert s.error == "" && s.active.e.sources.len() == 0
+}
+test "comparison of network counts is pinned to the original files and settings" {
+    let repair = Repair { before:Filters {}, key:"settings",path:"op.txt",old_count:1,stats:[],
+        inputs:["drive.csv","grid.csv"],versions:["1","2"] }
+    let v = Verified { key:"settings",inputs:["drive.csv","op.txt","grid.csv"],versions:["1","3","2"],
+        report:measure.Review.default(),cache:.None }
+    assert repair.valid(v)
+    v.key = "other"
+    assert !repair.valid(v)
+    v.key = "settings"
+    v.versions[0] = "4"
+    assert !repair.valid(v)
+}
+test "output column descriptions and empty choices are specific to each file" {
+    let h = [measure.CsvHeader { simple:["SS-RSRP","MCC"],extended:[] },measure.CsvHeader.default()]
+    let c = Projection {}
+    assert c.valid(h)
+    assert display_column("SS-RSRP",0).contains("výkon")
+    assert display_column("MNC",0).contains("operátora")
+    c.quick(0,h[0],[],2)
+    assert !c.valid(h)
+    c.toggle(0,"SS-RSRP")
+    assert c.valid(h)
+}
+
+// Feed a worker response through the same token checks and progress queue
+// used by the window. One synchronous round trip keeps the tests deterministic.
+fn drain(mut s:Desk) needs { std.sys.Fs,measure.GeoMath } {
+    let events = std.sync.Channel.unbounded<Progress>()
+    let active = std.sync.Atomic.new<u64>(0)
+    while s.next.take() is .Some(job) {
+        active.store(job.id,.Release)
+        let id = job.id
+        let reply = execute(move job,active,events)
+        loop {
+            let .Ok(event) = events.try_recv() else { break }
+            s.progress(move event)
+        }
+        s.receive(Completed { id,reply })
+    }
+    let _ = std.sync.Atomic.into_inner(move active)
+    std.sync.Channel.release(move events)
+}
+
+fn checkpoint(mut s:Desk,dir:str,key:str) needs { std.sys.Fs,ui.WindowHost } {
+    if dir == "" { return }
+    let r = ui.app.Runner.open_headless<u8,Msg>(.Scale1x)
+    defer r.close()
+    s.art.clear()
+    for i in 0..4 {
+        r.wake_now()
+        r.invalidate_all()
+        let ok = r.next(mut s,shell,draw,update)
+        assert ok
+        if i == 0 { artwork(mut r,mut s) }
+    }
+    let success = false
+    let _ = r.with_window(0) { mut sh => success = sh.screenshot(std.path.join(dir,"$key.png")) }
+    assert success
+    s.art.clear()
+}
+
+fn run_wizard(task:u8,files:str,dir:str,shots:str)
+        needs { std.sys.Fs,std.sys.Env,measure.GeoMath,ui.WindowHost,std.sys.Stdio } fails { measure.Problem,std.sys.IoError } {
+    let s = Desk { resources:std.os.env("MEASURE_RESOURCES") ?? "",compact:task%2 == 0,dark:task == 4 }
+    select_task(mut s,task)
+    let protocol = workflow.protocol(task)
+    if protocol { activate(mut s,page_key(FILES).child("technology").child("tech-3"))
+        assert s.active.e.tech == measure.NSA }
+    let file = if protocol || task == 1 { "station.sqc" } else { "lte.csv" }
+    s.attach(.Main,[std.path.join(files,file)])
+    if workflow.mode(task) == workflow.AREA { s.attach(.Grid,[std.path.join(files,"grid.csv")]) }
+    if protocol {
+        let template = if task == workflow.REPORT_AREA { "area.xlsx" } else { "points.xlsx" }
+        s.attach(.Template,[std.path.join(files,template)])
+        s.active.e.fields.set("radius","100")
+        s.active.e.fields.set("building","10")
+        if task == workflow.REPORT_AREA {
+            s.attach(.Gsm,[std.path.join(files,"gsm.csv")])
+            s.active.e.fields.set("place","Skúšobná obec")
+            s.active.e.fields.set("power0","-98")
+        }
+    }
+    drain(mut s)
+    checkpoint(mut s,shots,"files-$task")
+    activate(mut s,footer_key("review"))
+    drain(mut s)
+    if s.error != "" { std.sys.Stdio.eprintln("Task $task · ${s.error}") }
+    checkpoint(mut s,shots,"review-$task")
+    assert s.checked && s.page == REVIEW
+    if task == workflow.STATIONS {
+        assert if s.active.checked is .Some(v) { v.report.blocked is .Some(_) } else { false }
+        s.edit(.Field("radius"),"100")
+        activate(mut s,footer_key("review"))
+        drain(mut s)
+        assert s.checked && !s.accepted
+    }
+    if s.active.checked is .Some(v) && v.report.blocked is .Some(problem) { std.sys.Stdio.eprintln("Task $task · $problem") }
+    activate(mut s,footer_key("accept"))
+    assert s.accepted && s.page == SETTINGS
+    checkpoint(mut s,shots,"settings-$task")
+    activate(mut s,footer_key("start"))
+    drain(mut s)
+    if s.error != "" { std.sys.Stdio.eprintln("Start $task · ${s.error}") }
+    assert s.current && s.page == RESULTS && s.unsaved()
+    if s.active.result is .Some(r) {
+        assert r.data.files.len() == (if protocol { 1 } else { 2 })
+        assert r.data.map.layers.len() > 0
+        if protocol { assert r.data.map.workbook_rows.len() > 0 }
+        if task == 1 { assert r.data.summary.frequency_stats.len() == 2 }
+    }
+    checkpoint(mut s,shots,"result-$task")
+    if task >= 2 {
+        activate(mut s,page_key(RESULTS).child("environment").child("inside"))
+        assert if s.active.result is .Some(r) { r.indoor } else { false }
+    }
+    activate(mut s,footer_key("output"))
+    assert s.page == OUTPUT
+    if task == 2 {
+        activate(mut s,page_key(OUTPUT).child("scope").child("choices").child("mode-1"))
+        assert if s.active.result is .Some(r) { r.csv.scope == 1 } else { false }
+    }
+    let targets = Vec.new<str>()
+    if s.active.result is .Some(r) {
+        for i in 0..r.data.files.len() {
+            let filename = if protocol { "protocol-$task.xlsx" } else { "measure-$task-$i.csv" }
+            let target = std.path.join(dir,filename)
+            s.active.e.fields.set(r.output_key(i),target)
+            measure.require((try disk.metadata(target)) is .Err(_),"Vyberte nový priečinok pre test.")?
+            targets.push(target)
+        }
+    }
+    checkpoint(mut s,shots,"export-$task")
+    if task == 0 {
+        activate(mut s,page_key(OUTPUT).child("file-0").child("columns").child("toggle"))
+        assert if s.active.result is .Some(r) { r.csv.open == .Some(0) } else { false }
+        checkpoint(mut s,shots,"picker")
+    }
+    activate(mut s,footer_key("save"))
+    drain(mut s)
+    if s.error != "" { std.sys.Stdio.eprintln("Save $task · ${s.error}") }
+    assert s.page == RESULTS && !s.unsaved()
+    for file in targets { assert std.sys.Fs.read(file)?.len() > 0 }
+    activate(mut s,footer_key("output"))
+    activate(mut s,footer_key("save"))
+    drain(mut s)
+    assert s.page == OUTPUT && s.collisions.len() == targets.len()
+    activate(mut s,page_key(OUTPUT).child("replace").child("actions").child("yes"))
+    drain(mut s)
+    assert s.page == RESULTS && s.collisions.len() == 0
+    if protocol {
+        s.navigate(FILES)
+        activate(mut s,page_key(FILES).child("technology").child("tech-1"))
+        assert s.active.e.fields.value("template") == "" && s.active.checked is .None
+        assert s.active.result is .Some(_) && s.active.e.sources.len() == 1 && !s.current
+    }
+}
+
+test "all seven native workflows through review, calculation, save and confirmed overwrite" {
+    provide { std.sys.Host, measure.GeoMath, ui.WindowHost } {
+        let files = std.os.env("MEASURE_FIXTURES") ?? ""
+        if files != "" {
+            let shots = std.os.env("MEASURE_UI_SHOTS") ?? ""
+            let output = std.os.env("MEASURE_UI_OUT") ?? ""
+            if shots != "" { std.sys.Fs.make_dir_all(shots)? }
+            if output == "" {
+                let _ = std.r#test.with_temp_dir("measure-ui") { dir => {
+                    for i in 0..7 { run_wizard(i.to_u8(),files,dir,shots)? }
+                } }?
+            } else {
+                std.sys.Fs.make_dir_all(output)?
+                for i in 0..7 { run_wizard(i.to_u8(),files,output,shots)? }
+            }
+        }
+    }
+}

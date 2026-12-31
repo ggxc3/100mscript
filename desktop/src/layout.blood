@@ -1,0 +1,210 @@
+namespace desktop
+
+fn rail(mut v:ui.View<Msg>,s:Desk,p:Palette) {
+    let width = if p.small { 220.0f32 } else { 258.0f32 }
+    let pad = if p.small { 20.0f32 } else { 30.0f32 }
+    let current = s.step()
+    let e = s.active.e
+    let report = e.protocol()
+    let warned = if s.active.checked is .Some(r) { r.report.needs_confirmation } else { false }
+    let titles = ["Výber úlohy",if current == HOME || report { "Podklady" } else { "Súbory" },"Kontrola dát","Nastavenia",
+        if current == HOME { "Výstup" } else if report { "Protokol" } else { "Výsledky" }]
+    let descriptions = [
+        if current == HOME { "Čo chcete vytvoriť?" } else { e.name() },
+        if current == HOME { "Podľa vybranej úlohy" } else if report { "Merania a šablóna" } else { "Merania a podklady" },
+        if warned { "S upozorneniami" } else if s.checked { "Skontrolované" } else if s.active.checked is .Some(_) { "Treba skontrolovať" } else { "Priradenie sietí" },
+        if e.task == workflow.FREQUENCIES { "Frekvencie a pásma" } else if p.small { "Prahy signálu" } else { "Podmienky pokrytia" },
+        if current == HOME { "CSV alebo XLSX" } else if !s.current && s.active.result is .Some(_) { "Predošlý výpočet" }
+        else if s.active.unsaved() { "Na uloženie" } else if report { "Šablóna XLSX" } else { "Mapa a CSV" }
+    ]
+    let visited = s.active.checked is .Some(_)
+    let available = [true,current >= FILES || e.sources.len() > 0,visited || current >= REVIEW,s.accepted || current >= SETTINGS,s.active.result is .Some(_)]
+    let finished = [current != HOME || e.sources.len() > 0,visited && e.missing() is .None,s.accepted,s.current,s.current]
+    v.col("rail",ui.Box { w:fixed(width),h:.Fill,style:v.style(ui.Style { bg:.Some(p.rail) }) }) { mut v =>
+        v.spacer("top",.Fill,fixed(if p.small { 22.0 } else { 34.0 }))
+        v.row("brand",ui.Box { align:.Center,gap:11.0,pad:ui.Insets.xy(pad,0.0) }) { mut v =>
+            v.row("bars",ui.Box { w:.Hug,h:fixed(26.0),gap:3.0,align:.Center }) { mut v =>
+                let heights = [10.0f32,16.0,24.0,19.0,12.0]
+                for i in 0..5 {
+                    let style = v.style(ui.Style { bg:.Some(if i == 4 { p.accent.with_alpha(0.45) } else { p.accent }),radius:2.0 })
+                    v.rect("bar-$i",ui.Box { w:fixed(4.0),h:fixed(heights[i]),style })
+                }
+            }
+            v.row("name",ui.Box { w:.Hug,align:.Baseline }) { mut v =>
+                label(mut v,"100m",p.ink,21.0,true)
+                label(mut v,"script",p.ink,21.0)
+            }
+        }
+        v.on_click(.Go(ABOUT))
+        v.spacer("group",.Fill,fixed(if p.small { 28.0 } else { 44.0 }))
+        v.col("steps",ui.Box { pad:ui.Insets.xy(pad-6.0,0.0) }) { mut v =>
+            v.row("category",ui.Box { pad:ui.Insets.xy(6.0,0.0) }) { mut v =>
+                let name = if current == HOME { "VÝBER ÚLOHY" } else if report { "PROTOKOLY" } else { "ZÓNY A MERANIA" }
+                label(mut v,name,p.sub,11.5,true)
+            }
+            v.spacer("gap",.Fill,fixed(12.0))
+            for i in 0..5 {
+                let on = i == current.to_u64()
+                let done = finished[i] && !on
+                let color = if on || done { p.accent } else { p.sub }
+                let row = v.style(ui.Style { radius:8.0,hover_bg:if available[i] { .Some(p.tint) } else { .None } })
+                v.row("step-$i",ui.Box { style:row,gap:12.0,align:.Center,min_h:48.0,pad:ui.Insets.xy(6.0,4.0) }) { mut v =>
+                    let circle = v.style(ui.Style { bg:.Some(if on { p.accent } else { p.rail }),radius:16.0,
+                        border_w:1.0,border:.Some(if on || done { p.accent } else { p.muted }) })
+                    v.row("number",ui.Box { style:circle,w:fixed(32.0),h:fixed(32.0),align:.Center,justify:.Center }) { mut v =>
+                        label(mut v,if done { "✓" } else { "${i+1}" },if on { p.white } else { color },14.0,true)
+                    }
+                    v.col("labels",ui.Box.col(4.0)) { mut v =>
+                        label(mut v,titles[i],color,14.5,on)
+                        label(mut v,descriptions[i],p.sub,12.0)
+                    }
+                }
+                if available[i] { v.on_click(.Go(i.to_u8())) }
+                if i < 4 {
+                    v.row("stem-$i",ui.Box { pad:ui.Insets.xy(22.0,0.0) }) { mut v =>
+                        let style = v.style(ui.Style { bg:.Some(p.muted) })
+                        v.rect("stem",ui.Box { w:fixed(1.0),h:fixed(if p.small { 10.0 } else { 22.0 }),style })
+                    }
+                }
+            }
+        }
+        v.space()
+        if s.art.len() >= 4 { v.image("hills",ui.Size { w:width,h:width*0.7 },s.art[3]) }
+    }
+    v.rect("divider",ui.Box { w:fixed(1.0),h:.Fill,style:v.style(ui.Style { bg:.Some(p.line) }) })
+}
+
+fn toolbar(mut v:ui.View<Msg>,s:Desk,p:Palette) {
+    let pad = if p.small { 20.0f32 } else { 34.0f32 }
+    v.row("tools",ui.Box { h:fixed(if p.small { 53.0 } else { 65.0 }),pad:ui.Insets.xy(pad,0.0),align:.Center,gap:8.0 }) { mut v =>
+        label(mut v,"Krok ${s.step()+1} z 5",p.sub,14.0,true)
+        if s.page != HOME && s.active.e.sources.len() > 0 { label(mut v,"·  ${s.active.e.name()}",p.sub,14.0) }
+        v.space()
+        if s.started() { button(mut v,p,"new","Nová úloha",.Plain,.Go(RESET)) }
+        button(mut v,p,"help","ⓘ  Potrebujem poradiť",.Plain,.Go(HELP))
+        v.rect("divide",ui.Box { w:fixed(1.0),h:fixed(20.0),style:v.style(ui.Style { bg:.Some(p.line) }) })
+        button(mut v,p,"theme",if s.dark { "☀" } else { "☾" },.Plain,.Theme)
+        button(mut v,p,"log","☷",.Plain,.Go(LOG))
+    }
+    line(mut v,"toolbar-edge",p)
+}
+
+fn banner(mut v:ui.View<Msg>,p:Palette,message:str,bad:bool) {
+    let b = block(mut v,if bad { p.amber } else { p.panel })
+    v.row(if bad { "error" } else { "notice" },ui.Box { align:.Center,..b }) { mut v =>
+        let color = if bad { p.error } else { p.sub }
+        label(mut v,if bad { "!" } else { "ⓘ" },color,17.0,true)
+        v.col("details",ui.Box.col(4.0)) { mut v => label(mut v,message,color,14.0) }
+        button(mut v,p,"clear","×",.Plain,.Dismiss)
+    }
+}
+
+fn chooser(mut v:ui.View<Msg>,c:Chooser,p:Palette) {
+    title(mut v,p,c.title,"Názvy sú prebraté z načítaného súboru.")
+    input(mut v,p,"query","Hľadať stĺpec",c.query,.Search)
+    let q = searchable(c.query)
+    if c.empty { tab(mut v,p,"empty","Bez výberu",c.current == "",.Pick(""),true) }
+    for i in 0..c.options.len() {
+        let name = c.options[i]
+        if q != "" && !searchable(name).contains(q) { continue }
+        tab(mut v,p,"entry-$i",name,name == c.current,.Pick(name.clone()),true)
+    }
+}
+
+fn page(mut v:ui.View<Msg>,s:Desk,p:Palette) {
+    if s.chooser is .Some(c) { chooser(mut v,c,p)
+        return }
+    if s.error != "" { banner(mut v,p,s.error,true) }
+    else if s.notice != "" { banner(mut v,p,s.notice,false) }
+    if s.busy is .Some(job) {
+        let b = block(mut v,p.tint)
+        v.col("progress",b) { mut v =>
+            v.row("row",ui.Box.row(10.0)) { mut v =>
+                label(mut v,"${job.phase} · ${job.percent} %",p.accent,14.5,true)
+                v.space()
+                note(mut v,p,"${seconds(s.clock-job.start)} s")
+                btn(mut v,p,"cancel","Zrušiť",.Cancel)
+            }
+            if job.path != "" { note(mut v,p,base(job.path)) }
+        }
+    }
+    match s.page {
+        HOME => welcome(mut v,s,p),
+        FILES => file_page(mut v,s,p),
+        MAPPING => mapping_page(mut v,s,p),
+        HELP => help_page(mut v,s,p),
+        ABOUT => about_page(mut v,s,p),
+        LOG => log_page(mut v,s,p),
+        RESET => reset_page(mut v,s,p),
+        OUTPUT => output_page(mut v,s,p),
+        RESULTS => results_page(mut v,s,p),
+        REVIEW => review_page(mut v,s,p),
+        SETTINGS => settings_page(mut v,s,p),
+        TIME => time_page(mut v,s,p),
+        RULES => filter_page(mut v,s,p),
+        _ => title(mut v,p,s.active.e.name(),"")
+    }
+}
+
+fn footer(mut v:ui.View<Msg>,s:Desk,p:Palette) {
+    line(mut v,"footer-edge",p)
+    v.row("footer",ui.Box { gap:10.0,align:.Center,h:fixed(if p.small { 60.0 } else { 73.0 }),
+        pad:ui.Insets.xy(if p.small { 20.0 } else { 34.0 },0.0) }) { mut v =>
+        button(mut v,p,"back","←  Späť",.Plain,.Back)
+        v.space()
+        if s.chooser is .None {
+            let ready = s.busy is .None
+            let kind = if ready { Kind.Main } else { Kind.Off }
+            match s.page {
+                MAPPING | RULES | TIME => button(mut v,p,"confirm","Skontrolovať dáta",kind,.Review),
+                FILES => button(mut v,p,"review","Skontrolovať dáta  →",kind,.Review),
+                REVIEW => {
+                    if s.checked && s.active.checked is .Some(report) {
+                        if report.report.blocked is .None {
+                            button(mut v,p,"accept",if report.report.needs_confirmation { "Rozumiem, pokračovať" } else { "Pokračovať na nastavenia  →" },kind,.Accept)
+                        } else { btn(mut v,p,"inputs","Upraviť podklady",.Go(FILES)) }
+                    } else { button(mut v,p,"review","Skontrolovať znova",kind,.Review) }
+                },
+                SETTINGS => button(mut v,p,"start",if s.active.e.protocol() { "Pripraviť protokol  →" } else { "Spustiť výpočet  →" },kind,.Start),
+                RESULTS => { if s.active.result is .Some(_) {
+                    btn(mut v,p,"pdf","Protokol PDF",.Go(PDF))
+                    button(mut v,p,"output",if s.active.e.protocol() { "Uložiť protokol" } else { "Uložiť výsledky" },kind,.Go(OUTPUT))
+                } },
+                OUTPUT => { if s.active.result is .Some(r) && s.collisions.len() == 0 {
+                    button(mut v,p,"save",r.save_label(),if r.csv.valid(r.headers) { kind } else { .Off },.Save(false))
+                } },
+                _ => {}
+            }
+        }
+    }
+}
+
+fn draw(id:u8,s:Desk,mut v:ui.View<Msg>) {
+    let width = v.width()
+    let height = v.height()
+    let p = colors(s.dark,width < 1120.0 || height < 760.0)
+    let rail_w = if p.small { 221.0f32 } else { 259.0f32 }
+    let frame = v.style(ui.Style { bg:.Some(p.bg) })
+    v.row("app",ui.Box { style:frame,h:.Fill }) { mut v =>
+        v.key(.Char { ch:'q' },ui.Mods { cmd:true },.Close)
+        v.key(.Char { ch:'o' },ui.Mods { cmd:true },.Request(.Pick(.Main)))
+        v.key(.Char { ch:'l' },ui.Mods { cmd:true },.Go(LOG))
+        v.key(.Enter,ui.Mods { cmd:true },.Continue)
+        v.key(.Escape,ui.Mods {},if s.busy is .Some(_) { .Cancel } else { .Back })
+        rail(mut v,s,p)
+        v.col("main",ui.Box { h:.Fill }) { mut v =>
+            toolbar(mut v,s,p)
+            let home = s.page == HOME
+            let pad = if p.small { 20.0f32 } else { 38.0f32 }
+            let w = std.num.min(if home { 780.0f32 } else { 980.0f32 },width-rail_w-2.0*pad)
+            let top = if home { std.num.max(16.0f32,(height-(if p.small { 500.0f32 } else { 603.0f32 }))*0.38) } else { pad }
+            let margin = (width-rail_w-w)/2.0
+            let inset = ui.Insets { left:margin,right:margin,top,bottom:pad }
+            let page_id = if s.chooser is .Some(_) { "choose" } else { "page-${s.page}" }
+            v.scroll(page_id,ui.Box { h:.Fill,pad:inset,gap:if p.small { 12.0 } else { 18.0 } }) { mut v =>
+                page(mut v,s,p)
+            }
+            if !home { footer(mut v,s,p) }
+        }
+    }
+}

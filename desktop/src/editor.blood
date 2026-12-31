@@ -1,0 +1,179 @@
+namespace desktop
+
+// Editable parameters are kept as text until validation. Hidden values from
+// another technology never become requirements for the active calculation.
+const TASKS: [str;5] = ["zones","frequencies","coverage","area","points"]
+const TECHS: [str;4] = ["gsm","lte","5g_sa","5g_nsa"]
+const MODES: [str;3] = ["segments","center","original"]
+const TASK_NAMES: [str;7] = ["Zóny","Frekvencie","Pokrytie trasy","Pokrytie obce","Stanovištia",
+    "Protokol obce","Protokol stanovíšť"]
+
+@derive(Copy, Eq)
+enum Role { Main, Lte, Gsm, Nsa, Rules, Grid, Template }
+
+fn role_label(role:Role) -> str {
+    match role {
+        .Main => "Merania", .Lte => "Merania LTE", .Gsm => "Merania GSM", .Nsa => "NSA LTE",
+        .Rules => "Filtre TXT", .Grid => "Mriežka UTM 34N", .Template => "Šablóna protokolu XLSX"
+    }
+}
+
+fn base(path:str) -> str { std.path.file_name(path) ?? path.clone() }
+
+fn text_in(list:[str],name:str) -> bool {
+    for s in list { if s == name { return true } }
+    false
+}
+
+fn num_or_none(x:f64) -> Option<f64> { if std.f64.is_finite(x) { .Some(x) } else { .None } }
+
+struct Fields { values:Map<str,str> = Map.new<str,str>() }
+fn Fields.get(f:Fields,key:str) -> str {
+    if f.values.lookup_str(key) is .Some(v) { return v.clone() }
+    match key {
+        "size" => "100",
+        "power" | "power0" | "power1" | "power2" | "power3" => "-110",
+        "quality" | "quality0" | "quality1" | "quality2" | "quality3" => "-5",
+        "tolerance" => "1000", "bw0" | "bw1" | "antenna" | "building" => "0",
+        "radius" => "1,5", _ => ""
+    }
+}
+fn Fields.set(mut f:Fields,key:str,value:str) { f.values.insert(key.clone(),value.clone()) }
+fn Fields.value(f:Fields,key:str) -> str { measure.trimmed(f.get(key)) }
+
+struct Source {
+    path:str, encoding:str = "auto", technology:str = "", frequency:str = "", plmn:str = "",
+    schemas:Vec<measure.Schema> = [], active:u64 = 0, version:str = "", error:str = "", selected:bool = false
+}
+
+fn Source.find(s:Source,tech:str) -> Option<u64> {
+    for i in 0..s.schemas.len() { if s.schemas[i].technology == tech { return .Some(i) } }
+    .None
+}
+
+fn Source.use_schema(mut s:Source,move schemas:Vec<measure.Schema>) {
+    s.schemas = schemas
+    s.active = 0
+    s.error = ""
+    if s.schemas.len() == 0 { s.error = "Súbor neobsahuje merania."
+        return }
+    let schema = s.schemas[0]
+    if measure.is_sqc(s.path) {
+        if s.technology == "" || s.schemas.len() == 1 { s.technology = if s.schemas.len() > 1 { "both" } else { schema.technology.clone() } }
+        return
+    }
+    if !text_in(schema.columns,s.plmn) { s.plmn = "" }
+    if !text_in(schema.columns,s.frequency) {
+        let options = Vec.new<str>()
+        for col in schema.columns {
+            let k = measure.col_key(col)
+            if k == "frequency" || k == "ssref" { options.push(col.clone()) }
+        }
+        s.frequency = if options.len() == 1 { options[0].clone() } else { "" }
+    }
+    if s.technology == "" && (schema.technology == "lte" || schema.technology == "5g") { s.technology = schema.technology.clone() }
+}
+
+fn Source.use_scanner(mut s:Source,task:u8,tech:u8) {
+    if s.schemas.len() == 0 || !measure.is_sqc(s.path) { return }
+    let key = match measure.editor_scanner(task,tech,s.technology) { 0 => "gsm",1 => "lte",_ => "5g" }
+    s.active = s.find(key) ?? s.schemas.len()
+    s.error = if s.active < s.schemas.len() { "" } else { match key {
+        "gsm" => "SQC obsahuje záznamy skenerov LTE alebo 5G. Pre GSM vyberte samostatné CSV.",
+        "lte" => "V tomto SQC chýba LTE. Vyberte 5G alebo iné meranie.",
+        _ => "V tomto SQC chýba 5G NR. Vyberte LTE alebo iné meranie."
+    } }
+}
+
+fn Source.for_mapping(s:Source,kind:u64) -> Option<view measure.Schema> from { s } {
+    let i = s.active
+    if kind == 1 || kind == 2 {
+        let wanted = if kind == 1 { "lte" } else { "5g" }
+        if s.technology != wanted && s.technology != "both" { return .None }
+        if measure.is_sqc(s.path) { i = s.find(wanted) ?? return .None }
+    }
+    s.schemas.get_view(i)
+}
+
+fn Source.add_frequency(s:Source,index:u64,mut c:measure.Config) fails { measure.Problem } {
+    if measure.is_sqc(s.path) {
+        for entry in s.schemas {
+            if s.technology != "both" && entry.technology != s.technology { continue }
+            let lte = entry.technology == "lte"
+            let freq = if lte { "Frequency" } else { "SSRef" }
+            let map = c.frequency_column_mappings.get(entry.technology) ?? Map.new<str,str>()
+            let _ = measure.resolve_input(entry.columns,map,true,freq)?
+            c.frequency_inputs.push(measure.FrequencyInput { file_path:s.path.clone(),technology:entry.technology.clone(),
+                frequency_column:freq })
+        }
+        return
+    }
+    measure.require(s.technology == "lte" || s.technology == "5g","Vyberte LTE alebo 5G pri súbore č. $index.")?
+    measure.require(s.frequency.len() > 0,"Vyberte frekvenciu v Hz pri súbore č. $index.")?
+    let map = c.frequency_column_mappings.get(s.technology) ?? Map.new<str,str>()
+    let _ = measure.resolve_input(s.schemas[s.active].columns,map,true,s.frequency)?
+    c.frequency_inputs.push(measure.FrequencyInput { file_path:s.path.clone(),technology:s.technology.clone(),
+        frequency_column:s.frequency.clone(),plmn_column:s.plmn.clone() })
+}
+
+struct Mapping { items: Vec<str> = [], names:Map<str,str> = Map.new<str,str>() }
+fn Mapping.rebuild(mut map:Mapping,sources:[Source],kind:u64,t:u8,reset:bool) {
+    let items = Vec.new<str>()
+    let seen = Map.new<str,bool>()
+    for s in sources {
+        let .Some(schema) = s.for_mapping(kind) else { continue }
+        for col in schema.columns {
+            let key = measure.col_key(col)
+            if seen.contains(key) { continue }
+            seen.insert(key,true)
+            items.push(col.clone())
+        }
+    }
+    if !reset && items == map.items { return }
+    let n = measure.packed(items)
+    let choices = if kind == 3 { measure.suggest_radio(n,t) } else { measure.suggest_input(n,kind == 1) }
+    if !reset {
+        for key in map.names.keys_view() {
+            let value = map.names.get(key) ?? continue
+            if (value == "" && key == "sinr") || text_in(items,value) { choices.insert(key.clone(),value) }
+        }
+    }
+    if kind == 1 || kind == 2 { let _ = choices.remove("frequency") }
+    if kind == 3 && t == measure.GSM {
+        let _ = choices.remove("pci")
+        let _ = choices.remove("sinr")
+    }
+    map.items = items
+    map.names = choices
+}
+
+struct Filters {
+    files:Vec<str> = [], enabled:Vec<str> = []
+}
+
+fn Filters.enable(mut f:Filters,path:str,on:bool) {
+    if !text_in(f.files,path) || text_in(f.enabled,path) == on { return }
+    if on { f.enabled.push(path.clone()) }
+    else { f.enabled.retain(|p| p != path) }
+}
+
+struct Cut {
+    from_date:str = "", from_time:str = "", to_date:str = "", to_time:str = "",
+    approved:Option<measure.TimeWindow> = .None
+}
+fn Cut.interval(c:Cut) -> measure.TimeWindow fails { measure.Problem } {
+    let a = measure.trimmed(c.from_date)
+    let b = measure.trimmed(c.from_time)
+    let d = measure.trimmed(c.to_date)
+    let t = measure.trimmed(c.to_time)
+    measure.require(a != "" && b != "" && d != "" && t != "","Doplňte začiatok aj koniec intervalu.")?
+    let v = measure.TimeWindow { start:"$a $b",end:"$d $t" }
+    let _ = measure.windows([v.clone()])?
+    v
+}
+
+fn Cut.applied(c:Cut) -> Option<measure.TimeWindow> {
+    let .Some(v) = c.approved else { return .None }
+    let now = c.interval() ?? return .None
+    if now.start == v.start && now.end == v.end { .Some(now) } else { .None }
+}

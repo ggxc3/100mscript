@@ -1,0 +1,223 @@
+namespace desktop
+
+fn Role.extensions(role:Role) -> Vec<str> {
+    match role {
+        .Main | .Lte | .Nsa => ["csv","sqc"], .Gsm | .Grid => ["csv"],
+        .Template => ["xlsx"], .Rules => ["txt"]
+    }
+}
+fn Role.wrong(role:Role) -> str {
+    match role {
+        .Template => "Vyberte jeden súbor Excelu s príponou .xlsx.",
+        .Grid => "Vyberte jeden definičný súbor mriežky v CSV.",
+        .Main => "Sem patria merania CSV alebo SQC. Excel vložte do riadka Šablóna protokolu.",
+        .Gsm => "Sem patria pôvodné merania GSM v súbore CSV.",
+        .Lte | .Nsa => "Sem patria merania LTE v súbore CSV alebo SQC.",
+        .Rules => "Pravidlá sietí musia byť v súbore TXT."
+    }
+}
+fn Role.files(role:Role,e:Editor) -> Vec<str> {
+    match role {
+        .Main => e.main_files(), .Lte => e.lte.clone(), .Nsa => e.nsa.clone(), .Gsm => e.gsm.clone(),
+        .Rules => e.filters[e.mode()].files.clone(),
+        .Template | .Grid => {
+            let name = e.fields.value(if role == .Template { "template" } else { "grid" })
+            if name == "" { [] } else { [name] }
+        }
+    }
+}
+fn Editor.add(mut e:Editor,role:Role,paths:[str]) -> (u64,u64) {
+    if (role == .Grid || role == .Template) && paths.len() > 1 { return (0,paths.len()) }
+    let old = role.files(e)
+    let added = 0u64
+    let bad = 0u64
+    let allowed = role.extensions()
+    let m = e.mode()
+    for path in paths {
+        let ext = std.text.lower(std.path.extension(path) ?? "")
+        if !text_in(allowed,ext) { bad += 1
+            continue }
+        if text_in(old,path) { continue }
+        match role {
+            .Main => { e.sources.push(Source { path:path.clone() })
+                e.clear_span() },
+            .Lte => e.lte.push(path.clone()),
+            .Nsa => e.nsa.push(path.clone()),
+            .Gsm => e.gsm.push(path.clone()),
+            .Grid => { e.fields.set("grid",path)
+                e.grid_error = "" },
+            .Template => { e.fields.set("template",path)
+                e.template_reset = false },
+            .Rules => { e.filters[m].files.push(path.clone())
+                e.filters[m].enabled.push(path.clone()) }
+        }
+        old.push(path.clone())
+        added += 1
+    }
+    (added,bad)
+}
+fn selection_id(role:Role,path:str) -> str { "${role_label(role)}/$path" }
+fn Editor.select(mut e:Editor,role:Role,path:str) {
+    let key = selection_id(role,path)
+    if text_in(e.selected,key) { e.selected.retain(|v| v != key) }
+    else { e.selected.push(key) }
+}
+fn Editor.remove(mut e:Editor,role:Role,all:bool,one:str) {
+    let remove = Vec.new<str>()
+    for path in role.files(e) {
+        let key = selection_id(role,path)
+        if all || path == one || (one == "" && text_in(e.selected,key)) {
+            remove.push(path.clone())
+            e.selected.retain(|v| v != key)
+        }
+    }
+    let m = e.mode()
+    match role {
+        .Main => {
+            e.sources.retain(|s| !text_in(remove,s.path))
+            e.clear_span()
+            if e.sources.len() == 0 {
+                e.contiguous = false
+                if !e.protocol() { e.manual = false
+                    e.lte.clear()
+                    e.gsm.clear() }
+                for n in 0..5 { for i in 0..2 { e.fields.set("out${n}-$i","") } }
+                e.cuts.clear()
+                e.paused = false
+            }
+            e.rebuild(false)
+        },
+        .Gsm => e.gsm.retain(|p| !text_in(remove,p)),
+        .Lte => e.lte.retain(|p| !text_in(remove,p)),
+        .Nsa => e.nsa.retain(|p| !text_in(remove,p)),
+        .Rules => {
+            e.filters[m].files.retain(|p| !text_in(remove,p))
+            e.filters[m].enabled.retain(|p| !text_in(remove,p))
+        },
+        .Grid => { e.fields.set("grid","")
+            e.grid_error = "" },
+        .Template => { e.fields.set("template","")
+            e.template_reset = false }
+    }
+}
+fn Editor.shift(mut e:Editor,role:Role,i:u64,j:u64) {
+    if i == j || std.num.max(i,j) >= role.files(e).len() { return }
+    match role {
+        .Main => { e.sources.swap(i,j)
+            e.clear_span()
+            e.rebuild(false) },
+        .Lte => e.lte.swap(i,j),
+        .Nsa => e.nsa.swap(i,j),
+        .Gsm => e.gsm.swap(i,j),
+        _ => {}
+    }
+}
+
+fn Editor.parts(e:Editor) -> Vec<Role> {
+    let items = Vec.new<Role>()
+    if e.protocol() {
+        let nums = [0u8;5]
+        let n = measure.editor_parts(e.mode(),measure.yes(e.needs_lte()),mut nums)
+        for i in 0..n { items.push(match nums[i] { 0 => .Main,1 => .Lte,2 => .Gsm,3 => .Grid,_ => .Template }) }
+    } else {
+        items.push(.Main)
+        if e.needs_lte() { items.push(if e.task == workflow.ZONES { .Nsa } else { .Lte }) }
+        if e.mode() == workflow.AREA { items.push(.Grid) }
+    }
+    items
+}
+fn Editor.part_issue(e:Editor,role:Role) -> str {
+    if role == .Main {
+        for s in e.sources {
+            if s.error != "" { return "${base(s.path)} · ${s.error}" }
+            let .Some(schema) = s.schemas.get_view(s.active) else { continue }
+            let n = measure.packed(schema.columns)
+            if !e.protocol() {
+                if measure.editor_grid(n.data,n.ends) != 0 { return "${base(s.path)} je mriežka. Sem patrí meranie signálu z prístroja." }
+                continue
+            }
+            let problem = match measure.editor_primary(n.data,n.ends,schema.technology,e.tech) {
+                1 => "je mriežka. Sem patrí meranie signálu z prístroja.",
+                2 => if e.mode() == workflow.AREA { "je GSM. Vložte ho do riadka Meranie GSM." } else { "je GSM. Pre stanovište pridajte LTE alebo 5G." },
+                3 => "je LTE. Pridajte meranie 5G alebo zvoľte hore LTE.",
+                4 => "je 5G. Pridajte meranie LTE alebo zvoľte hore 5G SA či 5G NSA.",
+                _ => continue
+            }
+            return "${base(s.path)} $problem"
+        }
+    } else if role == .Template {
+        let p = e.fields.value("template")
+        if p != "" && !measure.has_extension(p,"xlsx") { return role.wrong() }
+    } else if role == .Grid || role == .Gsm || role == .Lte {
+        if !e.protocol() { return if role == .Grid { e.grid_error.clone() } else { "" } }
+        let paths = e.main_files()
+        paths.append_cloned(e.lte)
+        paths.append_cloned(e.gsm)
+        paths.push(e.fields.value("grid"))
+        let n = measure.packed(paths)
+        let sqc = Vec.new<u8>()
+        for p in e.lte { sqc.push(measure.yes(measure.is_sqc(p))) }
+        let list = measure.ProtocolList { main:e.sources.len(),lte:e.lte.len(),gsm:e.gsm.len(),task:e.mode(),
+            anchor:measure.yes(e.needs_lte()),embedded:measure.yes(e.embedded()) }
+        let i = 0u64
+        let part = match role { .Lte => 1u8,.Gsm => 2u8,_ => 3u8 }
+        return match measure.editor_duplicate(part,list,n.data,n.ends,sqc,mut i) {
+            1 => "${base(e.lte[i])} už je medzi meraniami 5G. Pridajte samostatný súbor LTE.",
+            2 => "K súboru ${base(e.sources[i].path)} chýba LTE. Skontrolujte poradie dvojíc.",
+            3 => "K súboru ${base(e.lte[i])} chýba 5G. Skontrolujte poradie dvojíc.",
+            4 => "${base(e.gsm[i])} už je medzi inými meraniami. Pridajte samostatný súbor GSM.",
+            5 => "Tento súbor už je medzi meraniami. Vyberte samostatnú mriežku.",
+            _ => if role == .Grid { e.grid_error.clone() } else { "" }
+        }
+    }
+    ""
+}
+fn Editor.required(e:Editor,role:Role) -> bool {
+    if role == .Rules { return false }
+    if role == .Lte { return e.protocol() && !e.embedded() }
+    if role == .Nsa { return !e.embedded() }
+    true
+}
+fn Editor.missing(e:Editor) -> Option<Role> {
+    for r in e.parts() {
+        if (e.required(r) && r.files(e).len() == 0) || e.part_issue(r) != "" { return .Some(r) }
+    }
+    .None
+}
+
+test "attachment roles, order and enabled filters survive switching modes independently" {
+    let e = Editor {}
+    let (n,bad) = e.add(.Main,["one.sqc","bad.xlsx","two.CsV","two.CsV"])
+    assert n == 2 && bad == 1
+    let _ = e.add(.Rules,["test.txt","two.txt"])
+    e.filters[2].enable("test.txt",false)
+    e.task = 0
+    assert e.filters[0].enabled.len() == 0
+    e.task = 2
+    assert e.filters[2].enabled == ["two.txt"]
+    e.remove(.Rules,false,"two.txt")
+    assert e.filters[2].enabled.len() == 0 && e.filters[2].files == ["test.txt"]
+    e.shift(.Main,0,1)
+    assert e.sources[0].path == "two.CsV"
+    e.select(.Main,"one.sqc")
+    e.remove(.Main,false,"")
+    assert e.sources.len() == 1 && e.sources[0].path == "two.CsV"
+}
+
+test "switching protocol technology forgets the Excel and keeps the SQC scanners" {
+    let e = Editor { task:workflow.REPORT_STATIONS }
+    let _ = e.add(.Main,["drive.sqc"])
+    let a = measure.Schema.default()
+    a.technology = "lte"
+    let b = measure.Schema.default()
+    b.technology = "5g"
+    e.sources[0].use_schema([a,b])
+    let _ = e.add(.Template,["protocol.xlsx"])
+    e.technology(measure.NSA,false)
+    assert e.template_reset && e.fields.value("template") == ""
+    assert e.embedded() && e.companions() == ["drive.sqc"]
+    assert e.sources[0].active == 1
+    let _ = e.add(.Template,["NSA.xlsx"])
+    e.technology(measure.SA,false)
+    assert !e.needs_lte() && e.companions().len() == 0 && e.missing() == .Some(.Template)
+}

@@ -1,0 +1,241 @@
+namespace desktop
+
+fn role_key(r:Role) -> str {
+    match r { .Main => "main",.Lte => "lte",.Nsa => "nsa",.Gsm => "gsm",.Grid => "grid",.Template => "excel",.Rules => "rules" }
+}
+fn source_title(e:Editor,r:Role) -> str {
+    match r {
+        .Main => if !e.protocol() { "Meranie z prístroja" } else if e.tech == measure.LTE { "Meranie LTE" } else { "Meranie 5G" },
+        .Lte => "Doplnkové meranie LTE", .Gsm => "Meranie GSM", .Grid => "Mriežka územia",
+        .Nsa => "Doplnkové merania NSA LTE",.Template => "Šablóna protokolu",.Rules => "Filtre sietí"
+    }
+}
+fn format_label(r:Role) -> str {
+    match r { .Main | .Lte | .Nsa => "CSV alebo SQC",.Rules => "TXT",.Template => "XLSX",_ => "CSV" }
+}
+fn source_help(e:Editor,r:Role) -> str {
+    let point = e.mode() == workflow.STATIONS
+    if (r == .Lte || r == .Nsa) && e.embedded() { return "Každé meranie 5G má vlastné LTE v tom istom SQC. Ďalší súbor netreba." }
+    match r {
+        .Grid => "Zóny 100 × 100 m v UTM 34N so stĺpcami ID, POCET_OBYV, X_UTM a Y_UTM.",
+        .Nsa => "Súbory LTE z rovnakej jazdy priradíme k 5G podľa času a kódov siete.",
+        .Lte => if point { "Ku každému 5G súboru jedno LTE s príznakom NR v rovnakom poradí." }
+            else if e.tech == measure.NSA { "LTE s príznakom NR potvrdzuje 5G v tej istej zóne a sieti." }
+            else { "Záznam z rovnakého územia pre samostatnú tabuľku LTE." },
+        .Gsm => if e.both_gsm { "Záznam z rovnakého územia so stĺpcami TotalPower a SCHPower." }
+            else if e.sch { "Záznam so stĺpcom SCHPower." } else { "Záznam so stĺpcom TotalPower alebo SCHPower." },
+        .Template => if point && e.tech == measure.NSA { "Vzor s MCC a MNC nad hlavičkou Dátum. Štyri stĺpce na sieť vrátane NR." }
+            else if point { "Vzor s MCC a MNC nad hlavičkou Dátum. Tri stĺpce na sieť." }
+            else if e.db && e.tech != measure.LTE { "Vzor obce DB s tabuľkami GSM, LTE a 5G NR pre nepokrytie vnútri." }
+            else { "Vzor obce s tabuľkami GSM, LTE a 5G NR. Vyplníme jeho kópiu." },
+        .Rules => "Pridajte vlastné pravidlá TXT. Bez vybraných súborov sa filtre nepoužijú.",
+        .Main => if e.task == workflow.FREQUENCIES { "V jednom SQC môžete vybrať LTE aj 5G. Pri CSV nastavte frekvenciu v Hz zo stĺpca Frequency alebo SSRef." }
+            else if e.task == workflow.ZONES { "Pridajte CSV alebo SQC s polohou, sieťou, bunkou, frekvenciou alebo kanálom a výkonom signálu." }
+            else if point && e.tech == measure.LTE { "Jeden súbor na miesto. Poloha, PCI, Frequency v Hz, RSRP a SINR." }
+            else if point { "Jeden súbor na miesto. Poloha, PCI, SSRef v Hz, RSRP a SINR." }
+            else if e.protocol() && e.tech == measure.LTE { "Poloha, Frequency, RSRP a SINR. Pre časť 5G je potrebný aj príznak NR." }
+            else if e.protocol() { "Záznam 5G s polohou, SSRef a dvojicou RSRP a SINR z rovnakého signálu." }
+            else { "Pôvodné meranie z ROMES. Pri 5G NSA použijeme LTE z rovnakého SQC alebo zo samostatného merania." }
+    }
+}
+
+fn technology(mut v:ui.View<Msg>,p:Palette,e:Editor) {
+    v.row("technology",ui.Box.row(8.0)) { mut v =>
+        label(mut v,"Technológia",p.ink,14.0,true)
+        for i in 0..4 {
+            if i == 0 && e.protocol() { continue }
+            let t = i.to_u8()
+            tab(mut v,p,"tech-$t",measure.tech_label(t),e.tech == t,.Technology(t))
+        }
+        if e.task == workflow.REPORT_AREA && e.tech != measure.LTE {
+            v.space()
+            tick(mut v,p,"db","Vzor DB",e.db,.Toggle(.Db),false)
+        }
+    }
+}
+
+fn frequency_choice(mut v:ui.View<Msg>,p:Palette,s:Source,i:u64) {
+    let sqc = measure.is_sqc(s.path)
+    v.row("frequency",ui.Box.row(7.0)) { mut v =>
+        label(mut v,if sqc { "Merania zo SQC" } else { "Technológia" },p.ink,13.0,true)
+        for t in ["both","lte","5g"] {
+            if (t == "both" && s.schemas.len() < 2) || (t != "both" && sqc && s.find(t) is .None) { continue }
+            let name = match t { "both" => "LTE + 5G", "lte" => "LTE", _ => "5G NR" }
+            tab(mut v,p,t,name,t == s.technology,.Network { index:i,technology:t.clone() })
+        }
+        if !sqc {
+            select(mut v,p,"freq",s.frequency,"Frekvencia v Hz",.Frequency(i))
+            select(mut v,p,"plmn",s.plmn,"PLMN · voliteľné",.Plmn(i))
+        } else { note(mut v,p,"Frekvencie v Hz sa načítajú automaticky.") }
+    }
+}
+
+fn source_row(mut v:ui.View<Msg>,s:Desk,p:Palette,r:Role,i:u64,n:u64,path:str) {
+    let e = s.active.e
+    let simple = r == .Template || r == .Grid
+    let primary = r == .Main
+    let sqc = measure.is_sqc(path)
+    let id = selection_id(r,path)
+    let marked = text_in(e.selected,id)
+    let rules = r == .Rules
+    let active = rules && text_in(e.filters[e.mode()].enabled,path)
+    let error = primary && e.sources[i].error != ""
+    let bg = if error { p.amber } else if marked { p.tint } else { p.panel }
+    let b = block(mut v,bg,12.0,9.0)
+    v.col("source-$i",b) { mut v =>
+        v.row("metadata",ui.Box.row(8.0)) { mut v =>
+            if !simple { tick(mut v,p,"mark","",marked,.Mark { role:r,path:path.clone() },false) }
+            v.col("name",ui.Box.col(4.0)) { mut v =>
+                let filename = if n > 1 { "${i+1}.  ${base(path)}" } else { base(path) }
+                label(mut v,filename,p.ink,14.0,true)
+                if primary && !error {
+                    let record = e.sources[i]
+                    if record.schemas.get_view(record.active) is .Some(schema) {
+                        let enc = if sqc && record.schemas.len() > 1 { "SQC · LTE + 5G NR" }
+                            else if sqc { "SQC · ${schema.technology}" } else { schema.encoding.clone() }
+                        let date = if schema.sample_date is .Some(day) { " · $day" } else { "" }
+                        note(mut v,p,"$enc · ${schema.columns.len()} stĺpcov$date")
+                    } else { note(mut v,p,"Kontrolujem stĺpce…") }
+                } else if !error && !rules { note(mut v,p,std.path.parent(path) ?? "") }
+            }
+            if rules {
+                tick(mut v,p,"enabled",if active { "Zapnutý" } else { "Vypnutý" },active,.RuleActive(path.clone()),false)
+                btn(mut v,p,"detail",if s.rule_path == path { "Skryť" } else { "Podmienky" },.Rule(path.clone()))
+            }
+            if primary && !sqc {
+                v.col("encoding",ui.Box { w:fixed(if p.small { 120.0 } else { 145.0 }) }) { mut v =>
+                    select(mut v,p,"choose",e.sources[i].encoding,"Kódovanie",.Encoding(i))
+                }
+            }
+            if !simple && !rules && n > 1 {
+                if i > 0 { btn(mut v,p,"up","↑",.Shift { role:r,index:i,next:i-1 }) }
+                if i+1 < n { btn(mut v,p,"down","↓",.Shift { role:r,index:i,next:i+1 }) }
+            }
+            if primary { button(mut v,p,"replace","Vymeniť",.Plain,.Request(.Replace(i))) }
+            button(mut v,p,"folder","Ukázať",.Plain,.Request(.Reveal(path.clone())))
+            button(mut v,p,"remove","×",.Button,.Remove { role:r,all:false,one:path.clone() })
+        }
+        if error { label(mut v,e.sources[i].error,p.error,13.0,true) }
+        if primary && !error && e.task == workflow.FREQUENCIES { frequency_choice(mut v,p,e.sources[i],i) }
+        if rules && s.rule_path == path && s.rule is .Some(rule) { rule_preview(mut v,p,rule) }
+    }
+}
+
+fn source_panel(mut v:ui.View<Msg>,s:Desk,p:Palette,r:Role) {
+    let e = s.active.e
+    let paths = r.files(e)
+    let single = r == .Template || r == .Grid
+    let loaded = paths.len() > 0
+    let embedded = (r == .Nsa || r == .Lte) && e.embedded()
+    let issue = e.part_issue(r)
+    let expanded = s.active.expanded == .Some(r) || !e.protocol() || !loaded || issue != ""
+    let count = paths.len()
+    let selected = 0u64
+    for path in paths { if text_in(e.selected,selection_id(r,path)) { selected += 1 } }
+    let b = panel(mut v,p,if p.small { 13.0 } else { 17.0 },10.0)
+    v.col("part-${role_key(r)}",b) { mut v =>
+        v.row("header",ui.Box.row(9.0)) { mut v =>
+            v.col("intro",ui.Box.col(5.0)) { mut v =>
+                v.row("label",ui.Box.row(10.0)) { mut v =>
+                    heading(mut v,p,source_title(e,r))
+                    let mark = if issue != "" { "Skontrolovať" } else if embedded { "LTE zo SQC" }
+                        else if loaded { "Pridané · $count" } else if e.required(r) { "Povinné" } else { "Voliteľné" }
+                    label(mut v,mark,if issue != "" { p.error } else if loaded || embedded { p.accent } else { p.sub },12.0,true)
+                }
+                if !expanded && loaded { note(mut v,p,base(paths[0])) }
+            }
+            if selected > 0 { btn(mut v,p,"selected","Odstrániť ($selected)",.Remove { role:r,all:false,one:"" }) }
+            if r == .Main && loaded {
+                button(mut v,p,"reload","Obnoviť",.Plain,.Refresh)
+                btn(mut v,p,"map","Ukázať na mape",.Go(MAP))
+            }
+            if loaded && !single && selected == 0 {
+                button(mut v,p,"clear","Vyčistiť",.Plain,.Remove { role:r,all:true,one:"" })
+            }
+            if e.protocol() && loaded { btn(mut v,p,"expand",if expanded { "Skryť" } else { "Detaily" },.Expand(r)) }
+            let name = if single && loaded { "Vymeniť" } else if loaded || embedded { "+ Pridať" } else { "Vybrať ${format_label(r)}" }
+            button(mut v,p,"choose",name,if !loaded && !embedded { .Active } else { .Button },.Request(.Pick(r)))
+        }
+        if expanded || embedded {
+            note(mut v,p,source_help(e,r))
+            if issue != "" { label(mut v,issue,p.error,13.5,true) }
+            if r == .Template && e.template_reset { warning(mut v,p,"Technológia sa zmenila. Vyberte zodpovedajúci vzor Excelu.") }
+            if !loaded && !e.protocol() && !embedded {
+                let b = block(mut v,p.panel,12.0)
+                v.row("drop",ui.Box { justify:.Center,align:.Center,min_h:if p.small { 48.0 } else { 62.0 },..b }) { mut v =>
+                    label(mut v,"Presuňte sem ${format_label(r)} alebo kliknite na výber",p.accent,13.5,true)
+                }
+                v.on_click(.Request(.Pick(r)))
+            }
+            for i in 0..paths.len() { source_row(mut v,s,p,r,i,paths.len(),paths[i]) }
+        }
+        if r == .Grid {
+            if loaded {
+                for i in 0..e.sources.len() {
+                    let f = e.sources[i]
+                    if f.schemas.get_view(f.active) is .Some(schema) {
+                        let cols = measure.packed(schema.columns)
+                        if measure.editor_grid(cols.data,cols.ends) != 0 {
+                            v.row("repair-$i",ui.Box.row(10.0)) { mut v =>
+                                warning(mut v,p,"Medzi meraniami je mriežka. Sú súbory zamenené?")
+                                btn(mut v,p,"swap","Zameniť súbory",.SwapGrid(i))
+                            }
+                        }
+                    }
+                }
+            }
+            v.row("filters",ui.Box.row(12.0)) { mut v =>
+                field(mut v,p,e.fields,"code","Kód obce","Všetky obce")
+                if e.protocol() { field(mut v,p,e.fields,"place","Obec do protokolu","Názov obce") }
+                else { v.col("info",ui.Box {}) { mut v => note(mut v,p,"Zadajte KOD_OBEC aj s úvodnými nulami. Prázdne pole zahrnie všetky navštívené zóny.") } }
+            }
+        }
+    }
+}
+
+fn options_bar(mut v:ui.View<Msg>,s:Desk,p:Palette) {
+    let e = s.active.e
+    v.row("tools",ui.Box.row(8.0)) { mut v =>
+        let rules = e.filters[e.mode()].enabled.len()
+        btn(mut v,p,"mapping","Mapovanie stĺpcov",.Go(MAPPING))
+        btn(mut v,p,"rules",if rules > 0 { "Filtre sietí · $rules" } else { "Filtre sietí" },.Go(RULES))
+        let cuts = e.cuts.len()
+        btn(mut v,p,"time",if cuts > 0 { "Časové intervaly · $cuts" } else { "Časové intervaly" },.Go(TIME))
+        v.space()
+        if e.sources.len() > 0 && s.page != FILES { button(mut v,p,"map","Mapa meraní",.Link,.Go(MAP)) }
+    }
+}
+
+fn file_page(mut v:ui.View<Msg>,s:Desk,p:Palette) {
+    let e = s.active.e
+    let (a,b) = match e.task {
+        0 => ("Pridajte podklady pre pôvodné zóny","Zachová sa pôvodný spôsob výpočtu aj formát oboch CSV."),
+        1 => ("Pridajte merania LTE alebo 5G","Skontrolujeme priradenie operátora v strede a na okrajoch pásma."),
+        2 => ("Pridajte merania z jazdy","Úseky alebo štvorce vytvoríme z polôh v meraní. Mriežku netreba."),
+        3 => ("Pridajte meranie a mriežku","Meranie určí silu signálu. Mriežka priradí body k zónam a doplní počet obyvateľov."),
+        4 => ("Pridajte súbor pre každé stanovište","Z polôh v každom súbore určíme stred a vyhodnotíme body v zadanom polomere."),
+        5 => ("Protokol obce","Zvoľte technológiu a pridajte pôvodné merania, mriežku a vzor Excelu. Vyplníme kópiu šablóny."),
+        _ => ("Protokol stanovíšť","Pridajte merania v poradí stanovíšť a šablónu XLSX. Pre 5G NSA treba ku každému miestu aj LTE.")
+    }
+    title(mut v,p,a,b)
+    if e.coverage() { technology(mut v,p,e) }
+    for role in e.parts() {
+        source_panel(mut v,s,p,role)
+        if role == .Main && e.task == workflow.ZONES {
+            if e.has_sqc() && !e.mobile {
+                v.row("scanner",ui.Box.row(8.0)) { mut v =>
+                    label(mut v,"Meranie zo SQC",p.ink,14.0,true)
+                    for i in 1..3 {
+                        let t = i.to_u8()
+                        button(mut v,p,"sensor-$t",if i == 1 { "LTE" } else { "5G NR" },
+                            if !e.available(t) { .Off } else if e.stream == t { .Active } else { .Button },.Sensor(t))
+                    }
+                }
+            }
+            toggle(mut v,p,"mobile","Synchronizovať 5G NR s NSA LTE",e.mobile,.Mobile)
+            if e.mobile { note(mut v,p,"Porovnáme 5G s LTE podľa času a kódov siete. Zo SQC sa použijú oba záznamy.") }
+        }
+    }
+    options_bar(mut v,s,p)
+    note(mut v,p,"Súbory môžete aj presunúť do príslušného poľa.")
+}

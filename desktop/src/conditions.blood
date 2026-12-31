@@ -1,0 +1,109 @@
+namespace desktop
+
+fn rule_preview(mut v:ui.View<Msg>,p:Palette,rule:measure.Rule) {
+    if rule.name != "" { heading(mut v,p,rule.name) }
+    for i in 0..rule.groups.len() {
+        let terms = rule.groups[i]
+        let summary = ""
+        for term in terms {
+            if summary != "" { summary.push("  a  ") }
+            let lo = decimal(term.lo)
+            let hi = decimal(term.hi)
+            let range = if term.lo == term.hi { lo.clone() } else { "$lo až $hi" }
+            summary.push("${term.field} = $range")
+        }
+        if i > 0 { note(mut v,p,"alebo") }
+        label(mut v,summary,p.ink,13.5)
+    }
+    for key in rule.set.keys_view() {
+        let values = rule.set.get(key) ?? continue
+        let text = ""
+        for n in values {
+            if text != "" { text.push(", ") }
+            text.push(decimal(n))
+        }
+        label(mut v,"Nastaví $key na $text",p.accent,13.5,true)
+    }
+}
+
+fn filter_page(mut v:ui.View<Msg>,s:Desk,p:Palette) {
+    title(mut v,p,"Filtre sietí","Vyberte iba pravidlá TXT pre toto meranie. Kliknutím na Podmienky skontrolujete, čo pravidlo robí.")
+    let f = s.active.e.filters[s.active.e.mode()]
+    if f.files.len() > 0 {
+        v.row("bulk",ui.Box.row(8.0)) { mut v =>
+            label(mut v,"Zapnuté filtre · ${f.enabled.len()} z ${f.files.len()}",p.accent,14.0,true)
+            v.space()
+            btn(mut v,p,"enable","Zapnúť všetky",.AllRules(true))
+            btn(mut v,p,"disable","Vypnúť všetky",.AllRules(false))
+        }
+    }
+    source_panel(mut v,s,p,.Rules)
+    if f.enabled.len() > 0 {
+        note(mut v,p,"Zmeny sa prejavia po novej kontrole dát. Odobratím zo zoznamu pôvodný súbor nezmažete.")
+    }
+}
+
+fn column_title(key:str,gsm:bool,quality:bool) -> str {
+    match key {
+        "latitude" => "Zemepisná šírka","longitude" => "Zemepisná dĺžka","frequency" => "Kanál / frekvencia",
+        "pci" => "PCI","mcc" => "MCC","mnc" => "MNC","rsrp" => if gsm { "Výkon GSM" } else { "RSRP" },
+        "sinr" => if quality { "SINR" } else { "SINR · voliteľné" },
+        "speed" => "Rýchlosť", "nr" => "Príznak 5G NR",_ => key.clone()
+    }
+}
+fn mapping_page(mut v:ui.View<Msg>,s:Desk,p:Palette) {
+    let e = s.active.e
+    let i = e.map_tab
+    let mapping = e.mappings[i]
+    let gsm = e.coverage() && e.tech == measure.GSM
+    let freq = e.task == workflow.FREQUENCIES
+    let quality = e.coverage() && e.sinr && !gsm
+    title(mut v,p,"Mapovanie stĺpcov","Priraďte údaje zo súboru k ich významu. Návrh môžete kedykoľvek obnoviť.")
+    if e.sources.len() == 0 { note(mut v,p,"Najprv pridajte vstupné súbory.")
+        return }
+    if freq {
+        v.row("tables",ui.Box.row(8.0)) { mut v =>
+            tab(mut v,p,"lte","LTE",i == 1,.MapTab(1))
+            tab(mut v,p,"5g","5G",i == 2,.MapTab(2))
+            note(mut v,p,"Stĺpec frekvencie v Hz sa vyberá pri každom súbore.")
+        }
+    }
+    if e.coverage() {
+        note(mut v,p,if gsm { "Vyberte TotalPower alebo SCHPower. Frequency sa uvádza v Hz. Pri GSM nepotrebujete PCI ani SINR." }
+            else { "Použite rovnaký druh signálu pre RSRP a SINR. Frequency a SSRef sú v Hz. Na stanovištiach sa v Exceli uvedú MHz." })
+    }
+    let b = panel(mut v,p,18.0,12.0)
+    v.col("columns",b) { mut v =>
+        v.row("heading",ui.Box.row(8.0)) { mut v =>
+            heading(mut v,p,"${mapping.items.len()} stĺpcov")
+            v.space()
+            btn(mut v,p,"auto","Navrhnúť znova",.ResetMapping)
+        }
+        let keys = Vec.new<str>()
+        for key in ["latitude","longitude","frequency","pci","mcc","mnc","rsrp","sinr"] {
+            if (freq && key == "frequency") || (gsm && (key == "pci" || key == "sinr")) { continue }
+            keys.push(key.clone())
+        }
+        if mapping.items.len() == 0 { warning(mut v,p,"Skontrolujte súbory, zvolenú technológiu a kódovanie.") }
+        else {
+            for j in 0..((keys.len()+1)/2) {
+                v.row("row-$j",ui.Box { gap:16.0 }) { mut v =>
+                    for k in 0..2 {
+                        if 2*j+k >= keys.len() { v.space()
+                            continue }
+                        let key = keys[2*j+k]
+                        let name = mapping.names.get(key) ?? ""
+                        v.col(key,ui.Box.col(5.0)) { mut v =>
+                            label(mut v,column_title(key,gsm,quality),p.ink,13.0,true)
+                            select(mut v,p,"value",name,if key == "sinr" { "Bez SINR" } else { "Zvoľte stĺpec" },.Mapping { kind:i,key:key.clone() })
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if e.coverage() && !gsm {
+        toggle(mut v,p,"quality","Vyhodnocovať aj SINR",e.sinr,.Quality)
+        if quality && (mapping.names.lookup_str("sinr") ?? "") == "" { warning(mut v,p,"Vyberte SINR alebo vypnite kontrolu kvality.") }
+    }
+}

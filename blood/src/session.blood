@@ -87,22 +87,36 @@ fn inspect_request(mut s: Session, q: std.json.Cursor) -> str needs { Files, Geo
     s.checked = .None
     let prepare = q.bool_or("prepare",false) ?? false
     let c = request_config(q)?
-    let key = if prepare { review_key(c) } else { "" }
-    let p = make_plan(move c,PREVIEW)?
+    let inactive = request_field<Vec<str>>(q,"inactive") ?? []
+    let checked = inspect_inputs(c,prepare,inactive)?
+    s.checked = checked.cache
+    std.json.encode(checked.report)
+}
+
+pub struct InspectionResult {
+    report:Review, inputs:Vec<str>, versions:Vec<str>, cache:Option<Checked>
+}
+
+/// The same inspection is used by native windows and the web worker.
+/// Prepared rows belong to one review and can be consumed only once.
+pub fn inspect_inputs(c:Config,prepare:bool,inactive:[str]) -> InspectionResult needs { Files,GeoMath } fails { Problem } {
+    let p = make_plan(c.clone(),PREVIEW)?
     let before = versions(p.inputs)?
     let report = Inspection.default()
     report.active = true
     let cached: Option<Prepared> = if p.flow.coverage != 0 {
-        let inactive = request_field<Vec<str>>(q,"inactive") ?? []
         inspect_campaign(p,prepare,mut report,inactive)?
     } else {
         let data = prepare_legacy(p,mut report)?
         if prepare { .Some(.Zones(move data)) } else { .None }
     }
     verify_versions(p.inputs,before)?
-    if cached is .Some(data) { s.checked = .Some(Checked { settings:key,versions:before,data }) }
+    let cache:Option<Checked> = if cached is .Some(data) {
+        .Some(Checked { settings:review_key(c),versions:before.clone(),data })
+    } else { .None }
     Files.progress("Kontrola dokončená",100)
-    report.complete(p.filters.len(),s.checked is .Some(_))
+    report.complete(p.filters.len(),cache is .Some(_))
+    InspectionResult { report:report.report, inputs:p.inputs, versions:before, cache }
 }
 
 fn solve(move p:Plan,move checked:Option<Checked>) -> Calculation needs { Files,GeoMath } fails { Problem } {
@@ -131,15 +145,23 @@ fn calculate_request(mut s:Session,q:std.json.Cursor) -> str needs { Files,GeoMa
     let previous = s.checked.take()
     if protocol || !prepared { previous = .None }
     else {
-        let .Some(last) = previous else { fail Problem { message:"Skontrolujte znova vstupy." } }
-        require(last.settings == review_key(c),"Zmenili sa vstupy alebo pravidlá. Zopakujte kontrolu dát.")?
+        require(previous is .Some(_),"Skontrolujte znova vstupy.")?
+    }
+    let d = calculate(move c,protocol,move previous)?
+    let result = d.describe()?
+    s.done = .Some(move d)
+    result
+}
+
+pub fn calculate(move c:Config, protocol:bool, move previous:Option<Checked>) -> Calculation
+        needs { Files,GeoMath } fails { Problem } {
+    if previous is .Some(cache) {
+        require(!protocol && cache.settings == review_key(c),"Zmenili sa vstupy alebo pravidlá. Zopakujte kontrolu dát.")?
     }
     let p = make_plan(c.clone(),if protocol { PROTOCOL } else { PREVIEW })?
     let d = solve(move p,move previous)?
     // The draft describes the files the user selected. Automatic LTE from
     // a dual-stream SQC is internal and must not become another source.
     d.config = c
-    let result = d.describe()?
-    s.done = .Some(move d)
-    result
+    d
 }

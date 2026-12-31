@@ -1,0 +1,174 @@
+namespace desktop
+
+const SCOPES:[str;3] = ["operators","any_network","both"]
+const SCOPE_NAMES:[str;3] = ["Operátori samostatne","Najlepší operátor","Obe možnosti"]
+
+fn searchable(s:str) -> str {
+    let v = std.text.lower(s)
+    let chars = ["á","ä","č","ď","é","í","ľ","ĺ","ň","ó","ô","ŕ","š","ť","ú","ý","ž"]
+    let plain = ["a","a","c","d","e","i","l","l","n","o","o","r","s","t","u","y","z"]
+    for i in 0..chars.len() { if v.contains(chars[i]) { v = v.replace(chars[i],plain[i]) } }
+    v
+}
+
+struct Projection {
+    scope:u8 = 0, suggested:u8 = 0, manual:bool = false, open:Option<u64> = .None, search:str = "",
+    hidden:Vec<Set<str>> = Vec.filled(2,Set.new<str>()), basic:[bool;2] = [false;2]
+}
+
+fn Projection.columns(p:Projection,h:measure.CsvHeader) -> [str] from { h } {
+    if p.scope == 0 { h.simple.view_of() } else { h.extended.view_of() }
+}
+fn Projection.selected(p:Projection,i:u64,h:measure.CsvHeader) -> u64 {
+    let n = 0u64
+    for name in p.columns(h) { if !p.hidden[i].contains(name) { n += 1 } }
+    n
+}
+fn Projection.choice(p:Projection,i:u64,h:measure.CsvHeader) -> Option<Vec<str>> {
+    let names = p.columns(h)
+    let v = Vec.new<str>()
+    for name in names { if !p.hidden[i].contains(name) { v.push(name.clone()) } }
+    if v.len() == names.len() { .None } else { .Some(v) }
+}
+fn Projection.quick(mut p:Projection,i:u64,h:measure.CsvHeader,signals:[str],action:u8) {
+    let hidden = Set.new<str>()
+    for name in p.columns(h) {
+        let signal = if signals.len() == 0 { 0u8 } else if text_in(signals,name) { 2u8 } else { 1u8 }
+        if action == 0 || (action == 1 && measure.editor_basic(name,measure.col_key(searchable(name)),i.to_u8(),
+                signal,measure.yes(p.scope == 1)) != 0) { continue }
+        let _ = hidden.insert(name.clone())
+    }
+    p.hidden[i] = hidden
+    p.basic[i] = action == 1
+}
+fn Projection.toggle(mut p:Projection,i:u64,name:str) {
+    if !p.hidden[i].remove(name) { let _ = p.hidden[i].insert(name.clone()) }
+    p.basic[i] = false
+}
+fn Finished.select_scope(mut r:Finished,mode:u8,manual:bool) {
+    if manual { r.csv.manual = true }
+    if r.csv.scope == mode || !workflow.coverage(r.task) || workflow.protocol(r.task) { return }
+    r.csv.scope = mode
+    for i in 0..2 {
+        if r.csv.basic[i] { r.csv.quick(i,r.headers[i],r.data.map.signals,1) }
+    }
+}
+fn Finished.prepare_export(mut r:Finished) {
+    let next = measure.editor_scope(r.csv.scope,measure.yes(r.csv.manual),r.csv.suggested)
+    r.select_scope(next,false)
+}
+fn Finished.output_key(r:Finished,i:u64) -> str {
+    if workflow.protocol(r.task) { "workbook" } else { "out${r.task}-$i" }
+}
+fn Finished.title(r:Finished,i:u64) -> str {
+    if workflow.protocol(r.task) { return "Kópia protokolu XLSX" }
+    if r.task == workflow.FREQUENCIES { return if i == 0 { "Frekvencie 5G" } else { "Frekvencie LTE" } }
+    if i == 1 { return "Štatistiky" }
+    if r.task == workflow.STATIONS { "Stanovištia" } else { "Zóny" }
+}
+fn Finished.settings(r:Finished,f:Fields) -> measure.Config {
+    let c = r.data.config.clone()
+    if workflow.protocol(r.task) { c.coverage.workbook_path = f.value("workbook")
+        return c }
+    c.coverage_export = SCOPES[r.csv.scope].clone()
+    let a = r.csv.choice(0,r.headers[0])
+    let b = r.csv.choice(1,r.headers[1])
+    let u = f.value(r.output_key(0))
+    let v = f.value(r.output_key(1))
+    if r.task == workflow.FREQUENCIES {
+        c.frequency_5g_output_path = u
+        c.frequency_lte_output_path = v
+        c.output_columns.frequencies_5g = a
+        c.output_columns.frequencies_lte = b
+    } else {
+        c.output_zones_file_path = u
+        c.output_stats_file_path = v
+        c.output_columns.zones = a
+        c.output_columns.stats = b
+    }
+    c
+}
+fn Finished.paths(r:Finished,f:Fields) -> Vec<str> {
+    measure.destinations(r.settings(f),r.data.target)
+}
+fn Finished.published(mut r:Finished,paths:[str]) {
+    r.saved = paths.to_vec()
+    r.details = true
+    if workflow.protocol(r.task) { r.data.summary.workbook_file = paths[0].clone() }
+    else if r.task == workflow.FREQUENCIES {
+        r.data.summary.frequency_5g_file = paths[0].clone()
+        r.data.summary.frequency_lte_file = paths[1].clone()
+    } else {
+        r.data.summary.zones_file = paths[0].clone()
+        r.data.summary.stats_file = paths[1].clone()
+        if workflow.coverage(r.task) {
+            r.data.summary.exported_rows = 0
+            r.data.summary.generated_rows = 0
+            r.data.summary.count_csv(r.csv.scope)
+        }
+    }
+}
+
+struct Save {
+    config:measure.Config,paths:Vec<str>,inputs:Vec<str>,approved:Vec<disk.Approved>,
+    originals:Vec<Vec<u8>> = [], protocol:bool = false
+}
+struct Saved {
+    originals:Vec<Vec<u8>>, paths:Vec<str>, replace:Vec<disk.Approved> = [],error:str = ""
+}
+
+fn request_replace(list:[disk.Approved],approved:[disk.Approved]) -> bool {
+    if list == approved { return false }
+    for path in list { if path.id != "" { return true } }
+    false
+}
+
+fn publish(proposal:Save,id:u64,active:std.sync.Atomic<u64>) -> Vec<disk.Approved>
+        needs { std.sys.Fs,measure.Files } fails { measure.Problem } {
+    running(id,active)?
+    if proposal.protocol { measure.require(measure.has_extension(proposal.paths[0],"xlsx"),"Pre protokol zvoľte súbor s príponou .xlsx.")? }
+    let targets = disk.check_paths(proposal.paths,proposal.inputs,"",true)?
+    if request_replace(targets,proposal.approved) { return targets }
+    measure.Files.progress(if proposal.protocol { "Ukladám kópiu XLSX" } else { "Ukladám výsledky" },35)
+    let choices = proposal.config.output_columns
+    let filtered = !proposal.protocol && (measure.task_of(proposal.config) >= workflow.COVERAGE ||
+        choices.zones is .Some(_) || choices.stats is .Some(_) ||
+        choices.frequencies_5g is .Some(_) || choices.frequencies_lte is .Some(_))
+    let projected = Vec.new<Vec<u8>>()
+    if filtered {
+        for i in 0..proposal.originals.len() {
+            running(id,active)?
+            projected.push(measure.projected_csv(proposal.originals[i],proposal.config,i,true)?)
+        }
+    }
+    let bytes = if filtered { projected.view_of() } else { proposal.originals.view_of() }
+    measure.Files.progress("Pripravujem zápis súborov",85)
+    disk.publish_guarded(proposal.paths,bytes,proposal.inputs,"",targets,true,|| -> bool {
+        // Cancellation is accepted until the atomic rename sequence starts.
+        let (_,begun) = active.compare_exchange(id,std.u64.MAX,.AcqRel,.Acquire)
+        begun
+    })?
+    []
+}
+
+fn save_results(move proposal:Save,id:u64,active:std.sync.Atomic<u64>) -> Saved needs { std.sys.Fs,measure.Files } {
+    let error = ""
+    let replace = publish(proposal,id,active) catch { measure.Problem { message } => {
+        error = message
+        Vec.new<disk.Approved>()
+    } }
+    Saved { originals:proposal.originals,paths:proposal.paths,replace,error }
+}
+
+test "CSV quick choice protects the actual sensor and two independent files" {
+    let a = measure.CsvHeader { simple:["ID","RSRP","SS-RSRP","SS-SINR"],extended:["ID","RSRP","SS-RSRP","SS-SINR","scope"] }
+    let p = Projection {}
+    p.quick(0,a,["SS-RSRP","SS-SINR"],1)
+    assert p.selected(0,a) == 3 && p.hidden[0].contains("RSRP")
+    assert p.selected(1,a) == 4 && p.choice(1,a) is .None
+    p.toggle(1,"ID")
+    assert p.selected(1,a) == 3 && !p.hidden[0].contains("ID")
+    p.quick(1,a,[],2)
+    assert p.selected(1,a) == 0
+    assert searchable("Číslo obyvateľov") == "cislo obyvatelov"
+}

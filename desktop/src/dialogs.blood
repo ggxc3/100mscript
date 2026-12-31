@@ -1,0 +1,119 @@
+namespace desktop
+
+fn dialog_error(e:ui.desktop.Error) -> measure.Problem {
+    let detail = match e {
+        .Unsupported => "Systémové dialógové okno nie je na tejto platforme dostupné.",
+        .InvalidInput { message } | .InvalidUrl { message } | .Failed { message } => message.clone()
+    }
+    measure.Problem { message:detail }
+}
+
+fn directory(path:str) -> Option<str> needs { std.sys.Fs } {
+    let parent = std.path.parent(path) ?? return .None
+    let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(parent)) ?? return .None
+    if stat.kind == .Dir { .Some(parent) } else { .None }
+}
+fn ask_save(title:str,path:str,ext:str) -> Option<str> needs { std.sys.Fs,ui.desktop.Host } fails { measure.Problem } {
+    let opt = ui.desktop.SaveFileOptions { title:.Some(title.clone()),prompt:.Some("Uložiť"),directory:directory(path),
+        default_name:.Some(base(path)),allowed_extensions:[ext.clone()] }
+    let chosen = ui.desktop.save_file(opt) catch { e => fail dialog_error(e) }
+    let .Some(file) = chosen else { return .None }
+    let name = if (std.path.extension(file) ?? "") == "" { "$file.$ext" } else { file.clone() }
+    measure.require(measure.has_extension(name,ext),"Vyberte súbor s príponou .$ext.")?
+    .Some(name)
+}
+fn Desk.open_files(mut s:Desk,role:Role) needs { std.sys.Fs,ui.desktop.Host } fails { measure.Problem } {
+    let files = role.files(s.active.e)
+    let first = if files.len() > 0 { files[0].clone() } else if s.active.e.sources.len() > 0 { s.active.e.sources[0].path.clone() } else { "" }
+    let opt = ui.desktop.OpenFileOptions { title:.Some(role_label(role)),prompt:.Some("Pridať"),directory:directory(first),
+        allows_multiple:role != .Grid && role != .Template,allowed_extensions:role.extensions() }
+    let chosen = ui.desktop.open_files(opt) catch { e => fail dialog_error(e) }
+    if chosen is .Some(paths) {
+        if role == .Main && s.page == HOME { s.choose(workflow.COVERAGE) }
+        if role == .Main && s.page != MAP && s.page != FILES { s.navigate(FILES) }
+        s.attach(role,paths)
+    }
+}
+fn Desk.pick_output(mut s:Desk,index:u64) needs { std.sys.Fs,ui.desktop.Host } fails { measure.Problem } {
+    let .Some(r) = s.active.result else { return }
+    let paths = r.paths(s.active.e.fields)
+    if index >= paths.len() { return }
+    let ext = if workflow.protocol(r.task) { "xlsx" } else { "csv" }
+    let choice = ask_save("Uložiť · ${r.title(index)}",paths[index],ext)?
+    if choice is .Some(path) {
+        s.active.e.fields.set(r.output_key(index),path)
+        s.collisions.clear()
+        s.error = ""
+    }
+}
+fn Desk.folder(mut s:Desk) needs { std.sys.Fs,ui.desktop.Host } fails { measure.Problem } {
+    let .Some(r) = s.active.result else { return }
+    let paths = r.paths(s.active.e.fields)
+    if paths.len() == 0 { return }
+    let opt = ui.desktop.OpenFileOptions { title:.Some("Priečinok pre výsledky"),prompt:.Some("Vybrať priečinok"),
+        directory:directory(paths[0]),can_choose_files:false,can_choose_directories:true }
+    let choice = ui.desktop.open_files(opt) catch { e => fail dialog_error(e) }
+    if choice is .Some(folders) && folders.len() == 1 {
+        for i in 0..paths.len() { s.active.e.fields.set(r.output_key(i),std.path.join(folders[0],base(paths[i]))) }
+        s.collisions.clear()
+        s.error = ""
+    }
+}
+
+fn Desk.log_text(s:Desk) -> str {
+    let buf = ""
+    for entry in s.logs { if buf.len() > 0 { buf.push("\n") }
+        buf.push(entry) }
+    buf
+}
+
+fn Desk.intent(mut s:Desk,move job:Intent,mut r:ui.app.Runner<u8,Msg>)
+        needs { std.sys.Fs,std.sys.Clock,ui.WindowHost,ui.desktop.Host } fails { measure.Problem } {
+    match move job {
+        .Pick(role) => s.open_files(role)?,
+        .Replace(i) => {
+            if i >= s.active.e.sources.len() { return }
+            let opt = ui.desktop.OpenFileOptions { title:.Some("Vymeniť meranie"),
+                directory:directory(s.active.e.sources[i].path),allowed_extensions:["csv","sqc"] }
+            let selection = ui.desktop.open_files(opt) catch { e => fail dialog_error(e) }
+            let .Some(list) = selection else { return }
+            if list.len() == 0 { return }
+            for j in 0..s.active.e.sources.len() {
+                if j != i && s.active.e.sources[j].path == list[0] { fail measure.Problem { message:"Tento súbor už je v zozname. Vyberte iné meranie." } }
+            }
+            s.active.e.sources[i] = Source { path:list[0].clone() }
+            s.active.e.selected.clear()
+            s.active.e.clear_span()
+            s.changed()
+            s.reload(false)
+        },
+        .Output(i) => s.pick_output(i)?,
+        .Folder => s.folder()?,
+        .Attribution => { ui.desktop.open_url("https://www.openstreetmap.org/copyright") catch { e => fail dialog_error(e) } },
+        .Reveal(path) => { ui.desktop.reveal_file(path) catch { e => fail dialog_error(e) } },
+        .Copy(text) => {
+            let copied = false
+            let _ = r.with_window(0) { mut sh => copied = sh.clipboard_write(text) }
+            measure.require(copied,"Text sa nepodarilo skopírovať.")?
+            s.flash("Text je v schránke.")
+        },
+        .Preset { remove } => {
+            let p:Option<Preset> = if remove { Option<Preset>.None }
+                else if s.active.result is .Some(result) { .Some(make_preset(result.data.config)) } else { return }
+            save_preset(s.preset_file,p)?
+            s.preset = p
+            s.flash(if remove { "Zapamätané parametre sú odstránené." } else { "Parametre nájdete na úvodnej obrazovke aj po zatvorení." })
+        },
+        .SaveLog => {
+            let paths = s.protected()
+            let (day,time) = measure.local_fields(measure.calendar(),std.time.wall_ns()/1000000,false)?
+            let d = day.replace(".","")
+            let t = time.replace(":","")
+            let .Some(path) = ask_save("Uložiť technický denník","100mscript-log-$d-$t.txt","txt")? else { return }
+            let target = [path]
+            let approval = disk.check_paths(target,paths,"",true)?
+            disk.publish_guarded(target,[std.bytes.of_str(s.log_text())],paths,"",approval,true,|| -> bool { true })?
+            s.flash("Denník bol uložený.")
+        }
+    }
+}

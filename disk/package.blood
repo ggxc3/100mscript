@@ -1,0 +1,5 @@
+Package {
+    name: "disk"
+    caps: [.Fs]
+    deps: [Dep { name: "measure", allow_ffi: true, caps: [.Fs] }]
+}

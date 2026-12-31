@@ -1,0 +1,139 @@
+namespace desktop
+
+fn glyph(mut v:ui.View<Msg>,kind:u8,color:ui.Color) {
+    v.canvas("icon",ui.Size { w:24.0,h:24.0 }) { mut c,_ =>
+        let pen = ui.canvas.StrokeStyle { width:1.55,ink:color,caps:ui.CAP_ROUND }
+        if kind == 0 || kind == 5 {
+            c.line(ui.canvas.Pt.new(4.0,4.0),ui.canvas.Pt.new(20.0,4.0),pen)
+            c.line(ui.canvas.Pt.new(20.0,4.0),ui.canvas.Pt.new(20.0,20.0),pen)
+            c.line(ui.canvas.Pt.new(4.0,20.0),ui.canvas.Pt.new(20.0,20.0),pen)
+            c.line(ui.canvas.Pt.new(4.0,20.0),ui.canvas.Pt.new(4.0,4.0),pen)
+            c.line(ui.canvas.Pt.new(12.0,20.0),ui.canvas.Pt.new(12.0,4.0),pen)
+            c.line(ui.canvas.Pt.new(4.0,12.0),ui.canvas.Pt.new(20.0,12.0),pen)
+            if kind == 0 { c.line(ui.canvas.Pt.new(4.0,8.0),ui.canvas.Pt.new(20.0,8.0),pen) }
+        } else if kind == 1 {
+            for i in 0..3 {
+                let r = i.to_f32()*4.0+1.5
+                let a = if i == 0 { 3.1416f32 } else { 0.88f32 }
+                c.arc(ui.canvas.Pt.new(12.0,12.0),r,-a,a,pen)
+                if i > 0 { c.arc(ui.canvas.Pt.new(12.0,12.0),r,3.1416-a,3.1416+a,pen) }
+            }
+        } else if kind == 6 {
+            c.arc(ui.canvas.Pt.new(12.0,10.0),7.8,2.52,6.91,pen)
+            c.arc(ui.canvas.Pt.new(12.0,10.0),2.65,0.0,6.2832,pen)
+            c.line(ui.canvas.Pt.new(5.65,14.55),ui.canvas.Pt.new(12.0,22.0),pen)
+            c.line(ui.canvas.Pt.new(12.0,22.0),ui.canvas.Pt.new(18.35,14.55),pen)
+        } else if kind == 7 {
+            for i in 0..4 {
+                let x = 2.0f32+i.to_f32()*6.65
+                let y = if i%2 == 0 { 6.0f32 } else { 2.75f32 }
+                c.line(ui.canvas.Pt.new(x,y),ui.canvas.Pt.new(x,y+15.0),pen)
+                if i < 3 {
+                    let yy = if i%2 == 0 { 2.75f32 } else { 6.0f32 }
+                    c.line(ui.canvas.Pt.new(x,y),ui.canvas.Pt.new(x+6.65,yy),pen)
+                    c.line(ui.canvas.Pt.new(x,y+15.0),ui.canvas.Pt.new(x+6.65,yy+15.0),pen)
+                }
+            }
+        } else {
+            c.line(ui.canvas.Pt.new(5.0,2.0),ui.canvas.Pt.new(14.0,2.0),pen)
+            c.line(ui.canvas.Pt.new(14.0,2.0),ui.canvas.Pt.new(20.0,8.0),pen)
+            c.line(ui.canvas.Pt.new(14.0,2.0),ui.canvas.Pt.new(14.0,8.0),pen)
+            c.line(ui.canvas.Pt.new(14.0,8.0),ui.canvas.Pt.new(20.0,8.0),pen)
+            c.line(ui.canvas.Pt.new(20.0,8.0),ui.canvas.Pt.new(20.0,22.0),pen)
+            c.line(ui.canvas.Pt.new(20.0,22.0),ui.canvas.Pt.new(5.0,22.0),pen)
+            c.line(ui.canvas.Pt.new(5.0,2.0),ui.canvas.Pt.new(5.0,22.0),pen)
+            c.line(ui.canvas.Pt.new(8.0,12.0),ui.canvas.Pt.new(16.0,12.0),pen)
+            c.line(ui.canvas.Pt.new(8.0,17.0),ui.canvas.Pt.new(16.0,17.0),pen)
+        }
+    }
+}
+
+fn task_card(mut v:ui.View<Msg>,s:Desk,p:Palette,t:u8,name:str,hint:str) {
+    let extra = t < 2
+    let report = t >= 5
+    let ink = if report { p.blue } else { p.accent }
+    let h = if extra { if p.small { 62.0f32 } else { 75.0f32 } } else if p.small { 69.0f32 } else { 86.0f32 }
+    let style = v.style(ui.Style { hover_bg:.Some(p.faint),pressed_bg:.Some(p.tint),radius:if extra { 13.0 } else { 8.0 },
+        border:.Some(p.line),border_w:if extra { 1.0 } else { 0.0 },hover_border:.Some(p.muted) })
+    v.row("task-$t",ui.Box { style,h:fixed(h),align:.Center,gap:if p.small { 10.0 } else { 13.0 },
+        pad:ui.Insets.xy(if p.small { 12.0 } else { 16.0 },0.0) }) { mut v =>
+        let image = t >= 2 && t <= 4
+        let box = if extra { 37.0f32 } else { 48.0f32 }
+        let w = if image { if p.small { 72.0f32 } else { 92.0f32 } } else { box }
+        let height = if image { if p.small { 46.0f32 } else { 58.0f32 } } else { box }
+        let shade = if report { p.ice } else if t == 4 { p.amber } else if t == 2 { p.ice } else { p.faint }
+        let bg = v.style(ui.Style { radius:10.0,bg:.Some(shade) })
+        v.row("illustration",ui.Box { style:bg,w:fixed(w),h:fixed(height),align:.Center,justify:.Center }) { mut v =>
+            if image && s.art.len() >= 3 {
+                let i = if t == 3 { 0u64 } else if t == 2 { 1u64 } else { 2u64 }
+                v.image("scene",ui.Size { w:w-4.0,h:(w-4.0)*108.0/178.0 },s.art[i])
+            } else { glyph(mut v,t,ink) }
+        }
+        v.col("text",ui.Box.col(4.0)) { mut v =>
+            label(mut v,name,p.ink,if p.small { 15.0 } else { 16.0 },true)
+            label(mut v,hint,p.sub,if p.small { 12.5 } else { 13.5 })
+        }
+        arrow(mut v,"chevron",ink)
+    }
+    v.on_click(.Choose(t))
+}
+
+fn group_title(mut v:ui.View<Msg>,p:Palette,report:bool) {
+    let shade = if report { p.ice } else { p.tint }
+    let fg = if report { p.blue } else { p.accent }
+    let style = v.style(ui.Style { bg:.Some(shade),radius:11.0 })
+    v.row("caption",ui.Box { style,gap:12.0,align:.Center,h:fixed(if p.small { 72.0 } else { 86.0 }),
+        pad:ui.Insets.xy(if p.small { 14.0 } else { 18.0 },0.0) }) { mut v =>
+        glyph(mut v,if report { 8 } else { 7 },fg)
+        v.col("title",ui.Box.col(5.0)) { mut v =>
+            label(mut v,if report { "Protokoly" } else { "Zóny a merania" },fg,if p.small { 19.0 } else { 21.0 },true)
+            label(mut v,if report { "Vyplnená kópia šablóny XLSX" } else { "Mapa a dva súbory CSV" },p.sub,13.5)
+        }
+    }
+}
+fn welcome(mut v:ui.View<Msg>,s:Desk,p:Palette) {
+    let gap = if p.small { 12.0f32 } else { 18.0f32 }
+    title(mut v,p,"Čo chcete vytvoriť?","Vyberte si výstup. V ďalšom kroku uvidíte presný zoznam potrebných súborov.")
+    if s.preset is .Some(saved) && !s.started() {
+        let b = block(mut v,p.tint)
+        v.row("remembered",ui.Box { align:.Center,..b }) { mut v =>
+            v.col("info",ui.Box.col(4.0)) { mut v =>
+                note(mut v,p,"Zapamätané parametre")
+                label(mut v,saved.caption(),p.ink,14.0,true)
+            }
+            btn(mut v,p,"apply","Použiť parametre",.ApplyPreset)
+            button(mut v,p,"forget","Odstrániť",.Plain,.Request(.Preset { remove:true }))
+        }
+    }
+    v.row("groups",ui.Box { gap }) { mut v =>
+        for i in 0..2 {
+            let frame = panel(mut v,p,1.0,0.0)
+            v.col(if i == 0 { "measurements" } else { "reports" },frame) { mut v =>
+                group_title(mut v,p,i == 1)
+                v.spacer("top",.Fill,fixed(4.0))
+                if i == 0 {
+                    task_card(mut v,s,p,3,"Obec alebo územie","Mriežka 100 m a obyvatelia")
+                    line(mut v,"lineA",p)
+                    task_card(mut v,s,p,2,"Trasa alebo štvorce","Úseky jazdy alebo štvorce")
+                    line(mut v,"lineB",p)
+                    task_card(mut v,s,p,4,"Stanovištia","Signál v okolí každého miesta")
+                } else {
+                    task_card(mut v,s,p,5,"Protokol obce","Pokrytie zón a obyvateľov")
+                    line(mut v,"lineA",p)
+                    task_card(mut v,s,p,6,"Protokol stanovíšť","Jeden riadok za každé miesto")
+                    line(mut v,"lineB",p)
+                    v.row("info",ui.Box { gap:12.0,align:.Center,h:fixed(if p.small { 69.0 } else { 86.0 }),
+                        pad:ui.Insets.xy(18.0,0.0) }) { mut v =>
+                        label(mut v,"ⓘ",p.blue,17.0,true)
+                        note(mut v,p,"Stačia pôvodné merania a podklady. Zóny nemusíte vytvárať vopred.")
+                    }
+                }
+                v.spacer("end",.Fill,fixed(4.0))
+            }
+        }
+    }
+    v.row("standard",ui.Box { gap }) { mut v =>
+        task_card(mut v,s,p,1,"Frekvencie LTE + 5G","Kontrola frekvencií v Hz")
+        task_card(mut v,s,p,0,"Pôvodné zóny","Pôvodný výpočet a formát CSV")
+    }
+}

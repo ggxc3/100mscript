@@ -1,0 +1,436 @@
+namespace desktop
+
+@derive(Copy)
+enum Switch {
+    Mobile, EmptyZones, Custom, Originals, Quality, Share, Continuous, BothGsm,
+    PreferPassing, GsmSch, LteQuality, Db, Advanced, Paused
+}
+
+enum Select { Encoding(u64), Frequency(u64), Plmn(u64), Mapping { kind:u64,key:str } }
+struct Chooser { title:str, which:Select, options:Vec<str>, current:str, query:str = "", empty:bool = true }
+
+enum Text {
+    Field(str)
+    Cut { i:u64,k:u8 }
+    Csv
+    Search
+}
+enum Msg {
+    Tick
+    Close
+    EraseLog
+    Resume(u8)
+    Back
+    Theme
+    Go(u8)
+    Choose(u8)
+    Cancel
+    Continue
+    Review
+    Accept
+    Start
+    Request(Intent)
+    ApplyPreset
+    Reset(bool)
+    Edit { target:Text,value:str }
+    Toggle(Switch)
+    Technology(u8)
+    Pair { power:str,quality:str }
+    Sensor(u8)
+    Geometry(u8)
+    AddCut
+    Calendar { row:u64,field:u8 }
+    Month(i64)
+    Day(str)
+    CloseDate
+    Locate(measure.Unassigned)
+    TimeMap(Option<u64>)
+    ApproveCut(u64)
+    RemoveCut(u64)
+    ClearCuts
+    ClearSpan
+    Expand(Role)
+    Mark { role:Role,path:str }
+    Remove { role:Role,all:bool,one:str }
+    Shift { role:Role,index:u64,next:u64 }
+    Refresh
+    SwapGrid(u64)
+    ResetMapping
+    Network { index:u64,technology:str }
+    MapTab(u64)
+    Select(Select)
+    Pick(str)
+    AllRules(bool)
+    Rule(str)
+    RuleActive(str)
+    Repair(str)
+    UndoRepair
+    Layer(u64)
+    TownPage(u64)
+    DefaultPaths
+    Indoor(bool)
+    Details
+    CsvAuto
+    CsvScope(u8)
+    CsvOpen(u64)
+    CsvQuick { i:u64,kind:u8 }
+    CsvColumn { i:u64,name:str }
+    Save(bool)
+    Dismiss
+}
+
+fn Editor.toggle(mut e:Editor,k:Switch) {
+    match k {
+        .Mobile => { e.mobile = !e.mobile
+            e.rebuild(true) },
+        .EmptyZones => e.empty = !e.empty,
+        .Custom => e.custom = !e.custom,
+        .Originals => e.originals = !e.originals,
+        .Quality => { e.sinr = !e.sinr
+            e.clear_span() },
+        .Share => e.share = !e.share,
+        .Continuous => { e.contiguous = !e.contiguous
+            e.clear_span() },
+        .BothGsm => { e.both_gsm = !e.both_gsm
+            e.clear_span() },
+        .PreferPassing => e.prefer = !e.prefer,
+        .GsmSch => e.sch = !e.sch,
+        .LteQuality => e.lte_sinr = !e.lte_sinr,
+        .Db => e.technology(e.tech,!e.db),
+        .Advanced => e.advanced = !e.advanced,
+        .Paused => e.paused = !e.paused
+    }
+}
+fn Cut.set(mut c:Cut,k:u8,value:str) {
+    match k { 0 => c.from_date = value.clone(), 1 => c.from_time = value.clone(),
+              2 => c.to_date = value.clone(),_ => c.to_time = value.clone() }
+}
+fn Desk.edit(mut s:Desk,move target:Text,value:str) {
+    match move target {
+        .Field(key) => {
+            s.active.e.fields.set(key,value)
+            if key == "template" && value != "" { s.active.e.template_reset = false }
+            if key == "speed" || key == "size" { s.active.e.clear_span() }
+            if key == "grid" { s.active.e.grid_error = "" }
+        },
+        .Cut { i,k } => { if i < s.active.e.cuts.len() { s.active.e.cuts[i].set(k,value) } },
+        .Search => {
+            if s.chooser.take() is .Some(c) { c.query = value.clone()
+                s.chooser = .Some(move c) }
+            return
+        },
+        .Csv => {
+            if s.active.result.take() is .Some(r) { r.csv.search = value.clone()
+                s.active.result = .Some(move r) }
+            return
+        }
+    }
+    s.changed()
+}
+fn Editor.chooser(e:Editor,which:Select) -> Option<Chooser> {
+    let title = ""
+    let current = ""
+    let options = Vec.new<str>()
+    let empty = true
+    match which {
+        .Encoding(i) => {
+            if i >= e.sources.len() { return .None }
+            title = "Kódovanie súboru"
+            current = e.sources[i].encoding.clone()
+            options = ["auto","utf-8","windows-1250","iso-8859-1","iso-8859-2"]
+            empty = false
+        },
+        .Frequency(i) | .Plmn(i) => {
+            let .Some(a) = e.sources.get_view(i) else { return .None }
+            let .Some(schema) = a.schemas.get_view(a.active) else { return .None }
+            if which is .Plmn(_) { title = "Stĺpec PLMN"
+                current = a.plmn.clone()
+                options = schema.columns.clone() }
+            else {
+                title = "Fyzická frekvencia v Hz"
+                current = a.frequency.clone()
+                for col in schema.columns {
+                    let k = measure.col_key(col)
+                    if k != "earfcn" && k != "nrarfcn" { options.push(col.clone()) }
+                }
+            }
+        },
+        .Mapping { kind,key } => {
+            if kind >= e.mappings.len() { return .None }
+            title = "Vyberte stĺpec · $key"
+            current = e.mappings[kind].names.get(key) ?? ""
+            options = e.mappings[kind].items.clone()
+        }
+    }
+    .Some(Chooser { title,which:which.clone(),options,current,empty })
+}
+fn Desk.pick(mut s:Desk,value:str) {
+    let .Some(c) = s.chooser.take() else { return }
+    match move c.which {
+        .Encoding(i) => {
+            if i >= s.active.e.sources.len() { return }
+            s.active.e.sources[i].encoding = value.clone()
+            s.active.e.sources[i].version = ""
+            s.reload(false)
+        },
+        .Frequency(i) => { if i < s.active.e.sources.len() { s.active.e.sources[i].frequency = value.clone() } },
+        .Plmn(i) => { if i < s.active.e.sources.len() { s.active.e.sources[i].plmn = value.clone() } },
+        .Mapping { kind,key } => {
+            if value == "" && key != "sinr" { let _ = s.active.e.mappings[kind].names.remove(key) }
+            else { s.active.e.mappings[kind].names.insert(key,value.clone()) }
+        }
+    }
+    s.active.e.clear_span()
+    s.changed()
+}
+
+fn Desk.shortcut(mut s:Desk) fails { measure.Problem } {
+    let blocked = false
+    let confirm = false
+    if s.active.checked is .Some(v) { blocked = v.report.blocked is .Some(_)
+        confirm = v.report.needs_confirmation }
+    let choice = workflow.shortcut(s.page,s.checked,s.accepted,blocked,confirm)
+    match choice {
+        1 => s.choose(workflow.COVERAGE),
+        2 => s.start()?,
+        3 => s.inspect(true)?,
+        4 => s.problem("Skontrolujte upozornenia a potvrďte pokračovanie tlačidlom."),
+        5 => s.accept()?,
+        6 => s.inspect(false)?,
+        _ => {}
+    }
+}
+
+fn Desk.repair_rule(mut s:Desk,path:str) fails { measure.Problem } {
+    let i = s.active.e.mode()
+    let .Some(v) = s.active.checked else { return }
+    let before = s.active.e.filters[i].clone()
+    let repair = Repair { before,key:"",path:path.clone(),old_count:v.report.unassigned,
+        stats:v.report.networks.clone(),inputs:v.inputs.clone(),versions:v.versions.clone() }
+    s.active.e.filters[i].enable(path,true)
+    s.active.e.clear_span()
+    repair.key = measure.review_key(s.active.e.configure()?)
+    s.active.repair = .Some(move repair)
+    s.inspect(false)?
+}
+
+fn Desk.handle(mut s:Desk,move msg:Msg) fails { measure.Problem } {
+    if msg is .Tick { return }
+    if msg is .Cancel { s.cancel = true
+        return }
+    if s.locked() { if msg is .Close { s.flash("Počkajte na dokončenie spracovania.") }
+        return }
+    if s.chooser is .Some(_) {
+        match move msg {
+            .Pick(v) => s.pick(v),
+            .Edit { target,value } => s.edit(move target,value),
+            .Back | .Dismiss => s.chooser = .None,
+            .Close => s.chooser = .None,
+            _ => {}
+        }
+        return
+    }
+    match move msg {
+        .Tick | .Cancel | .Pick(_) => {},
+        .Dismiss => { s.error = ""
+            s.collisions.clear()
+            s.notice = "" },
+        .EraseLog => s.logs.clear(),
+        .Resume(task) => {
+            s.closing = false
+            if s.active.e.flow() != task {
+                let .Some(w) = s.parked.get_view(task) else { return }
+                let chosen = w.e.task
+                s.choose(chosen)
+            }
+            if s.active.result is .Some(_) { s.navigate(RESULTS) }
+        },
+        .Close => {
+            if s.unsaved() { s.closing = true
+                s.navigate(RESET) } else { s.quit = true }
+        },
+        .Back => { s.closing = false
+            s.back() },
+        .Theme => s.dark = !s.dark,
+        .Go(page) => { s.closing = false
+            s.navigate(page) },
+        .Choose(task) => s.choose(task),
+        .Continue => { if s.busy is .None { s.shortcut()? } },
+        .Review => { if s.busy is .None { s.inspect(false)? } },
+        .Accept => s.accept()?,
+        .Start => { if s.busy is .None { s.start()? } },
+        .Request(intent) => s.requested = .Some(move intent),
+        .ApplyPreset => {
+            if s.preset is .Some(v) && !s.started() {
+                let p = v.clone()
+                s.choose(p.target())
+                s.active.e.apply(p)
+                s.changed()
+                s.flash("Parametre sú načítané. Pri nových meraniach overte stĺpce a filtre.")
+            }
+        },
+        .Reset(reuse) => s.reset(reuse),
+        .Edit { target,value } => s.edit(move target,value),
+        .Toggle(k) => { s.active.e.toggle(k)
+            if k is .Db && s.active.e.template_reset { s.active.checked = .None }
+            s.changed() },
+        .Technology(t) => {
+            let db = s.active.e.db
+            s.active.e.technology(t,db)
+            if s.active.e.template_reset { s.active.checked = .None }
+            s.changed()
+        },
+        .Pair { power,quality } => {
+            s.active.e.mappings[3].names.insert("rsrp",power)
+            s.active.e.mappings[3].names.insert("sinr",quality)
+            s.active.e.clear_span()
+            s.changed()
+        },
+        .Sensor(t) => { s.active.e.stream = t
+            s.active.e.rebuild(true)
+            s.changed() },
+        .Geometry(mode) => { s.active.e.zone = mode
+            s.active.e.clear_span()
+            s.changed() },
+        .Expand(r) => { if s.active.expanded == .Some(r) { s.active.expanded = .None } else { s.active.expanded = .Some(r) } },
+        .Calendar { row,field } => s.open_calendar(row,field),
+        .Month(dx) => {
+            if s.calendar is .Some(c) {
+                let m = std.time.add_months(c.month,dx)
+                if m.year > 0 && m.year <= 9999 { s.calendar = .Some(CalendarPage { month:m,..c }) }
+            }
+        },
+        .Day(date) => {
+            if s.calendar.take() is .Some(c) { s.edit(.Cut { i:c.row,k:c.field },date) }
+        },
+        .CloseDate => s.calendar = .None,
+        .Locate(row) => { s.locate = .Some(move row)
+            s.navigate(MAP) },
+        .TimeMap(row) => { s.time_edit = row
+            s.time_pick = true
+            s.navigate(MAP) },
+        .AddCut => { s.active.e.add_cut()
+            s.changed() },
+        .ApproveCut(i) => {
+            if i < s.active.e.cuts.len() {
+                let v = s.active.e.cuts[i].interval()?
+                s.active.e.cuts[i].approved = .Some(v)
+                s.changed()
+            }
+        },
+        .RemoveCut(i) => { s.calendar = .None
+            let _ = s.active.e.cuts.try_remove(i)
+            s.changed() },
+        .ClearCuts => { s.active.e.cuts.clear()
+            s.active.e.paused = false
+            s.changed() },
+        .ClearSpan => { s.active.e.clear_span()
+            s.changed() },
+        .Mark { role,path } => s.active.e.select(role,path),
+        .Remove { role,all,one } => {
+            s.active.e.remove(role,all,one)
+            if role == .Rules { s.active.repair = .None
+                s.rule = .None
+                s.rule_path = "" }
+            s.changed()
+            if role == .Main { s.reload(false) }
+        },
+        .Shift { role,index,next } => { s.active.e.shift(role,index,next)
+            s.changed() },
+        .Refresh => s.reload(true),
+        .ResetMapping => { s.active.e.rebuild(true)
+            s.active.e.clear_span()
+            s.changed() },
+        .SwapGrid(i) => {
+            let path = s.active.e.fields.value("grid")
+            if i >= s.active.e.sources.len() || path == "" || text_in(s.active.e.main_files(),path) { return }
+            let old = std.mem.replace(mut s.active.e.sources[i],Source { path })
+            s.active.e.fields.set("grid",old.path)
+            s.active.e.manual = false
+            s.active.e.clear_span()
+            s.active.e.selected.clear()
+            s.changed()
+            s.reload(false)
+        },
+        .Network { index,technology } => {
+            if index < s.active.e.sources.len() {
+                s.active.e.sources[index].technology = move technology
+                s.active.e.rebuild(false)
+                s.changed()
+            }
+        },
+        .MapTab(i) => s.active.e.map_tab = i,
+        .Select(picker) => s.chooser = s.active.e.chooser(picker),
+        .AllRules(on) => {
+            let i = s.active.e.mode()
+            s.active.e.filters[i].enabled = if on { s.active.e.filters[i].files.clone() } else { [] }
+            s.active.e.clear_span()
+            s.active.repair = .None
+            s.changed()
+        },
+        .Rule(path) => {
+            s.rule = .None
+            if s.rule_path == path { s.rule_path = "" }
+            else { s.rule_path = path.clone()
+                s.begin(.Filter,"Načítavam filter",.Filter { path }) }
+        },
+        .RuleActive(path) => {
+            let i = s.active.e.mode()
+            let on = !text_in(s.active.e.filters[i].enabled,path)
+            s.active.e.filters[i].enable(path,on)
+            s.active.repair = .None
+            s.active.e.clear_span()
+            s.changed()
+        },
+        .Repair(path) => s.repair_rule(path)?,
+        .UndoRepair => {
+            if s.active.repair.take() is .Some(v) {
+                let i = s.active.e.mode()
+                s.active.e.filters[i] = v.before
+                s.inspect(false)?
+            }
+        },
+        .Layer(i) => {
+            if s.active.result.take() is .Some(r) {
+                if i < r.data.map.layers.len() {
+                    r.layer = i
+                    let l = r.data.map.layers[i]
+                    r.csv.suggested = workflow.suggested_scope(0,false,workflow.coverage(r.task),l.mcc == "" && l.mnc == "")
+                    s.navigate(MAP)
+                }
+                s.active.result = .Some(move r)
+            }
+        },
+        .DefaultPaths => {
+            if s.active.result is .Some(r) {
+                for i in 0..2 { s.active.e.fields.set(r.output_key(i),"") }
+            }
+            s.changed()
+        },
+        .Save(replace) => s.save(replace),
+        other => {
+            let .Some(r) = s.active.result.take() else { return }
+            match move other {
+                .TownPage(page) => r.town_page = page,
+                .Indoor(inside) => r.indoor = inside,
+                .Details => r.details = !r.details,
+                .CsvAuto => { r.csv.manual = false
+                    r.prepare_export() },
+                .CsvScope(scope) => r.select_scope(scope,true),
+                .CsvOpen(i) => { r.csv.open = if r.csv.open == .Some(i) { .None } else { .Some(i) }
+                    r.csv.search = "" },
+                .CsvQuick { i,kind } => r.csv.quick(i,r.headers[i],r.data.map.signals,kind),
+                .CsvColumn { i,name } => r.csv.toggle(i,name),
+                _ => {}
+            }
+            s.active.result = .Some(move r)
+            s.collisions.clear()
+            s.error = ""
+        }
+    }
+}
+
+fn update(mut s:Desk,move msg:Msg,mut cmds:ui.Cmds<Msg>) {
+    s.handle(move msg) catch { e => s.problem(e.message) }
+    if s.quit { cmds.quit() }
+}

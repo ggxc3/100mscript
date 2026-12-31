@@ -1,0 +1,208 @@
+namespace desktop
+
+fn geometry(mut v:ui.View<Msg>,p:Palette,e:Editor) {
+    let b = panel(mut v,p)
+    v.col("geometry",b) { mut v =>
+        heading(mut v,p,"Ako rozdeliť merania?")
+        v.row("choices",ui.Box.row(8.0)) { mut v =>
+            tab(mut v,p,"segments","Úseky po trase",e.zone == 0,.Geometry(0),true)
+            tab(mut v,p,"center","Štvorce · stred",e.zone == 1,.Geometry(1),true)
+            tab(mut v,p,"original","Štvorce · prvý bod",e.zone == 2,.Geometry(2),true)
+        }
+        v.row("size",ui.Box.row(16.0)) { mut v =>
+            let hint = match e.zone {
+                0 => "Vzdialenosť meriame pozdĺž trasy. Poloha vo výstupe označuje začiatok úseku.",
+                1 => "Vytvoríme mriežku S-JTSK. Poloha vo výstupe označuje stred štvorca.",
+                _ => "Vytvoríme mriežku S-JTSK. Poloha vo výstupe označuje prvé meranie v štvorci."
+            }
+            v.col("value",ui.Box { w:fixed(210.0) }) { mut v =>
+                field(mut v,p,e.fields,"size",if e.zone == 0 { "Dĺžka úseku (m)" } else { "Strana štvorca (m)" },"100",1)
+            }
+            v.col("explain",ui.Box {}) { mut v => note(mut v,p,hint) }
+        }
+        if e.task == workflow.COVERAGE && e.zone == 0 {
+            if e.sources.len() > 1 {
+                toggle(mut v,p,"continuous","Spojiť súbory do jednej súvislej jazdy",e.contiguous,.Continuous)
+                note(mut v,p,"Pri vypnutí sa vzdialenosť počíta od začiatku každého súboru. Čísla úsekov zostávajú jedinečné.")
+            }
+            if e.first is .Some(a) && e.last is .Some(z) {
+                v.row("range",ui.Box.row(10.0)) { mut v =>
+                    label(mut v,"Vybrané úseky $a – $z",p.accent,14.0,true)
+                    btn(mut v,p,"clear","Celá trasa",.ClearSpan)
+                }
+            }
+        }
+    }
+}
+
+fn Editor.common_column(e:Editor,key:str) -> Option<str> {
+    let name = ""
+    for s in e.sources {
+        let .Some(schema) = s.schemas.get_view(s.active) else { return .None }
+        let col = for c in schema.columns { if measure.col_key(c) == key { break c.clone() } } else { return .None }
+        if name == "" { name = col }
+    }
+    if name == "" { .None } else { .Some(name) }
+}
+
+fn signal_pair(mut v:ui.View<Msg>,p:Palette,e:Editor) {
+    let map = e.mappings[3].names
+    let a = map.get("rsrp") ?? "Chýba výkon"
+    let b = if !e.sinr || e.tech == measure.GSM { "Bez kontroly SINR" } else { map.get("sinr") ?? "Chýba SINR" }
+    v.row("pair",ui.Box.row(12.0)) { mut v =>
+        v.col("labels",ui.Box.col(4.0)) { mut v =>
+            label(mut v,"Stĺpce signálu",p.ink,14.0,true)
+            note(mut v,p,"$a  ·  $b")
+        }
+        btn(mut v,p,"map-columns","Vybrať stĺpce ručne",.Go(MAPPING))
+    }
+    if e.tech == measure.SA || e.tech == measure.NSA {
+        let pairs = ["SS_PBCH","SSS","SSS_PBCH","DM_RS","PBCH","PSS","SS","NRSS",""]
+        for k in 0..2 {
+            v.row("pairs-$k",ui.Box.row(7.0)) { mut v =>
+                for j in (k*5)..std.num.min((k+1)*5,pairs.len()) {
+                    let prefix = pairs[j]
+                    let .Some(power) = e.common_column(measure.col_key("${prefix}rsrp")) else { continue }
+                    let .Some(quality) = e.common_column(measure.col_key("${prefix}sinr")) else { continue }
+                    let name = if prefix == "" { "RSRP" } else { prefix.clone() }
+                    let on = power == a && (quality == b || !e.sinr)
+                    tab(mut v,p,"pair-$j",name,on,.Pair { power,quality })
+                }
+            }
+        }
+    }
+}
+
+fn limits(mut v:ui.View<Msg>,p:Palette,e:Editor) {
+    let t = e.tech
+    let b = panel(mut v,p)
+    v.col("limits",b) { mut v =>
+        v.row("title",ui.Box.row(9.0)) { mut v =>
+            heading(mut v,p,"Podmienky signálu · ${measure.tech_label(t)}")
+            v.space()
+            if t != measure.GSM { tick(mut v,p,"quality","Zohľadniť SINR",e.sinr,.Toggle(.Quality),false) }
+        }
+        v.row("minimum",ui.Box { gap:14.0 }) { mut v =>
+            field(mut v,p,e.fields,"power$t","Minimálna sila signálu (dBm)","−110",0)
+            if t != measure.GSM && e.sinr { field(mut v,p,e.fields,"quality$t","Minimálna kvalita SINR (dB)","−5",0) }
+            else { v.col("hint",ui.Box {}) { mut v => note(mut v,p,"Hodnotí sa iba sila signálu.") } }
+        }
+        v.row("corrections",ui.Box { gap:14.0 }) { mut v =>
+            field(mut v,p,e.fields,"antenna","Korekcia antény (dB)","0",0)
+            field(mut v,p,e.fields,"building","Útlm budovy (dB)","0",0)
+        }
+        let outside = measure.editor_number(e.fields.value("power$t"))+measure.editor_number(e.fields.value("antenna"))
+        let inside = outside+measure.editor_number(e.fields.value("building"))
+        if std.f64.is_finite(outside) && std.f64.is_finite(inside) {
+            let band = block(mut v,p.tint,14.0)
+            v.row("thresholds",ui.Box { align:.Center,..band }) { mut v =>
+                label(mut v,"Vonku   ${decimal(outside)} dBm",p.accent,15.0,true)
+                v.space()
+                label(mut v,"Vnútri   ${decimal(inside)} dBm",p.accent,15.0,true)
+                v.space()
+                button(mut v,p,"explain","Ako čítať prahy?",.Link,.Go(HELP))
+            }
+        } else { warning(mut v,p,"Skontrolujte výkon a korekcie. Súčet musí byť platné číslo.") }
+        signal_pair(mut v,p,e)
+    }
+}
+fn extra_limits(mut v:ui.View<Msg>,p:Palette,e:Editor) {
+    if (e.task == workflow.COVERAGE || e.task == workflow.ZONES) && e.needs_lte() {
+        let b = panel(mut v,p)
+        v.col("sync",b) { mut v =>
+            field(mut v,p,e.fields,"tolerance","Tolerancia času (ms)","1000",3)
+            note(mut v,p,"Ako ďaleko pred alebo po meraní hľadáme potvrdenie cez LTE.")
+        }
+    }
+    if e.mode() == workflow.AREA && e.needs_lte() {
+        let b = panel(mut v,p)
+        v.col("lte",b) { mut v =>
+            heading(mut v,p,"Podmienky pre doplnkové LTE")
+            v.row("pair",ui.Box { gap:14.0 }) { mut v =>
+                field(mut v,p,e.fields,"power1","Prah LTE (dBm)","−110",0)
+                if e.lte_sinr { field(mut v,p,e.fields,"quality1","SINR LTE (dB)","−5",0) }
+            }
+            toggle(mut v,p,"required","Vyžadovať SINR v LTE",e.lte_sinr,.LteQuality)
+        }
+    }
+    if e.task == workflow.REPORT_AREA {
+        let b = panel(mut v,p)
+        v.col("gsm",b) { mut v =>
+            heading(mut v,p,"Doplnkové GSM v protokole")
+            field(mut v,p,e.fields,"power0","Prah GSM (dBm)","−110",0)
+            toggle(mut v,p,"sch","Použiť SCHPower pre GSM",e.sch,.GsmSch)
+            toggle(mut v,p,"both","Skontrolovať TotalPower aj SCHPower",e.both_gsm,.BothGsm)
+        }
+    }
+}
+fn settings_page(mut v:ui.View<Msg>,s:Desk,p:Palette) {
+    let e = s.active.e
+    let m = e.mode()
+    let text = if m == workflow.FREQUENCIES { "Bez zapnutých filtrov sa zhoda siete nekontroluje. Šírky pásma BW môžete nechať na nule." }
+        else if m == workflow.ZONES { "Nastavte spôsob rozdelenia meraní a prahy pre pôvodný výpočet." }
+        else { "Upravte minimá podľa metodiky. Rovnosť s prahom stačí." }
+    title(mut v,p,"Nastavenia · ${e.name()}",text)
+    if m <= workflow.COVERAGE { geometry(mut v,p,e) }
+    if m == workflow.STATIONS {
+        let b = panel(mut v,p)
+        v.col("radius",b) { mut v =>
+            field(mut v,p,e.fields,"radius","Polomer stanovišťa (m)","1,5",1)
+            note(mut v,p,"Stred je priemer polôh v súbore. Započítajú sa aj body presne na hranici.")
+        }
+    }
+    if m == workflow.FREQUENCIES {
+        let b = panel(mut v,p)
+        v.col("bw",b) { mut v =>
+            v.row("bands",ui.Box { gap:14.0 }) { mut v =>
+                field(mut v,p,e.fields,"bw0","BW pre LTE (MHz)","0",2)
+                field(mut v,p,e.fields,"bw1","BW pre 5G (MHz)","0",2)
+            }
+            note(mut v,p,"Odchýlka ± od stredu pásma. Nula overí len stred.")
+        }
+    } else if m == workflow.ZONES {
+        let b = panel(mut v,p)
+        v.col("zones",b) { mut v =>
+            v.row("signal",ui.Box { gap:14.0 }) { mut v =>
+                field(mut v,p,e.fields,"power","Minimálny RSRP (dBm)","−110",0)
+                field(mut v,p,e.fields,"quality","Minimálny SINR (dB)","−5",0)
+            }
+            toggle(mut v,p,"fill","Doplniť prázdne zóny a úseky",e.empty,.EmptyZones)
+            if e.empty {
+                toggle(mut v,p,"custom","Pridať vlastných operátorov",e.custom,.Custom)
+                if e.custom {
+                    field(mut v,p,e.fields,"operators","MCC:MNC alebo MCC:MNC:PCI, oddelené medzerou","231:1 231:2:10")
+                }
+            }
+        }
+    } else { limits(mut v,p,e) }
+    extra_limits(mut v,p,e)
+    let more = panel(mut v,p)
+    v.col("advanced",more) { mut v =>
+        v.row("header",ui.Box.row(10.0)) { mut v =>
+            btn(mut v,p,"more",if e.advanced { "Skryť ďalšie nastavenia" } else { "Ďalšie nastavenia" },.Toggle(.Advanced))
+            let n = if e.paused { 0u64 } else { e.cuts.len() }
+            note(mut v,p,"Zapnuté filtre · ${e.filters[m].enabled.len()}     Intervaly · $n")
+        }
+        if e.advanced {
+            options_bar(mut v,s,p)
+            if e.coverage() {
+                toggle(mut v,p,"share","Zdieľanie siete · ponechať aj pôvodné riadky",e.share,.Share)
+                if m == workflow.STATIONS { toggle(mut v,p,"prefer","Uprednostniť vyhovujúcu bunku",e.prefer,.PreferPassing) }
+                if e.tech == measure.NSA || e.tech == measure.LTE || e.task == workflow.REPORT_AREA {
+                    field(mut v,p,e.fields,"nr","Stĺpec príznaku NR v LTE · voliteľné","5G NR alebo NR")
+                }
+                if e.tech == measure.GSM { toggle(mut v,p,"both","Skontrolovať TotalPower aj SCHPower",e.both_gsm,.BothGsm) }
+                field(mut v,p,e.fields,"speed","Najvyššia rýchlosť (km/h)","Predvolené",2)
+                note(mut v,p,if e.task == workflow.COVERAGE { "Prázdne pole ponechá merania bez obmedzenia rýchlosti." }
+                    else { "Prázdne pole znamená pre LTE a GSM limit 150 km/h, pre 5G bez obmedzenia." })
+            } else if m == workflow.ZONES {
+                toggle(mut v,p,"originals","Ponechať pôvodné riadky pri použití filtrov",e.originals,.Originals)
+            }
+        } else {
+            if e.coverage() && e.fields.value("speed") != "" { note(mut v,p,"Rýchlosť do ${e.fields.value("speed")} km/h") }
+            if e.coverage() && e.share { note(mut v,p,"Zdieľanie siete je zapnuté.") }
+            if m == workflow.ZONES && e.originals { note(mut v,p,"Pôvodné riadky sa zachovajú.") }
+        }
+    }
+    if !s.checked { warning(mut v,p,"Zmenené nastavenia vyžadujú novú kontrolu. Pred výpočtom ju zopakujeme.") }
+}

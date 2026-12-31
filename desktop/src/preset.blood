@@ -1,0 +1,116 @@
+namespace desktop
+
+// Keep the original format. Paths, network filters and time exclusions
+// never enter this structure and nothing is persisted automatically.
+@derive(std.Json)
+@std.Json(deny_unknown_fields:true)
+struct Preset {
+    flow:str = "measurements", db:bool = false, task:str, technology:str, zone:u8, size_m:f64,
+    radius_m:f64, power:f64, quality:Option<f64>, antenna:f64, building:f64, bandwidth:Vec<f64>
+}
+
+fn decimal(n:f64) -> str { measure.raw_number(n).replace(".",",") }
+
+fn preset_path() -> str needs { std.sys.Env } {
+    let dir = if std.os.windows() { std.os.env("LOCALAPPDATA") ?? return "" }
+    else if std.os.macos() { std.path.join(std.os.env("HOME") ?? return "","Library/Application Support") }
+    else { std.os.env("XDG_CONFIG_HOME") ?? std.path.join(std.os.env("HOME") ?? return "",".config") }
+    if !std.path.OsPath.from_str(dir).is_absolute() { return "" }
+    std.path.join(std.path.join(dir,"100mscript"),"parametre-v1.json")
+}
+
+fn make_preset(c:measure.Config) -> Preset {
+    let t = measure.task_of(c)
+    let o = c.coverage
+    let report = o.template_path.len() > 0
+    Preset { flow:if !report { "measurements" } else if t == workflow.AREA { "area_report" } else { "station_report" },
+        task:TASKS[t].clone(),technology:o.technology.clone(),db:o.db,
+        zone:if c.zone_mode == "center" { 1 } else if c.zone_mode == "original" { 2 } else { 0 },
+        size_m:c.zone_size_m,radius_m:o.radius_m,power:c.rsrp_threshold,
+        quality:if workflow.coverage(t) && !o.use_sinr { .None } else { .Some(c.sinr_threshold) },
+        antenna:o.antenna_db,building:o.building_db,bandwidth:[c.frequency_lte_bv_mhz,c.frequency_5g_bv_mhz] }
+}
+
+fn Preset.target(p:Preset) -> u8 {
+    if p.flow == "area_report" { return workflow.REPORT_AREA }
+    if p.flow == "station_report" { return workflow.REPORT_STATIONS }
+    for i in 0..5 { if TASKS[i] == p.task { return i.to_u8() } }
+    0
+}
+
+fn Preset.valid(p:Preset) -> bool {
+    if !text_in(TECHS,p.technology) || !text_in(TASKS,p.task) { return false }
+    if p.flow != "measurements" {
+        if p.technology == "gsm" || (p.flow != "station_report" && p.flow != "area_report") { return false }
+        if TASKS[workflow.mode(p.target())] != p.task { return false }
+    }
+    p.zone < 3 && p.size_m > 0.0 && (p.task != "points" || p.radius_m > 0.0) &&
+        p.bandwidth.len() == 2 && p.bandwidth[0] >= 0.0 && p.bandwidth[1] >= 0.0
+}
+
+fn load_preset(path:str) -> Option<Preset> needs { std.sys.Fs } {
+    if path == "" { return .None }
+    let file = std.sys.Fs.stat(path) ?? return .None
+    if file.kind != .File || file.len > 4096 { return .None }
+    let bytes = std.sys.Fs.read(path) ?? return .None
+    let p = std.json.decode_bytes<Preset>(bytes) ?? return .None
+    if p.valid() { .Some(p) } else { .None }
+}
+
+fn save_preset(path:str,p:Option<Preset>) needs { std.sys.Fs } fails { measure.Problem } {
+    let dir = std.path.parent(path) ?? ""
+    measure.require(path != "" && dir != "","Chýba priečinok používateľa.")?
+    if p is .Some(v) {
+        measure.require(v.valid(),"Skontrolujte parametre merania.")?
+        std.sys.Fs.make_dir_all(dir) catch { e => fail disk.io_error(e) }
+        std.sys.Fs.write_atomic(path,std.json.encode(v)) catch { e => fail disk.io_error(e) }
+    } else {
+        std.sys.Fs.remove(path) catch { e => { if e.kind != .NotFound { fail disk.io_error(e) } } }
+    }
+}
+
+fn Preset.caption(p:Preset) -> str {
+    let name = TASK_NAMES[p.target()].clone()
+    if p.task == "frequencies" { return "$name · BW LTE ${decimal(p.bandwidth[0])} MHz a 5G ${decimal(p.bandwidth[1])} MHz" }
+    if p.db { name.push(" DB") }
+    if workflow.coverage(p.target()) { name.push(" · ${measure.tech_label(measure.tech_code(p.technology))}") }
+    name.push(" · ${decimal(p.power)} dBm")
+    if p.quality is .Some(q) { name.push(" · ${decimal(q)} dB") }
+    else if p.technology != "gsm" { name.push(" · bez kontroly SINR") }
+    name
+}
+
+fn Editor.apply(mut e:Editor,p:Preset) {
+    if !p.valid() { return }
+    e.task = p.target()
+    if p.task != "area" && p.task != "points" { e.zone = p.zone
+        e.fields.set("size",decimal(p.size_m)) }
+    if p.task == "frequencies" {
+        e.fields.set("bw0",decimal(p.bandwidth[0]))
+        e.fields.set("bw1",decimal(p.bandwidth[1]))
+    } else if p.task == "zones" {
+        e.fields.set("power",decimal(p.power))
+        if p.quality is .Some(q) { e.fields.set("quality",decimal(q)) }
+    } else {
+        e.technology(measure.tech_code(p.technology),p.db)
+        e.sinr = p.quality is .Some(_) || p.technology == "gsm"
+        e.fields.set("power${e.tech}",decimal(p.power))
+        if p.quality is .Some(q) { e.fields.set("quality${e.tech}",decimal(q)) }
+        e.fields.set("antenna",decimal(p.antenna))
+        e.fields.set("building",decimal(p.building))
+        if p.task == "points" { e.fields.set("radius",decimal(p.radius_m)) }
+    }
+}
+
+test "existing saved parameters apply without restoring private input paths" {
+    let c = measure.Config { file_path:"private/drive.sqc",mode:.Some("area"),
+        coverage:measure.CoverageOptions { technology:"5g_nsa",template_path:"private/first.xlsx",db:true,use_sinr:false } }
+    let data = std.json.encode(make_preset(c))
+    assert !data.contains("private") && !data.contains("file_path")
+    let p = std.json.decode<Preset>(data)?
+    assert p.valid() && p.flow == "area_report"
+    let e = Editor {}
+    e.apply(p)
+    assert e.task == workflow.REPORT_AREA && e.tech == measure.NSA && e.db && !e.sinr
+    assert e.source_paths().len() == 0
+}

@@ -1,0 +1,18 @@
+Package {
+    name: "desktop"
+    entry: "desktop.main"
+    caps: [.Env, .Fs, .Stdio, .Process, .Scheduler, .Clock]
+    ffi: Ffi { symbols: ["blood_ui_desktop_*"] }
+    deps: [
+        Dep { name: "measure", allow_ffi: true, caps: [.Fs] },
+        Dep { name: "disk", allow_ffi: true, caps: [.Fs] },
+        Dep { name: "cartography" },
+        Dep { name: "workflow" },
+        Dep { name: "image", source: .Blood },
+        Dep { name: "text.font", source: .Blood },
+        Dep { name: "svg", source: .Blood },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
+    ]
+}

@@ -1,0 +1,137 @@
+namespace desktop
+
+@derive(Copy)
+struct Palette {
+    dark:bool, small:bool, bg:ui.Color,panel:ui.Color,faint:ui.Color,line:ui.Color,muted:ui.Color,
+    ink:ui.Color,sub:ui.Color,accent:ui.Color,tint:ui.Color,error:ui.Color,rail:ui.Color,
+    warn:ui.Color,amber:ui.Color,blue:ui.Color,ice:ui.Color,white:ui.Color,strong:ui.Color
+}
+
+fn tone(dark:bool,a:u32,b:u32) -> ui.Color { ui.Color.from_rgb(if dark { b } else { a },1.0) }
+fn colors(d:bool,small:bool) -> Palette {
+    Palette { dark:d,small,bg:tone(d,0xffffff,0x151b20),panel:tone(d,0xf5f9f7,0x1c272a),
+        faint:tone(d,0xedf5f1,0x253639),line:tone(d,0xd6e4de,0x32424b),muted:tone(d,0xa8c6ba,0x52636c),
+        ink:tone(d,0x162f29,0xeaf0f4),sub:tone(d,0x4c6760,0xabbcc7),accent:tone(d,0x00775a,0x6ad9c4),
+        tint:tone(d,0xe4f4ed,0x173b38),error:tone(d,0xb13934,0xff9a91),rail:tone(d,0xeff7f3,0x172b28),
+        warn:tone(d,0x94500d,0xffc77d),amber:tone(d,0xfff6e5,0x3c3020),blue:tone(d,0x225d99,0x93c6ff),
+        ice:tone(d,0xedf5fe,0x203349),white:tone(d,0xffffff,0x102e23),strong:tone(d,0x00654d,0x78e5cd) }
+}
+
+fn fixed(pt:f32) -> ui.Sizing { ui.Sizing.fixed(pt) }
+fn font(pt:f32,bold:bool) -> ui.Font {
+    ui.Font { size_pt:pt, face:if bold { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR },
+        explicit_face:true, line_height:pt*1.35,letter_spacing:if pt > 20.0 { -0.5 } else { 0.0 } }
+}
+
+fn label(mut v:ui.View<Msg>,value:str,color:ui.Color,pt:f32,bold:bool = false) {
+    v.label_styled(value,v.style(ui.Style { color:.Some(color),font:font(pt,bold) }))
+}
+fn centered(mut v:ui.View<Msg>,key:str,txt:str,ink:ui.Color,pt:f32,bold:bool = true) {
+    v.text_box(key,txt,.Fill,.Hug,v.style(ui.Style { color:.Some(ink),font:font(pt,bold),text_align:.Some(.Center) }))
+}
+fn title(mut v:ui.View<Msg>,p:Palette,text:str,detail:str) {
+    v.col("title",ui.Box.col(7.0)) { mut v =>
+        label(mut v,text,p.ink,if p.small { 26.0 } else { 30.0 },true)
+        if detail != "" { label(mut v,detail,p.sub,if p.small { 14.0 } else { 15.0 }) }
+    }
+}
+fn heading(mut v:ui.View<Msg>,p:Palette,text:str) { label(mut v,text,p.ink,16.0,true) }
+fn note(mut v:ui.View<Msg>,p:Palette,text:str) { if text != "" { label(mut v,text,p.sub,13.0) } }
+fn warning(mut v:ui.View<Msg>,p:Palette,text:str) { if text != "" { label(mut v,text,p.warn,13.0,true) } }
+fn line(mut v:ui.View<Msg>,key:str,p:Palette) {
+    v.rect(key,ui.Box { style:v.style(ui.Style { bg:.Some(p.line) }),h:fixed(1.0) })
+}
+fn panel(mut v:ui.View<Msg>,p:Palette,padding:f32 = 16.0,gap:f32 = 10.0) -> ui.Box {
+    let style = v.style(ui.Style { bg:.Some(p.bg),border:.Some(p.line),border_w:1.0,radius:12.0 })
+    ui.Box { style,pad:ui.Insets.all(padding),gap }
+}
+fn block(mut v:ui.View<Msg>,color:ui.Color,pad:f32 = 14.0,gap:f32 = 8.0) -> ui.Box {
+    ui.Box { style:v.style(ui.Style { bg:.Some(color),radius:10.0 }),pad:ui.Insets.all(pad),gap }
+}
+
+@derive(Copy,Eq)
+enum Kind { Main, Button, Link, Active, Danger, Plain, Off }
+fn button(mut v:ui.View<Msg>,p:Palette,key:str,text:str,kind:Kind,move msg:Msg,wide:bool = false) {
+    let light = kind == .Plain || kind == .Link
+    let fill = match kind { .Main => p.accent,.Active => p.tint,.Off => p.panel,_ => if light { ui.Color.clear() } else { p.bg } }
+    let ink = match kind { .Main => p.white,.Danger => p.error,.Active | .Link => p.accent,
+        .Plain | .Off => p.sub,_ => p.ink }
+    let style = v.style(ui.Style { bg:.Some(fill),color:.Some(ink),border_w:if light || kind == .Main { 0.0 } else { 1.0 },
+        border:.Some(if kind == .Active { p.accent } else { p.line }),
+        hover_bg:.Some(if kind == .Main { p.strong } else { p.faint }),
+        hover_border:.Some(p.muted),pressed_bg:.Some(if kind == .Main { p.strong } else { p.tint }),
+        opacity:if kind == .Off { 0.62 } else { 1.0 },
+        pad:ui.Insets.xy(if light { 7.0 } else if kind == .Main { 17.0 } else { 12.0 },if light { 7.0 } else if kind == .Main { 10.0 } else { 8.0 }),
+        radius:8.0,font:font(if kind == .Main { 14.5 } else { 13.5 },kind != .Plain),
+        text_align:.Some(.Center) })
+    let w = if wide { ui.Sizing.Fill } else { ui.Sizing.Hug }
+    let h = fixed(if kind == .Main { 41.0 } else if light { 32.0 } else { 36.0 })
+    if kind == .Off {
+        v.row(key,ui.Box { w,h,style,justify:.Center,align:.Center }) { mut v =>
+            label(mut v,text,p.sub,13.5,true)
+        }
+    } else { v.button_box(key,text,w,h,style,move msg) }
+}
+fn btn(mut v:ui.View<Msg>,p:Palette,key:str,text:str,move msg:Msg) {
+    button(mut v,p,key,text,.Button,move msg)
+}
+fn tab(mut v:ui.View<Msg>,p:Palette,key:str,text:str,on:bool,move msg:Msg,wide:bool = false) {
+    button(mut v,p,key,text,if on { .Active } else { .Button },move msg,wide)
+}
+fn tick(mut v:ui.View<Msg>,p:Palette,key:str,title:str,on:bool,move msg:Msg,wide:bool = true) {
+    let style = v.style(ui.Style { radius:6.0,hover_bg:.Some(p.faint) })
+    v.row(key,ui.Box { style,w:if wide { .Fill } else { .Hug },min_h:30.0,align:.Center,gap:9.0,pad:ui.Insets.xy(3.0,3.0) }) { mut v =>
+        let id = v.style(ui.Style { bg:.Some(if on { p.accent } else { p.bg }),
+            radius:5.0,border_w:1.0,border:.Some(if on { p.accent } else { p.muted }) })
+        v.row("box",ui.Box { w:fixed(19.0),h:fixed(19.0),style:id,align:.Center,justify:.Center }) { mut v =>
+            if on { label(mut v,"✓",p.white,14.0,true) }
+        }
+        if title != "" { label(mut v,title,p.ink,14.0) }
+    }
+    v.on_click(move msg)
+}
+fn toggle(mut v:ui.View<Msg>,p:Palette,key:str,title:str,on:bool,k:Switch) {
+    tick(mut v,p,key,title,on,.Toggle(k))
+}
+fn input(mut v:ui.View<Msg>,p:Palette,key:str,hint:str,value:str,target:Text,bad:bool = false) {
+    let style = v.style(ui.Style { color:.Some(p.ink),bg:.Some(p.bg),border_w:1.0,radius:8.0,
+        border:.Some(if bad { p.error } else { p.muted }),hover_border:.Some(p.accent),
+        pad:ui.Insets.xy(10.0,6.0),caret_ink:.Some(p.accent) })
+    let spec = ui.FieldSpec { h:fixed(36.0),style,font:.Some(font(14.0,false)) }
+    v.field(key,hint,value,spec) { move value => Msg.Edit { target:target.clone(),value } }
+}
+fn field(mut v:ui.View<Msg>,p:Palette,f:Fields,key:str,title:str,hint:str,kind:u8 = 255) {
+    let value = f.get(key)
+    let issue = if kind == 255 { 0u8 } else { measure.editor_issue(measure.trimmed(value),kind) }
+    v.col("field-$key",ui.Box.col(5.0)) { mut v =>
+        if title != "" { label(mut v,title,p.ink,13.0,true) }
+        input(mut v,p,key,hint,value,.Field(key.clone()),issue != 0)
+        if issue != 0 {
+            let text = match issue { 1 => "Zadajte číslo.",2 => "Zadajte číslo väčšie ako 0.",
+                3 => "Zadajte nezáporné číslo.",_ => "Zadajte celé nezáporné číslo." }
+            label(mut v,text,p.error,12.0,true)
+        }
+    }
+}
+fn arrow(mut v:ui.View<Msg>,key:str,color:ui.Color,down:bool = false) {
+    v.canvas(key,ui.Size { w:14.0,h:14.0 }) { mut c,_ =>
+        let st = ui.canvas.StrokeStyle { width:1.65,ink:color,caps:ui.CAP_ROUND }
+        if down {
+            c.line(ui.canvas.Pt.new(2.5,5.0),ui.canvas.Pt.new(7.0,9.5),st)
+            c.line(ui.canvas.Pt.new(7.0,9.5),ui.canvas.Pt.new(11.5,5.0),st)
+        } else {
+            c.line(ui.canvas.Pt.new(5.0,2.5),ui.canvas.Pt.new(9.5,7.0),st)
+            c.line(ui.canvas.Pt.new(9.5,7.0),ui.canvas.Pt.new(5.0,11.5),st)
+        }
+    }
+}
+fn select(mut v:ui.View<Msg>,p:Palette,key:str,name:str,hint:str,move which:Select) {
+    let style = v.style(ui.Style { color:.Some(p.ink),bg:.Some(p.bg),border_w:1.0,radius:8.0,
+        border:.Some(p.muted),hover_border:.Some(p.accent),hover_bg:.Some(p.panel) })
+    v.row(key,ui.Box { style,pad:ui.Insets.xy(10.0,8.0),gap:5.0,min_h:36.0,align:.Center }) { mut v =>
+        let st = v.style(ui.Style { color:.Some(if name == "" { p.sub } else { p.ink }),font:font(13.5,false) })
+        v.text_box("value",if name == "" { hint } else { name },.Fill,.Hug,st)
+        arrow(mut v,"down",p.sub,true)
+    }
+    v.on_click(.Select(move which))
+}

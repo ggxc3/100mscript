@@ -1,0 +1,206 @@
+namespace desktop
+
+fn count(n:u64) -> str { measure.pdf_count(n) }
+fn network(a:u64,b:u64) -> str { measure.pdf_operator("$a","$b").replace("\n","   ") }
+
+// A comparison is only meaningful for identical files and settings with
+// exactly one newly enabled rule. In particular a refreshed drive invalidates it.
+fn Repair.valid(r:Repair,v:Verified) -> bool {
+    if v.key != r.key || v.inputs.len() != r.inputs.len()+1 { return false }
+    let old = 0u64
+    for i in 0..v.inputs.len() {
+        if v.inputs[i] == r.path { continue }
+        if old >= r.inputs.len() || v.inputs[i] != r.inputs[old] || v.versions[i] != r.versions[old] { return false }
+        old += 1
+    }
+    old == r.inputs.len()
+}
+
+fn assignments(stats:[Vec<u64>],a:u64,b:u64) -> u64 {
+    for row in stats { if row[0] == a && row[1] == b { return row[2] } }
+    0
+}
+
+fn evidence(mut v:ui.View<Msg>,p:Palette,rows:[measure.Unassigned],total:u64) {
+    for i in 0..rows.len() {
+        let row = rows[i]
+        let freq = if row.hz is .Some(hz) { "${decimal(hz/1000000.0)} MHz" } else { "bez frekvencie v Hz" }
+        let mcc = if row.mcc == "" { "chýba" } else { row.mcc.clone() }
+        let mnc = if row.mnc == "" { "chýba" } else { row.mnc.clone() }
+        v.row("line-$i",ui.Box { align:.Center,gap:12.0 }) { mut v =>
+            v.col("summary",ui.Box.col(4.0)) { mut v =>
+                label(mut v,"${base(row.file)} · riadok ${row.row}",p.ink,13.5,true)
+                note(mut v,p,"MCC $mcc · MNC $mnc · $freq")
+            }
+            button(mut v,p,"locate","Nájsť na mape",.Link,.Locate(row.clone()))
+        }
+    }
+    if total > rows.len() { note(mut v,p,"Ďalšie riadky · ${count(total-rows.len())}") }
+}
+
+fn network_repairs(mut v:ui.View<Msg>,s:Desk,p:Palette,r:measure.Review,compare:bool) {
+    if compare && s.active.repair is .Some(last) {
+        let b = block(mut v,p.tint)
+        v.row("undo",ui.Box { align:.Center,..b }) { mut v =>
+            v.col("effect",ui.Box.col(4.0)) { mut v =>
+                heading(mut v,p,"Zapnutý filter · ${base(last.path)}")
+                note(mut v,p,"Riadky bez siete pred zapnutím · ${count(last.old_count)}   Teraz · ${count(r.unassigned)}")
+            }
+            btn(mut v,p,"undo","Vrátiť zmenu",.UndoRepair)
+        }
+    }
+    for i in 0..r.suggestions.len() {
+        let tip = r.suggestions[i]
+        let a = tip.network[0].to_u64()
+        let b = tip.network[1].to_u64()
+        let name = network(a,b)
+        let zero = measure.pdf_carrier(a,b) != "" && assignments(r.networks,a,b) == 0 && r.sites > 0 && r.blocked is .None
+        let box = block(mut v,p.amber)
+        v.col("suggestion-$i",box) { mut v =>
+            heading(mut v,p,if zero { "Pre sieť $name by vyšlo 0 %" } else { "Vypnuté pravidlo vie doplniť sieť $name" })
+            label(mut v,"Filter ${base(tip.path)} by priradil sieti $a/$b riadky bez siete. Počet · ${count(tip.recovered)}",p.sub,14.0)
+            evidence(mut v,p,tip.examples,tip.recovered)
+            note(mut v,p,"Filter môže zmeniť aj už priradené siete. Zopakujeme kontrolu všetkých riadkov. Pôvodný súbor ostane rovnaký.")
+            let open = s.rule_path == tip.path
+            v.row("actions",ui.Box { align:.Center,gap:6.0 }) { mut v =>
+                button(mut v,p,"fix","Zapnúť filter",.Main,.Repair(tip.path.clone()))
+                btn(mut v,p,"inspect",if open { "Skryť podmienky" } else { "Podmienky filtra" },.Rule(tip.path.clone()))
+                button(mut v,p,"all","Všetky filtre",.Link,.Go(RULES))
+            }
+            if open && s.rule is .Some(definition) { rule_preview(mut v,p,definition) }
+        }
+    }
+    if r.unassigned > 0 {
+        let b = panel(mut v,p)
+        v.col("missing",b) { mut v =>
+            heading(mut v,p,"Sieť sa nepodarilo určiť · ${count(r.unassigned)}")
+            warning(mut v,p,"Ak budete pokračovať, do výpočtu sa tieto riadky nedostanú.")
+            note(mut v,p,if r.filters == 0 { "Nie je zapnutý žiadny súbor pravidiel. Skontrolujte stĺpce MCC a MNC alebo pridajte príslušný filter TXT." }
+                else { "Po uplatnení pravidiel chýba platná dvojica MCC a MNC. Skontrolujte kódy, frekvenciu v Hz a podmienky v súboroch TXT." })
+            evidence(mut v,p,r.examples,r.unassigned)
+            v.row("actions",ui.Box.row(8.0)) { mut v =>
+                btn(mut v,p,"rules","Skontrolovať priradenie",.Go(RULES))
+                btn(mut v,p,"columns","Vybrať stĺpce",.Go(MAPPING))
+            }
+        }
+    }
+}
+
+fn network_table(mut v:ui.View<Msg>,s:Desk,p:Palette,r:measure.Review,compare:bool) {
+    let ids = Set.new<u64>()
+    for code in [1u64,2,3,6] { let _ = ids.insert(231*65536+code) }
+    for row in r.networks { let _ = ids.insert(row[0]*65536+row[1]) }
+    if compare && s.active.repair is .Some(prior) {
+        for row in prior.stats { let _ = ids.insert(row[0]*65536+row[1]) }
+    }
+    let sorted = ids.items()
+    sorted.sort_unstable()
+    let b = panel(mut v,p)
+    v.col("networks",b) { mut v =>
+        v.row("header",ui.Box { align:.Center }) { mut v =>
+            heading(mut v,p,if s.active.e.protocol() { "Siete v hlavnom meraní" } else { "Priradenie sietí" })
+            v.space()
+            note(mut v,p,if compare { "Pred opravou     →     Po oprave" } else { "Počet po výbere polôh" })
+        }
+        for id in sorted {
+            let a = id/65536
+            let code = id%65536
+            let n = assignments(r.networks,a,code)
+            line(mut v,"line-$id",p)
+            v.row("network-$id",ui.Box { align:.Center,gap:13.0 }) { mut v =>
+                label(mut v,if n > 0 { "✓" } else { "○" },if n > 0 { p.accent } else { p.sub },14.0,true)
+                label(mut v,network(a,code),p.ink,14.0,true)
+                v.space()
+                if compare && s.active.repair is .Some(prior) { note(mut v,p,"${count(assignments(prior.stats,a,code))}   →") }
+                label(mut v,if n == 0 && !compare { "Bez meraní" } else { count(n) },if n == 0 { p.sub } else { p.ink },14.0,n > 0)
+            }
+        }
+        note(mut v,p,"Chýbajúce merania sa počítajú ako nepokryté. Pri zdieľaní siete môže jedno meranie patriť viacerým operátorom.")
+    }
+}
+
+fn issue_rows(mut v:ui.View<Msg>,p:Palette,r:measure.Review) {
+    let d = r.diagnostics
+    let reported = 0u64
+    for i in 0..r.issues.len() {
+        let issue = r.issues[i]
+        reported += issue.count
+        let b = block(mut v,p.amber)
+        v.col("issue-$i",b) { mut v =>
+            heading(mut v,p,"${base(issue.file)} · ${issue.reason}")
+            warning(mut v,p,"Vyradené riadky · ${count(issue.count)}")
+            label(mut v,"Stĺpec ${issue.column}   ·   ${issue.expected}",p.ink,14.0)
+            for x in issue.examples {
+                let text = if x.value == "" { "prázdna bunka" } else { "„${x.value}“" }
+                note(mut v,p,"Riadok ${x.row} · $text")
+            }
+            btn(mut v,p,"columns","Skontrolovať stĺpce",.Go(MAPPING))
+        }
+    }
+    if d.invalid > reported {
+        warning(mut v,p,"Vyradené doplnkové merania · ${count(d.invalid-reported)}")
+        for reason in d.invalid_by_reason.keys_view() {
+            note(mut v,p,"$reason · ${count(d.invalid_by_reason.get(reason) ?? 0)}")
+        }
+        note(mut v,p,"Pri párovaní sa preskočia riadky LTE bez siete, času alebo platného príznaku 5G NR.")
+    }
+    if d.outside_grid > 0 { warning(mut v,p,"Mimo mriežky · ${count(d.outside_grid)}. Skontrolujte rozsah mriežky, polohy a súradnice stredov UTM 34N.") }
+    if d.outside_municipality > 0 { note(mut v,p,"Mimo vybranej obce · ${count(d.outside_municipality)}. Používajú sa iba zóny so zadaným KOD_OBEC.") }
+    if d.outside_radius > 0 { note(mut v,p,"Mimo polomeru · ${count(d.outside_radius)}. Do výpočtu stanovišťa vstupujú iba body v zadanom polomere.") }
+    if r.excluded > 0 { note(mut v,p,"Mimo výberu · ${count(r.excluded)}. Skontrolujte časy a rozsah merania.") }
+    for text in d.warnings { warning(mut v,p,text) }
+}
+
+fn review_actions(mut v:ui.View<Msg>,p:Palette,e:Editor) {
+    v.row("fixes",ui.Box.row(8.0)) { mut v =>
+        btn(mut v,p,"columns","Skontrolovať stĺpce",.Go(MAPPING))
+        btn(mut v,p,"files",if e.protocol() { "Zmeniť podklady" } else { "Zmeniť súbory" },.Go(FILES))
+        btn(mut v,p,"rules","Pravidlá sietí",.Go(RULES))
+        btn(mut v,p,"time","Intervaly",.Go(TIME))
+    }
+}
+fn review_page(mut v:ui.View<Msg>,s:Desk,p:Palette) {
+    let e = s.active.e
+    if !s.checked {
+        if s.busy is .Some(_) { return }
+        title(mut v,p,if s.error != "" { "Kontrolu sa nepodarilo dokončiť" } else { "Zopakujte kontrolu dát" },
+            "Overíme aktuálne súbory, stĺpce a pravidlá priradenia. Údaje na disku sa nezmenia.")
+        review_actions(mut v,p,e)
+        return
+    }
+    let .Some(checked) = s.active.checked else { return }
+    let r = checked.report
+    let compare = if s.active.repair is .Some(prev) { prev.valid(checked) } else { false }
+    let text = if r.blocked is .Some(_) { "Výpočet zatiaľ nemôže pokračovať" }
+        else if r.needs_confirmation { "Skontrolujte vyradené merania a upozornenia" }
+        else if e.protocol() { "Podklady na protokol sú pripravené" } else { "Údaje sú pripravené" }
+    let unit = if e.mode() == workflow.STATIONS { "Stanovištia" } else if e.mode() == workflow.FREQUENCIES { "Súbory" }
+        else if e.mode() == workflow.COVERAGE && e.zone == 0 { "Úseky" } else { "Zóny" }
+    title(mut v,p,text,"Riadky hlavného merania · ${count(r.read)}     Priradenia · ${count(r.assignments)}     $unit · ${count(r.sites)}     Zapnuté filtre · ${r.filters}")
+    if r.blocked is .Some(msg) { warning(mut v,p,msg)
+        review_actions(mut v,p,e) }
+    if e.protocol() {
+        let b = block(mut v,p.panel)
+        v.col("checklist",b) { mut v =>
+            for role in e.parts() {
+                let files = role.files(e)
+                if files.len() == 0 { continue }
+                let more = if files.len() > 1 { " a ďalšie (${files.len()-1})" } else { "" }
+                note(mut v,p,"${source_title(e,role)} · ${base(files[0])}$more")
+            }
+        }
+    }
+    if e.coverage() { network_repairs(mut v,s,p,r,compare) }
+    issue_rows(mut v,p,r)
+    if e.coverage() {
+        network_table(mut v,s,p,r,compare)
+        signal_pair(mut v,p,e)
+    } else if e.task == workflow.FREQUENCIES && r.filters == 0 {
+        note(mut v,p,"Bez filtrov sa zhoda siete neoveruje. Hodnota „yes“ v CSV znamená, že riadok prešiel bez kontroly.")
+    }
+    if r.corrected > 0 { note(mut v,p,"Doplnené alebo upravené MNC · ${count(r.corrected)}") }
+    v.row("actions",ui.Box.row(8.0)) { mut v =>
+        btn(mut v,p,"track","Pozrieť pôvodné merania",.Go(MAP))
+        btn(mut v,p,"again","Zopakovať kontrolu",.Review)
+    }
+}

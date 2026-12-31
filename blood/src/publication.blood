@@ -92,13 +92,18 @@ struct Calculation {
     config:Config, target:u8, summary:Summary, map:Collector, dest:Vec<str>, files:Vec<Vec<u8>>
 }
 
-fn Calculation.describe(d:Calculation) -> str fails { Problem } {
+pub fn Calculation.headers(d:Calculation) -> Vec<CsvHeader> fails { Problem } {
     let headers = Vec.new<CsvHeader>()
     for i in 0..2 {
         if d.target == PROTOCOL { headers.push(CsvHeader.default()) }
         else { let t = table_cursor()
             headers.push(t.header(d.files[i],task_of(d.config) >= JOB_COVERAGE,i)?) }
     }
+    headers
+}
+
+fn Calculation.describe(d:Calculation) -> str fails { Problem } {
+    let headers = d.headers()?
     let summary = std.json.encode(d.summary)
     let rows = std.json.encode(d.map.workbook_rows)
     let signals = std.json.encode(d.map.signals)

@@ -1,0 +1,145 @@
+namespace desktop
+
+fn shell(s:Desk,mut sh:ui.app.Shell<u8,Msg>) {
+    let min = ui.Size { w:990.0,h:640.0 }
+    let size = if s.compact { min } else { ui.Size { w:1240.0,h:828.0 } }
+    let spec = ui.app.WindowSpec { capacity:2048,theme:if s.dark { .Dark } else { .Light },
+        kind:.Standard { initial_size:size,min:.Some(min),close:.Ask } }
+    sh.window_with(0,"100mscript",spec)
+    sh.on_close(.Close)
+    sh.on_quit(.Close)
+    if s.art.len() == 0 || s.requested is .Some(_) || s.busy is .Some(_) { sh.every("events",std.time.millis(25),.Tick) }
+    else if s.notice != "" { sh.every("dismiss",std.time.millis(250),.Tick) }
+}
+
+fn artwork(mut r:ui.app.Runner<u8,Msg>,mut s:Desk) needs { std.sys.Fs,ui.WindowHost } {
+    let pack = Resources.open(s.resources) catch { _ => {
+        s.problem(invalid_pack().message)
+        s.art = Vec.filled(4,ui.ImageId.none())
+        return
+    } }
+    s.credits.clear()
+    for file in ["fonts/Inter-LICENSE","Blood-LICENSE.txt","ODbL.txt"] {
+        s.credits.push(measure.utf(pack.read(file) ?? []))
+    }
+    let _ = r.with_window(0) { mut sh =>
+        for name in ["area","route","points","hills"] {
+            let bytes = pack.read("$name.svg") ?? []
+            let tile = svg.render(bytes,if name == "hills" { 600 } else { 356 },0) catch { _ => {
+                s.art.push(ui.ImageId.none())
+                continue
+            } }
+            let image = sh.upload_image(tile.pixels,tile.width,tile.height)
+            s.art.push(image)
+        }
+    }
+    r.invalidate_all()
+    r.wake_now()
+}
+
+fn run(mut s:Desk,shot:str,jobs:std.sync.Channel<Job>,out:std.sync.Channel<Completed>,
+       events:std.sync.Channel<Progress>,active:std.sync.Atomic<u64>) -> u8
+        needs { std.sys.Fs,std.sys.Clock,std.sys.Stdio,ui.WindowHost,ui.desktop.DesktopSys } {
+    let headless = shot != ""
+    let r = if headless { ui.app.Runner.open_headless<u8,Msg>(.Scale1x) } else { ui.app.Runner.open<u8,Msg>() }
+    defer r.close()
+    r.set_quit_policy(.Ask)
+    let opened = false
+    let frames = 0u64
+    while r.next(mut s,shell,draw,update) {
+        if r.has_open_error(0) { return 2 }
+        if !opened {
+            artwork(mut r,mut s)
+            opened = true
+        }
+        let now = std.sys.Clock.now()
+        if s.busy.take() is .Some(job) {
+            if s.next is .Some(_) { job.start = now }
+            s.busy = .Some(move job)
+        }
+        if s.notice_until == s.clock+3500000000 { s.notice_until = now+3500000000 }
+        s.clock = now
+        if s.requested.take() is .Some(req) {
+            provide { ui.desktop.Host.Live } {
+                s.intent(move req,mut r) catch { e => s.problem(e.message) }
+            }
+            r.invalidate_all()
+            r.wake_now()
+        }
+        if s.pump(jobs,out,events,active) { r.invalidate_all()
+            r.wake_now()
+            frames = 0 }
+        if headless && s.busy is .None {
+            if frames >= 3 {
+                let success = false
+                let _ = r.with_window(0) { mut sh => success = sh.screenshot(shot) }
+                if !success { std.sys.Stdio.eprintln("Snímku obrazovky nie je možné uložiť.")
+                    return 2 }
+                return 0
+            }
+            frames += 1
+            r.invalidate_all()
+            r.wake_now()
+        }
+        if s.quit { break }
+    }
+    if r.open_error_count() > 0 { 2 } else { 0 }
+}
+
+fn desktop_app(args:[str]) -> u8
+        needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Stdio,std.sys.Clock,std.tasks.Tasks,ui.WindowHost,measure.GeoMath,ui.desktop.DesktopSys } {
+    let shot = ""
+    let s = Desk {}
+    s.clock = std.sys.Clock.now()
+    let now = std.time.wall_ns()/1000000
+    if (try measure.local_fields(measure.calendar(),now,false)) is .Ok(fields) {
+        let (day,_) = fields
+        s.today = calendar_day(day) ?? s.today
+    }
+    let inputs = Vec.new<str>()
+    let next = false
+    for arg in args {
+        if next { shot = arg.clone()
+            next = false }
+        else if arg == "--compact" { s.compact = true }
+        else if arg == "--screenshot" { next = true }
+        else if arg == "--dark" { s.dark = true }
+        else { inputs.push(arg.clone()) }
+    }
+    if (try Resources.locate()) is .Ok(pack) { s.resources = pack.path }
+    if shot != "" {
+        if !measure.has_extension(shot,"png") || (try disk.metadata(shot)) is .Ok(_) {
+            std.sys.Stdio.eprintln("Snímku uložte do nového súboru PNG.")
+            return 2
+        }
+    }
+    if shot == "" {
+        s.preset_file = preset_path()
+        s.preset = load_preset(s.preset_file)
+    }
+    if inputs.len() != 0 { s.choose(workflow.COVERAGE)
+        s.attach(.Main,inputs) }
+    let jobs = std.sync.Channel.unbounded<Job>()
+    let out = std.sync.Channel.unbounded<Completed>()
+    let events = std.sync.Channel.unbounded<Progress>()
+    let active = std.sync.Atomic.new<u64>(0)
+    let code = 2u8
+    scope {
+        let t = fork { worker(jobs,out,events,active) }
+        code = run(mut s,shot,jobs,out,events,active)
+        active.store(0,.Release)
+        jobs.close()
+        std.tasks.Task.join_ok(move t)
+    }
+    let _ = std.sync.Atomic.into_inner(move active)
+    std.sync.Channel.release(move out)
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move events)
+    code
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, measure.GeoMath, std.tasks.PoolTasks, ui.WindowHost,ui.desktop.DesktopSys } {
+        desktop_app(std.os.args())
+    }
+}

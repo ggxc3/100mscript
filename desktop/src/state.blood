@@ -1,0 +1,293 @@
+namespace desktop
+
+const HOME:u8 = 0
+const FILES:u8 = 1
+const REVIEW:u8 = 2
+const SETTINGS:u8 = 3
+const RESULTS:u8 = 4
+const MAPPING:u8 = 5
+const TIME:u8 = 6
+const RULES:u8 = 7
+const MAP:u8 = 8
+const OUTPUT:u8 = 9
+const PDF:u8 = 10
+const HELP:u8 = 11
+const LOG:u8 = 12
+const RESET:u8 = 13
+const ABOUT:u8 = 14
+
+struct Repair {
+    before:Filters, key:str, path:str, old_count:u64, stats:Vec<Vec<u64>>, inputs:Vec<str>, versions:Vec<str>
+}
+struct Workspace {
+    e:Editor = Editor {}, checked:Option<Verified> = .None, result:Option<Finished> = .None,
+    repair:Option<Repair> = .None, expanded:Option<Role> = .None
+}
+
+fn Editor.flow(e:Editor) -> u8 { if e.protocol() { e.task } else { workflow.COVERAGE } }
+fn Workspace.unsaved(w:Workspace) -> bool {
+    if w.result is .Some(r) { return r.saved.len() == 0 }
+    false
+}
+fn Workspace.used(w:Workspace) -> bool {
+    w.checked is .Some(_) || w.result is .Some(_) || w.e.source_paths().len() > 0
+}
+fn Workspace.protect(w:Workspace,mut paths:Vec<str>) {
+    paths.append_cloned(w.e.source_paths())
+    if w.result is .Some(r) { paths.append_cloned(r.inputs) }
+}
+fn Workspace.reusable(w:Workspace) -> Editor {
+    let old = w.e
+    let e = Editor { task:old.task,zone:old.zone,tech:old.tech,manual:true,
+        sinr:old.sinr,both_gsm:old.both_gsm,prefer:old.prefer,lte_sinr:old.lte_sinr,db:old.db }
+    for field in ["size","power","quality","tolerance","bw0","bw1","radius","speed","antenna","building",
+                    "power0","power1","power2","power3","quality0","quality1","quality2","quality3"] {
+        e.fields.set(field,old.fields.get(field))
+    }
+    e
+}
+@derive(Copy,Eq)
+enum Stage { Headers, Filter, Inspect, Compute, Save }
+struct Busy {
+    phases:Vec<Phase> = [], stage:Stage,id:u64,phase:str,start:u64,percent:u8 = 0, path:str = "",automatic:bool = false
+}
+enum Intent {
+    Pick(Role)
+    Replace(u64)
+    Output(u64)
+    Folder
+    Preset { remove:bool }
+    Reveal(str)
+    Attribution
+    SaveLog
+    Copy(str)
+}
+
+struct Desk {
+    chooser:Option<Chooser> = .None,calendar:Option<CalendarPage> = .None,
+    today:std.time.Date = std.time.civil_from_days(0),
+    locate:Option<measure.Unassigned> = .None, time_edit:Option<u64> = .None,time_pick:bool = false,
+    active:Workspace = Workspace {}, parked:Map<u8,Workspace> = Map.new<u8,Workspace>(),
+    page:u8 = 0, parents:Vec<u8> = [], dark:bool = false, compact:bool = false,
+    art:Vec<ui.ImageId> = [], preset:Option<Preset> = .None, preset_file:str = "",
+    resources:str = "", credits:Vec<str> = [], logs:Vec<str> = [], error:str = "", notice:str = "", notice_until:u64 = 0,
+    rule:Option<measure.Rule> = .None, rule_path:str = "",
+    closing:bool = false, quit:bool = false, requested:Option<Intent> = .None,
+    next:Option<Job> = .None, busy:Option<Busy> = .None, cancel:bool = false,
+    clock:u64 = 0,generation:u64 = 0, collisions:Vec<disk.Approved> = [],
+    checked:bool = false, accepted:bool = false, current:bool = false
+}
+
+fn seconds(t:u64) -> str { std.text.fmt_f64_fixed_ties_even(t.to_f64()/1000000000.0,2).replace(".",",") }
+
+fn Desk.log(mut s:Desk,text:str) {
+    if s.logs.len() >= 500 { let _ = s.logs.try_remove(0) }
+    s.logs.push(text.clone())
+}
+fn Desk.flash(mut s:Desk,text:str) { s.notice = text.clone()
+    s.notice_until = s.clock+3500000000 }
+fn Desk.problem(mut s:Desk,text:str) {
+    s.notice = ""
+    s.error = text.clone()
+    s.log("Chyba · $text")
+}
+fn Desk.protected(s:Desk) -> Vec<str> {
+    let p = Vec.new<str>()
+    s.active.protect(mut p)
+    for w in s.parked.values_view() { w.protect(mut p) }
+    if s.preset_file != "" { p.push(s.preset_file.clone()) }
+    if s.resources != "" { p.push(s.resources.clone()) }
+    p
+}
+fn Desk.unsaved(s:Desk) -> bool {
+    if s.active.unsaved() { return true }
+    for w in s.parked.values_view() { if w.unsaved() { return true } }
+    false
+}
+fn Desk.started(s:Desk) -> bool {
+    if s.active.used() { return true }
+    for w in s.parked.values_view() { if w.used() { return true } }
+    false
+}
+fn Desk.step(s:Desk) -> u8 {
+    if s.page <= RESULTS { return s.page }
+    if s.parents.len() > 0 { return s.parents[0] }
+    HOME
+}
+
+fn Desk.changed(mut s:Desk) {
+    s.error = ""
+    s.collisions.clear()
+    s.current = false
+    s.checked = false
+    s.accepted = false
+    let .Some(v) = s.active.checked else { return }
+    let c = s.active.e.configure() ?? return
+    if v.key != measure.review_key(c) { return }
+    s.checked = true
+    s.accepted = v.accepted
+    if s.active.result is .Some(r) {
+        s.current = v.versions == r.versions && std.json.encode(c) == std.json.encode(r.data.config)
+    }
+}
+
+fn Desk.navigate(mut s:Desk,to:u8) {
+    if to > ABOUT { return }
+    let n = measure.editor_history(s.page,to,s.parents)
+    if n < 0 { return }
+    if n.to_u64() > s.parents.len() { s.parents.push(s.page) } else { s.parents.truncate(n.to_u64()) }
+    s.error = ""
+    s.collisions.clear()
+    if s.page == RULES || s.page == REVIEW { s.rule = .None
+        s.rule_path = "" }
+    if to == OUTPUT && s.active.result is .Some(_) {
+        let .Some(r) = s.active.result.take() else { return }
+        r.prepare_export()
+        s.active.result = .Some(move r)
+    }
+    s.calendar = .None
+    if to != MAP { s.time_pick = false
+        s.time_edit = .None
+        s.locate = .None }
+    s.page = to
+}
+fn Desk.back(mut s:Desk) {
+    if s.parents.len() > 0 { let target = s.parents[s.parents.len()-1]
+        s.navigate(target)
+        return }
+    let old = if s.active.result is .Some(r) { r.task != s.active.e.task } else { false }
+    let to = measure.editor_back(s.page,measure.yes(old))
+    s.navigate(to)
+}
+fn Desk.reset(mut s:Desk,reuse:bool) {
+    if s.closing { s.quit = true
+        return }
+    s.abandon_preview()
+    let e = if reuse { s.active.reusable() } else { Editor { task:s.active.e.flow() } }
+    s.active = Workspace { e }
+    s.parents.clear()
+    s.page = if reuse { FILES } else { HOME }
+    s.rule_path = ""
+    s.rule = .None
+    s.notice = ""
+    s.logs.clear()
+    s.changed()
+}
+
+fn Desk.begin(mut s:Desk,stage:Stage,label:str,move work:Work,automatic:bool = false) {
+    s.generation += 1
+    s.error = ""
+    s.next = .Some(Job { id:s.generation,work })
+    s.busy = .Some(Busy { id:s.generation,phase:label.clone(),stage,start:s.clock,automatic })
+    s.cancel = false
+}
+fn Desk.abandon_preview(mut s:Desk) {
+    if s.busy is .Some(b) && (b.stage == .Headers || b.stage == .Filter) {
+        s.busy = .None
+        s.next = .None
+    }
+}
+fn Desk.reload(mut s:Desk,force:bool) {
+    s.abandon_preview()
+    let sources = Vec.new<Header>()
+    for f in s.active.e.sources {
+        sources.push(Header { path:f.path.clone(), encoding:f.encoding.clone(),
+            version:if force || f.schemas.len() == 0 { "" } else { f.version.clone() } })
+    }
+    let grid = if s.active.e.mode() == workflow.AREA { s.active.e.fields.value("grid") } else { "" }
+    if sources.len() == 0 && grid == "" { s.active.e.rebuild(false)
+        s.changed()
+        return }
+    s.begin(.Headers,"Kontrolujem stĺpce",.Headers { sources,grid })
+}
+fn Desk.choose(mut s:Desk,task:u8) {
+    if task > workflow.REPORT_STATIONS { return }
+    let id = if workflow.protocol(task) { task } else { workflow.COVERAGE }
+    let old = s.active.e.flow()
+    let switched = old != id
+    if switched {
+        let w = s.parked.remove(id) ?? Workspace { e:Editor { task:id } }
+        let prior = std.mem.replace(mut s.active,move w)
+        s.parked.insert(old,move prior)
+        s.closing = false
+        s.parents.clear()
+        s.notice = ""
+    }
+    if task != s.active.e.task {
+        s.active.e.task = task
+        s.active.e.selected.clear()
+        s.active.e.clear_span()
+        s.active.e.advanced = false
+        s.active.repair = .None
+    }
+    s.active.e.rebuild(false)
+    s.navigate(FILES)
+    s.changed()
+    if switched { s.reload(false) }
+}
+
+fn Desk.attach(mut s:Desk,role:Role,paths:[str]) {
+    if paths.len() == 0 { return }
+    let (n,bad) = s.active.e.add(role,paths)
+    if n > 0 {
+        s.log("Pridané súbory · $n")
+        s.changed()
+        if role == .Main || role == .Grid { s.reload(false) }
+        if role == .Rules { s.active.repair = .None }
+    } else if bad == 0 { s.flash("Súbory už sú v zozname.") }
+    if bad > 0 { s.problem("${role.wrong()} Počet vynechaných súborov · $bad") }
+}
+
+fn Desk.inspect(mut s:Desk,auto:bool) fails { measure.Problem } {
+    if s.active.e.missing() is .Some(slot) {
+        let problem = s.active.e.part_issue(slot)
+        s.active.expanded = .Some(slot)
+        s.navigate(FILES)
+        if problem != "" { fail measure.Problem { message:problem } }
+        let hint = if slot == .Main { "Pridajte meranie CSV alebo SQC." } else { "Doplňte podklad „${role_label(slot)}“." }
+        fail measure.Problem { message:hint }
+    }
+    let config = s.active.e.configure()?
+    s.active.checked = .None
+    s.changed()
+    s.navigate(REVIEW)
+    let f = s.active.e.filters[s.active.e.mode()]
+    let inactive = Vec.new<str>()
+    for path in f.files { if !text_in(f.enabled,path) { inactive.push(path.clone()) } }
+    s.begin(.Inspect,"Kontrola vstupov",.Check { config,inactive },auto)
+}
+fn Desk.accept(mut s:Desk) fails { measure.Problem } {
+    if !s.checked { return s.inspect(false)? }
+    let .Some(v) = s.active.checked.take() else { return }
+    if v.report.blocked is .Some(reason) {
+        s.problem(reason)
+        s.active.checked = .Some(move v)
+        return
+    }
+    v.accepted = true
+    s.active.checked = .Some(move v)
+    s.accepted = true
+    s.navigate(SETTINGS)
+}
+fn Desk.start(mut s:Desk) fails { measure.Problem } {
+    let config = s.active.e.configure()?
+    if !s.checked || !s.accepted { return s.inspect(true)? }
+    let .Some(v) = s.active.checked.take() else { return s.inspect(true)? }
+    let cache = v.cache.take()
+    let job = Work.Compute { config, task:s.active.e.task,cache, inputs:v.inputs.clone(),
+        versions:v.versions.clone(),warnings:v.report.needs_confirmation }
+    s.active.checked = .Some(move v)
+    s.begin(.Compute,"Vyhodnocujem merania",move job)
+}
+fn Desk.save(mut s:Desk,replace:bool) {
+    if s.page != OUTPUT { return }
+    let inputs = s.protected()
+    let .Some(r) = s.active.result.take() else { return }
+    let config = r.settings(s.active.e.fields)
+    let paths = measure.destinations(config,r.data.target)
+    let originals = std.mem.take(mut r.data.files)
+    let approved = if replace { std.mem.take(mut s.collisions) } else { Vec.new<disk.Approved>() }
+    let request = Save { config,paths,inputs,approved,originals,protocol:workflow.protocol(r.task) }
+    s.active.result = .Some(move r)
+    s.begin(.Save,"Ukladám výsledky",.SaveResults(move request))
+}

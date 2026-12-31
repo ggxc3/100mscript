@@ -1,0 +1,167 @@
+namespace desktop
+
+fn Desk.locked(s:Desk) -> bool {
+    if s.busy is .Some(job) { return job.stage != .Headers && job.stage != .Filter }
+    false
+}
+
+fn Desk.progress(mut s:Desk,move update:Progress) {
+    let .Some(b) = s.busy.take() else { return }
+    if b.id == update.id {
+        if update.path != "" { b.path = update.path }
+        if update.phase != "" {
+            if b.phase != update.phase {
+                b.phases.push(Phase { name:b.phase.clone(),elapsed:s.clock-b.start })
+                s.log("${seconds(s.clock-b.start)} s · ${update.phase}") }
+            b.percent = update.percent
+            b.phase = update.phase
+        }
+    }
+    s.busy = .Some(move b)
+}
+
+fn Desk.receive(mut s:Desk,move item:Completed) {
+    let .Some(b) = s.busy.take() else { return }
+    if item.id != b.id { s.busy = .Some(move b)
+        return }
+    let elapsed = s.clock-b.start
+    s.cancel = false
+    match move item.reply {
+        .Failure { message } => {
+            if b.stage == .Compute && message.contains("Zmenil sa vstup") {
+                s.active.checked = .None
+                s.changed()
+                s.navigate(REVIEW)
+            }
+            if b.stage == .Filter { s.rule = .None }
+            s.problem(message)
+        },
+        .Headers { list,grid,issue } => {
+            if s.active.e.fields.value("grid") == grid { s.active.e.grid_error = issue }
+            for i in 0..list.len() {
+                let h = list[i]
+                if i >= s.active.e.sources.len() || s.active.e.sources[i].path != h.path ||
+                    s.active.e.sources[i].encoding != h.encoding { continue }
+                if h.error != "" {
+                    s.active.e.sources[i].schemas.clear()
+                    s.active.e.sources[i].error = h.error.clone()
+                    s.log("${base(h.path)} · ${h.error}")
+                } else if h.schemas.len() > 0 {
+                    s.active.e.sources[i].use_schema(h.schemas.clone())
+                }
+                s.active.e.sources[i].version = h.version.clone()
+            }
+            s.active.e.rebuild(false)
+            let problem = s.error.clone()
+            s.changed()
+            s.error = problem
+            s.log("Náhľad · ${list.len()} súborov, ${s.active.e.mappings[0].items.len()} stĺpcov")
+        },
+        .Filter { path,rule } => {
+            if path == s.rule_path { s.rule = .Some(move rule) }
+        },
+        .Checked(v) => {
+            let r = v.report
+            let auto = measure.editor_resume(measure.yes(b.automatic),measure.yes(r.blocked is .Some(_)),
+                measure.yes(r.needs_confirmation)) != 0
+            s.log("Kontrola · ${r.read} riadkov · ${r.assignments} priradení · ${r.unassigned} bez siete")
+            v.accepted = auto
+            s.active.checked = .Some(move v)
+            s.changed()
+            if auto { s.start() catch { e => s.problem(e.message) } }
+        },
+        .Complete(r) => {
+            r.elapsed = elapsed
+            b.phases.push(Phase { name:b.phase,elapsed })
+            r.phases = b.phases
+            s.log("Výpočet za ${seconds(elapsed)} s · ${r.data.summary.exported_rows} riadkov")
+            if r.data.summary.diagnostics is .Some(d) {
+                for warning in d.warnings { s.log(warning) }
+                for example in d.examples { s.log(example) }
+            }
+            s.active.result = .Some(move r)
+            s.changed()
+            s.navigate(RESULTS)
+        },
+        .SavedResults(saved) => {
+            let .Some(r) = s.active.result.take() else { return }
+            r.data.files = saved.originals
+            if saved.error != "" { s.problem(saved.error) }
+            else if saved.replace.len() != 0 { s.collisions = saved.replace }
+            else {
+                for p in saved.paths { s.log("Uložené · $p") }
+                r.published(saved.paths)
+                s.navigate(RESULTS)
+                s.flash(if workflow.protocol(r.task) { "Protokol je uložený." } else { "Výsledky sú uložené." })
+            }
+            s.active.result = .Some(move r)
+        }
+    }
+}
+
+// Replaced requests keep their old token. Neither a late progress event
+// nor a slow response can change the new editor.
+fn Desk.pump(mut s:Desk,jobs:std.sync.Channel<Job>,out:std.sync.Channel<Completed>,
+             events:std.sync.Channel<Progress>,active:std.sync.Atomic<u64>) -> bool {
+    let dirty = false
+    if s.notice != "" && s.clock >= s.notice_until { s.notice = ""
+        dirty = true }
+    if s.cancel {
+        let id = active.load(.Acquire)
+        if id != std.u64.MAX { let _ = active.compare_exchange(id,0,.AcqRel,.Acquire) }
+        if s.busy is .Some(b) && b.stage != .Save {
+            s.busy = .None
+            s.next = .None
+            s.flash("Spracovanie bolo zrušené.")
+            dirty = true
+        }
+        s.cancel = false
+    }
+    if s.busy is .Some(b) && b.stage == .Headers && s.clock-b.start >= 300000000000 {
+        active.store(0,.Release)
+        s.busy = .None
+        s.next = .None
+        for i in 0..s.active.e.sources.len() {
+            if s.active.e.sources[i].schemas.len() == 0 { s.active.e.sources[i].error = "Načítanie trvá príliš dlho. Obnovte súbory." }
+        }
+        s.problem("Čas na načítanie meraní vypršal. Skontrolujte súbor a skúste ho obnoviť.")
+        dirty = true
+    }
+    loop {
+        let .Ok(event) = events.try_recv() else { break }
+        s.progress(move event)
+        dirty = true
+    }
+    loop {
+        let .Ok(item) = out.try_recv() else { break }
+        s.receive(move item)
+        dirty = true
+    }
+    if s.next.take() is .Some(job) {
+        active.store(job.id,.Release)
+        let _ = jobs.send(move job)
+        dirty = true
+    }
+    dirty
+}
+
+test "published workspaces do not mix inputs and a late reply cannot reach another project" {
+    let s = Desk {}
+    s.choose(workflow.AREA)
+    s.attach(.Main,["first.csv"])
+    s.choose(workflow.REPORT_AREA)
+    assert s.active.e.sources.len() == 0
+    s.attach(.Main,["second.csv"])
+    s.receive(Completed { id:1,reply:.Failure { message:"from old job" } })
+    assert s.error == "" && s.active.e.sources[0].path == "second.csv"
+    s.choose(workflow.AREA)
+    assert s.active.e.sources[0].path == "first.csv" && s.active.e.task == workflow.AREA
+    assert text_in(s.protected(),"second.csv")
+}
+test "editing a confirmed interval suspends it until the new interval is confirmed" {
+    let c = Cut { from_date:"03.12.2025",from_time:"08:20:00",to_date:"03.12.2025",to_time:"08:21:00" }
+    c.approved = .Some(c.interval()?)
+    assert c.applied() is .Some(_)
+    c.to_time = "08:21:01"
+    assert c.applied() is .None
+}

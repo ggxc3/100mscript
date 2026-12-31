@@ -1,0 +1,234 @@
+namespace desktop
+
+struct Editor {
+    task:u8 = 2, tech:u8 = 1, manual:bool = false, zone:u8 = 0, stream:u8 = 1,
+    sources:Vec<Source> = [], lte:Vec<str> = [], gsm:Vec<str> = [], nsa:Vec<str> = [],
+    filters:Vec<Filters> = Vec.filled(5,Filters {}), selected:Vec<str> = [],
+    mappings:Vec<Mapping> = Vec.filled(4,Mapping {}), map_tab:u64 = 0,
+    fields:Fields = Fields {}, cuts:Vec<Cut> = [], paused:bool = false,
+    mobile:bool = false, empty:bool = false, custom:bool = false, originals:bool = false,
+    sinr:bool = true, share:bool = false, contiguous:bool = false, both_gsm:bool = true,
+    prefer:bool = false, sch:bool = false, lte_sinr:bool = true, db:bool = false,
+    first:Option<u64> = .None, last:Option<u64> = .None,
+    template_reset:bool = false, grid_error:str = "", advanced:bool = false
+}
+
+fn Editor.protocol(e:Editor) -> bool { workflow.protocol(e.task) }
+fn Editor.mode(e:Editor) -> u8 { workflow.mode(e.task) }
+fn Editor.needs_lte(e:Editor) -> bool { workflow.needs_lte(e.task,e.tech,e.mobile) }
+fn Editor.name(e:Editor) -> str { TASK_NAMES[e.task].clone() }
+fn Editor.coverage(e:Editor) -> bool { workflow.coverage(e.task) }
+fn Editor.primary(e:Editor) -> u8 {
+    if e.task == workflow.ZONES { if e.mobile { measure.SA } else { e.stream } }
+    else { e.tech }
+}
+fn Editor.embedded(e:Editor) -> bool {
+    let count = 0u64
+    for s in e.sources { if measure.is_sqc(s.path) && s.find("lte") is .Some(_) { count += 1 } }
+    let n = if e.task == workflow.ZONES { e.nsa.len() } else { e.lte.len() }
+    workflow.use_lte_scanner(e.needs_lte(),n,e.sources.len(),count)
+}
+fn Editor.main_files(e:Editor) -> Vec<str> {
+    let out = Vec.new<str>()
+    for s in e.sources { out.push(s.path.clone()) }
+    out
+}
+fn Editor.companions(e:Editor) -> Vec<str> {
+    if !e.needs_lte() { return [] }
+    if e.embedded() { return e.main_files() }
+    if e.task == workflow.ZONES { e.nsa.clone() } else { e.lte.clone() }
+}
+fn Editor.source_paths(e:Editor) -> Vec<str> {
+    let out = e.main_files()
+    out.append_cloned(e.lte)
+    out.append_cloned(e.gsm)
+    out.append_cloned(e.nsa)
+    for f in e.filters { out.append_cloned(f.files) }
+    for key in ["grid","template"] {
+        let p = e.fields.value(key)
+        if p != "" { out.push(move p) }
+    }
+    out
+}
+fn Editor.has_sqc(e:Editor) -> bool {
+    for s in e.sources { if measure.is_sqc(s.path) { return true } }
+    false
+}
+fn Editor.available(e:Editor,t:u8) -> bool {
+    let wanted = if t == measure.LTE { "lte" } else { "5g" }
+    for s in e.sources {
+        if s.schemas.len() != 0 && measure.is_sqc(s.path) && s.find(wanted) is .None { return false }
+    }
+    true
+}
+fn Editor.clear_span(mut e:Editor) {
+    e.first = .None
+    e.last = .None
+}
+fn Editor.rebuild(mut e:Editor,reset:bool) {
+    let old = e.tech
+    if e.task == workflow.ZONES && !e.mobile && !e.available(e.stream) {
+        if e.available(measure.LTE) { e.stream = measure.LTE }
+        else if e.available(measure.SA) { e.stream = measure.SA }
+    }
+    if !e.manual && !e.protocol() && e.sources.len() > 0 && e.sources[0].schemas.len() > 0 {
+        e.tech = match e.sources[0].schemas[0].technology { "5g" => measure.SA, "gsm" => measure.GSM, _ => measure.LTE }
+    }
+    let t = e.primary()
+    for i in 0..e.sources.len() { e.sources[i].use_scanner(e.mode(),t) }
+    for i in 0..4 { e.mappings[i].rebuild(e.sources,i,e.tech,reset || (i == 3 && old != e.tech)) }
+    e.map_tab = if e.coverage() { 3 } else if e.task == workflow.ZONES { 0 }
+        else if e.mappings[1].items.len() == 0 { 2 } else { 1 }
+}
+
+fn Editor.technology(mut e:Editor,t:u8,db:bool) {
+    let active = workflow.db_enabled(t,db)
+    if workflow.reset_template(e.fields.value("template") != "",e.tech,t,e.db,active) {
+        e.fields.set("template","")
+        e.fields.set("workbook","")
+        e.template_reset = true
+    }
+    if t != e.tech { e.clear_span() }
+    let changed = e.tech != t
+    e.tech = t
+    e.manual = true
+    e.db = active
+    e.rebuild(changed)
+}
+
+fn Editor.operators(e:Editor) -> Vec<measure.CustomOperator> fails { measure.Problem } {
+    let value = e.fields.value("operators")
+    let parts = Vec.filled(value.len()/3+1,measure.OperatorToken.default())
+    let n = measure.editor_operators(value,mut parts)
+    if n == -2 {
+        let p = parts[0]
+        fail measure.Problem { message:"Pre operátora ${value[p.start..p.end]} použite formát MCC:MNC alebo MCC:MNC:PCI." }
+    }
+    measure.require(n > 0,"Zadajte aspoň jedného operátora, napríklad 231:1.")?
+    let out = Vec.new<measure.CustomOperator>()
+    for i in 0..n.to_u64() {
+        let p = parts[i]
+        out.push(measure.CustomOperator { mcc:value[p.start..p.first].clone(),mnc:value[p.first+1..p.second].clone(),
+            pci:value[std.num.min(p.second+1,p.end)..p.end].clone() })
+    }
+    out
+}
+
+fn Editor.survey(e:Editor,mut c:measure.Config) fails { measure.Problem } {
+    let f = e.fields
+    let grid = f.value("grid")
+    let template = f.value("template")
+    let lte = e.companions()
+    let quality = e.sinr && e.tech != measure.GSM
+    let ui = measure.EditSurvey { task:e.mode(),tech:e.tech,report:measure.yes(e.protocol()),sinr:measure.yes(quality),
+        lte_sinr:measure.yes(e.lte_sinr),db:measure.yes(e.db),segments:measure.yes(e.zone == 0),
+        continuous:measure.yes(e.contiguous),prefer:measure.yes(e.prefer),grid:measure.yes(grid != ""),
+        sheet:measure.yes(template != ""),gsm:measure.yes(e.gsm.len() > 0),count:e.sources.len(),companions:lte.len() }
+    let texts = measure.packed([f.value("power${e.tech}"),f.value("quality${e.tech}"),f.value("antenna"),f.value("building"),
+        f.value("speed"),f.value("radius"),f.value("power0"),f.value("power1"),f.value("quality1"),f.value("tolerance")])
+    let p = measure.SurveySettings.default()
+    let error = [0u8;1024]
+    let size = measure.editor_survey(ui,texts.data,texts.ends,mut p,mut error)
+    measure.verify_buffer(size,error)?
+    c.include_empty_zones = true
+    c.keep_original_rows = e.share
+    c.rsrp_threshold = p.rsrp
+    c.sinr_threshold = p.sinr
+    c.mobile_time_tolerance_ms = p.tolerance
+    c.column_mapping_names = e.mappings[3].names.clone()
+    let nr = f.value("nr")
+    if e.tech == measure.LTE && nr != "" { c.column_mapping_names.insert("nr",nr.clone()) }
+    if !c.column_mapping_names.contains("sinr") { c.column_mapping_names.insert("sinr","") }
+    let o = measure.CoverageOptions { technology:TECHS[e.tech].clone(), use_sinr:quality, check_both_gsm_powers:e.both_gsm,
+        antenna_db:p.antenna, building_db:p.building, max_speed_kmh:num_or_none(p.speed),radius_m:p.radius,
+        point_prefer_passing:p.prefer != 0,contiguous_files:p.continuous != 0 }
+    if p.route != 0 { o.start_segment = e.first
+        o.end_segment = e.last }
+    if e.mode() == workflow.AREA { o.grid_file_path = grid
+        o.municipality_code = f.value("code") }
+    if e.protocol() { o.template_path = template }
+    if p.town != 0 {
+        o.municipality = f.value("place")
+        o.db = p.db != 0
+        o.gsm.input_file_paths = e.gsm.clone()
+        if e.sch { o.gsm.column_mapping_names.insert("rsrp","SCHPower") }
+        o.gsm.power_threshold = .Some(p.gsm_power)
+    }
+    if p.anchor != 0 {
+        o.lte.input_file_paths = lte
+        if nr != "" { o.lte.column_mapping_names.insert("nr",nr) }
+        o.lte.power_threshold = num_or_none(p.lte_power)
+        o.lte.sinr_threshold = num_or_none(p.lte_quality)
+        o.lte.use_sinr = .Some(e.lte_sinr)
+    }
+    c.coverage = o
+}
+
+fn Editor.configure(e:Editor) -> measure.Config fails { measure.Problem } {
+    measure.require(e.sources.len() != 0,"Pridajte meranie CSV alebo SQC.")?
+    let m = e.mode()
+    let f = e.fields
+    let fields = measure.packed([f.value("size"),f.value("bw0"),f.value("bw1"),f.value("power"),f.value("quality")])
+    let params = [0.0f64;3]
+    let error = [0u8;1024]
+    let size = measure.editor_common(m,fields.data,fields.ends,mut params,mut error)
+    measure.verify_buffer(size,error)?
+    let c = measure.Config { mode:.Some(TASKS[m].clone()),frequency_mode_enabled:m == workflow.FREQUENCIES,
+        file_path:e.sources[0].path.clone(),input_file_paths:e.main_files(),zone_mode:MODES[e.zone].clone(),zone_size_m:params[0],
+        sqc_technology:if e.mobile || e.stream == measure.SA { "5g" } else { "lte" },
+        filter_paths:.Some(e.filters[m].enabled.clone()) }
+    if c.frequency_mode_enabled {
+        c.frequency_column_mappings.insert("lte",e.mappings[1].names.clone())
+        c.frequency_column_mappings.insert("5g",e.mappings[2].names.clone())
+        c.frequency_lte_bv_mhz = params[1]
+        c.frequency_5g_bv_mhz = params[2]
+    } else if e.coverage() {
+        e.survey(mut c)?
+    } else {
+        c.column_mapping_names = e.mappings[0].names.clone()
+        c.rsrp_threshold = params[1]
+        c.sinr_threshold = params[2]
+        c.include_empty_zones = e.empty
+        c.add_custom_operators = e.empty && e.custom
+        c.keep_original_rows = e.originals
+        if c.add_custom_operators { c.custom_operators = e.operators()? }
+        if e.mobile {
+            c.mobile_mode_enabled = true
+            c.mobile_nsa_lte_file_paths = e.companions()
+            measure.require(c.mobile_nsa_lte_file_paths.len() != 0,"Pridajte aspoň jeden súbor NSA LTE.")?
+            c.mobile_time_tolerance_ms = measure.tolerance(f.value("tolerance"))
+            measure.require(c.mobile_time_tolerance_ms >= 0,"Tolerancia musí byť celé nezáporné číslo v ms.")?
+        }
+    }
+    for i in 0..e.sources.len() {
+        let s = e.sources[i]
+        if s.encoding != "auto" { c.encoding_overrides.insert(s.path.clone(),s.encoding.clone()) }
+        if s.error != "" { fail measure.Problem { message:"${base(s.path)} · ${s.error}" } }
+        let .Some(schema) = s.schemas.get_view(s.active) else { fail measure.Problem { message:"Skontrolujte vstupný súbor č. ${i+1}." } }
+        try {
+            if c.frequency_mode_enabled { s.add_frequency(i+1,mut c)? }
+            else if e.coverage() { let _ = measure.resolve_radio(schema.columns,measure.profile(c,e.tech))? }
+            else { let _ = measure.resolve_input(schema.columns,c.column_mapping_names,false,"")? }
+        } catch { measure.Problem { message } => fail measure.Problem { message:"${base(s.path)} · $message" } }
+    }
+    if !e.paused {
+        for i in 0..e.cuts.len() {
+            let item = e.cuts[i].applied() ?? fail measure.Problem { message:"Potvrďte časový interval č. ${i+1}." }
+            c.time_windows.push(item)
+        }
+    }
+    c
+}
+
+fn Editor.add_cut(mut e:Editor) {
+    let day = ""
+    if e.cuts.len() > 0 { day = e.cuts[e.cuts.len()-1].to_date.clone() }
+    if day == "" {
+        for s in e.sources {
+            if s.active < s.schemas.len() && s.schemas[s.active].sample_date is .Some(value) { day = value.clone()
+                break }
+        }
+    }
+    e.cuts.push(Cut { from_date:day.clone(),to_date:day })
+    e.paused = false
+}

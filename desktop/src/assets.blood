@@ -1,0 +1,110 @@
+namespace desktop
+
+// No dependency on the working directory. A portable Windows executable
+// ends with the same payload stored in the macOS bundle's Resources folder.
+const RESOURCE_FILE:str = "100mscript.pack"
+const RESOURCE_TAG:str = "100mscriptMAP01!"
+@derive(Copy)
+struct AssetEntry { offset:u64,bytes:u64,plain:u64,crc:u32 }
+struct Resources { path:str, index:Map<str,AssetEntry> }
+
+fn invalid_pack() -> measure.Problem {
+    measure.Problem { message:"Offline podklady 100mscript sú neúplné alebo poškodené. Použite celú aplikáciu aj s mapou." }
+}
+fn pack_check(ok:bool) fails { measure.Problem } { if !ok { fail invalid_pack() } }
+
+fn unpack(path:str,entry:AssetEntry) -> Vec<u8> needs { std.sys.Fs } fails { measure.Problem } {
+    pack_check(entry.bytes <= 4194304 && entry.plain <= 4194304)?
+    let compressed = Vec.filled(entry.bytes,0u8)
+    disk.read(path,entry.offset,mut compressed)?
+    let opts = std.compress.deflate.Options { max_out:entry.plain,size_hint:entry.plain }
+    let raw = std.compress.deflate.inflate(compressed,opts) ?? fail invalid_pack()
+    pack_check(raw.len() == entry.plain && std.hash.crc32(raw) == entry.crc)?
+    raw
+}
+
+fn read_index(bytes:[u8],start:u64,size:u64) -> Map<str,AssetEntry> fails { measure.Problem } {
+    let entries = Map.new<str,AssetEntry>()
+    let at = 0u64
+    let pos = 0u64
+    while at < bytes.len() {
+        pack_check(at+20 <= bytes.len())?
+        let offset = std.bytes.load_u32_le(bytes,at).to_u64()
+        let n = std.bytes.load_u32_le(bytes,at+4).to_u64()
+        let plain = std.bytes.load_u32_le(bytes,at+8).to_u64()
+        let crc = std.bytes.load_u32_le(bytes,at+12)
+        let len = std.bytes.load_u32_le(bytes,at+16).to_u64()
+        at += 20
+        pack_check(offset == pos && n <= size-pos && len > 0 && len <= 256 && at+len <= bytes.len())?
+        let name = measure.utf(bytes[at..at+len])
+        pack_check(name != "" && !entries.contains(name))?
+        entries.insert(move name,AssetEntry { offset:start+pos,bytes:n,plain,crc })
+        at += len
+        pos += n
+    }
+    pack_check(pos == size)?
+    entries
+}
+
+fn Resources.open(path:str) -> Resources needs { std.sys.Fs } fails { measure.Problem } {
+    let n = disk.metadata(path)?.len
+    pack_check(n >= 32)?
+    let trailer = [0u8;32]
+    disk.read(path,n-32,mut trailer)?
+    pack_check(measure.utf(trailer[..16]) == RESOURCE_TAG)?
+    let size = std.bytes.load_u32_le(trailer,16).to_u64()
+    let bytes = std.bytes.load_u32_le(trailer,20).to_u64()
+    let plain = std.bytes.load_u32_le(trailer,24).to_u64()
+    let crc = std.bytes.load_u32_le(trailer,28)
+    pack_check(size+bytes+32 <= n)?
+    let offset = n-32-bytes
+    let directory = unpack(path,AssetEntry { offset,bytes,plain,crc })?
+    let index = read_index(directory,offset-size,size)?
+    Resources { path:path.clone(),index }
+}
+
+fn Resources.locate() -> Resources needs { std.sys.Process,std.sys.Fs } fails { measure.Problem } {
+    let exe = std.sys.Process.self_path() ?? fail invalid_pack()
+    if std.os.windows() && (try Resources.open(exe)) is .Ok(pack) { return pack }
+    let dir = std.path.parent(exe) ?? fail invalid_pack()
+    if std.os.macos() && base(dir) == "MacOS" {
+        let bundle = std.path.parent(dir) ?? fail invalid_pack()
+        return Resources.open(std.path.join(std.path.join(bundle,"Resources"),RESOURCE_FILE))?
+    }
+    Resources.open(std.path.join(dir,RESOURCE_FILE))?
+}
+
+fn Resources.read(res:Resources,key:str) -> Vec<u8> needs { std.sys.Fs } fails { measure.Problem } {
+    let item = res.index.get(key) ?? fail invalid_pack()
+    unpack(res.path,item)?
+}
+
+test "asset directory rejects gaps, duplicate names, truncated and oversized offsets" {
+    let raw = [0u8;21]
+    raw[4] = 4
+    raw[8] = 9
+    raw[16] = 1
+    raw[20] = 97
+    let dir = read_index(raw,1024,4)?
+    assert dir.get("a")?.offset == 1024
+    assert (try read_index(raw[..20],0,4)) is .Err(_)
+    assert (try read_index(raw,0,3)) is .Err(_)
+    let twice = raw[..].to_vec()
+    raw[0] = 4
+    twice.append_cloned(raw[..].to_vec())
+    assert (try read_index(twice,0,8)) is .Err(_)
+    assert (try read_index(raw,0,8)) is .Err(_)
+}
+test "packaged desktop assets carry original vector tiles, relief, fonts and attribution" {
+    provide { std.sys.Host } {
+        if (try std.os.env("MEASURE_RESOURCES")) is .Ok(path) {
+            let res = Resources.open(path)?
+            assert res.index.len() > 30000
+            assert res.read("ODbL.txt")?.len() > 0
+            assert res.read("fonts/InterReport-440.ttf")?.len() > 10000
+            assert res.read("tunely.json")?.len() > 100
+            assert res.read("8/-5/-11")?.len() > 0
+            assert res.read("3/-312/-593")?.len() > 0
+        }
+    }
+}

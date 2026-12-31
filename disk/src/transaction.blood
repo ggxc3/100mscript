@@ -1,10 +1,10 @@
-namespace native
+namespace disk
 
 // All checks and temporary files live on the destination filesystem. Stage
 // every output before the first rename. Roll back earlier replacements if a
 // later one fails, including the optional workbook.
 @derive(Eq)
-struct Approved { path:str, id:str, version:str }
+pub struct Approved { path:str, id:str, version:str }
 
 fn file_id(s:std.sys.Stat) -> str { "${s.dev}/${s.inode_hi}/${s.inode}" }
 
@@ -25,13 +25,30 @@ fn inspect_destination(path:str) -> Approved needs { std.sys.Fs } fails { measur
     Approved { path:full,id:file_id(stat),version:"${stat.len}/${stat.modified.ns}/${stat.changed.ns}" }
 }
 
-fn check_paths(dest:[str], inputs:[str], config:str) -> Vec<Approved> needs { std.sys.Fs } fails { measure.Problem } {
+pub fn check_paths(dest:[str], inputs:[str], config:str, detached:bool = false) -> Vec<Approved> needs { std.sys.Fs } fails { measure.Problem } {
     let protected = Map.new<str,str>()
-    for input in inputs { protected.insert(file_id(metadata(input)?),input.clone()) }
+    let missing = Map.new<str,str>()
+    for input in inputs {
+        if input == "" { continue }
+        if !detached { protected.insert(file_id(metadata(input)?),input.clone())
+            continue }
+        let source = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(input)) catch { e => {
+            if e.kind != .NotFound { fail io_error(e) }
+            // A draft can be saved after unplugging a recorder. A missing
+            // input in an existing folder is still a reserved name.
+            let name = inspect_destination(input) ?? continue
+            missing.insert(name.path,input.clone())
+            continue
+        } }
+        protected.insert(file_id(source),input.clone())
+    }
     let cfg = if config.len() == 0 { "" } else { file_id(metadata(config)?) }
     let list = Vec.new<Approved>()
     for path in dest {
         let v = inspect_destination(path)?
+        if missing.lookup_str(v.path) is .Some(input) {
+            fail measure.Problem { message:"Výstup nesmie prepísať vstupný súbor $input" }
+        }
         if v.id.len() != 0 {
             if v.id == cfg { fail measure.Problem { message:"Výstup nesmie prepísať konfiguráciu $config" } }
             if protected.lookup_str(v.id) is .Some(input) {
@@ -99,7 +116,12 @@ fn restore(mut items:Vec<Pending>,committed:u64) -> str needs { std.sys.Fs } {
     note
 }
 
-fn publish(paths:[str],files:[Vec<u8>],inputs:[str],config:str,initial:[Approved]) needs { std.sys.Fs } fails { measure.Problem } {
+pub fn publish(paths:[str],files:[Vec<u8>],inputs:[str],config:str,initial:[Approved]) needs { std.sys.Fs } fails { measure.Problem } {
+    publish_guarded(paths,files,inputs,config,initial,false,|| -> bool { true })?
+}
+
+pub fn publish_guarded(paths:[str],files:[Vec<u8>],inputs:[str],config:str,initial:[Approved],detached:bool,
+                       commit:|| -> bool) needs { std.sys.Fs } fails { measure.Problem } {
     if paths.len() != files.len() || paths.len() != initial.len() { fail measure.Problem { message:"Nesúhlasí počet výstupov." } }
     let items = Vec.new<Pending>()
     let committed = 0u64
@@ -114,10 +136,11 @@ fn publish(paths:[str],files:[Vec<u8>],inputs:[str],config:str,initial:[Approved
                 let _ = std.sys.Fs.copy_file(path,backup) catch { e => fail io_error(e) }
             }
         }
-        let current = check_paths(paths,inputs,config)?
+        let current = check_paths(paths,inputs,config,detached)?
         for i in 0..paths.len() {
             if initial[i] != current[i] { fail measure.Problem { message:"Výstup sa počas výpočtu zmenil: ${paths[i]}" } }
         }
+        measure.require(commit(),"Ukladanie bolo zrušené.")?
         for i in 0..items.len() {
             std.sys.Fs.rename(items[i].tmp,items[i].path) catch { e => fail io_error(e) }
             committed += 1

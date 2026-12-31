@@ -1,0 +1,154 @@
+namespace desktop
+
+// A single background worker owns each pending operation. The calling window
+// owns the finished draft. No global mutable state or temporary input copies.
+struct Progress { id:u64, phase:str = "", path:str = "", percent:u8 = 0 }
+
+fn running(id:u64,active:std.sync.Atomic<u64>) fails { measure.Problem } {
+    measure.require(active.load(.Acquire) == id,"Spracovanie bolo zrušené.")?
+}
+
+layer Local(id:u64,active:std.sync.Atomic<u64>,events:std.sync.Channel<Progress>): measure.Files needs { std.sys.Fs } {
+    fn size(path:str) -> u64 fails { measure.Problem } { running(id,active)?
+        disk.metadata(path)?.len }
+    fn version(path:str) -> str fails { measure.Problem } { running(id,active)?
+        disk.version(path)? }
+    fn identity(path:str) -> str fails { measure.Problem } { running(id,active)?
+        disk.identity(path)? }
+    fn read(path:str,offset:u64,mut dst:[u8]) fails { measure.Problem } { running(id,active)?
+        disk.read(path,offset,mut dst)? }
+    fn progress(phase:str,percent:u8) {
+        let _ = events.try_send(Progress { id,phase:phase.clone(),percent })
+    }
+    fn source(path:str) {
+        let _ = events.try_send(Progress { id,path:path.clone() })
+    }
+    fn points(data:[f64]) {}
+    fn output(path:str,bytes:[u8]) fails { measure.Problem } {
+        fail measure.Problem { message:"Vyberte umiestnenie výsledkov." }
+    }
+}
+
+struct Header { path:str,encoding:str,version:str,schemas:Vec<measure.Schema> = [],error:str = "" }
+
+fn read_headers(sources:[Header],grid:str) -> Reply needs { measure.Files,measure.GeoMath } fails { measure.Problem } {
+    let list = Vec.new<Header>()
+    for s in sources {
+        measure.Files.source(s.path)
+        let h = Header { path:s.path.clone(),encoding:s.encoding.clone(),version:"" }
+        h.version = measure.Files.version(s.path) ?? ""
+        if s.version == "" || s.version != h.version {
+            try {
+                h.schemas = measure.preview_schemas(s.path,s.encoding)?
+                measure.verify_versions([s.path.clone()],[h.version.clone()])?
+            } catch { measure.Problem { message } => {
+                h.error = message
+                h.schemas.clear()
+            } }
+        }
+        list.push(move h)
+    }
+    let issue = ""
+    if grid != "" {
+        measure.Files.source(grid)
+        try { let _ = measure.open_grid(grid,false,true)? }
+        catch { measure.Problem { message } => issue = message }
+    }
+    .Headers { list,grid:grid.clone(),issue }
+}
+
+struct Verified {
+    key:str, inputs:Vec<str>, versions:Vec<str>, report:measure.Review,
+    cache:Option<measure.Checked>, accepted:bool = false
+}
+
+fn review_now(c:measure.Config,inactive:[str]) -> Verified needs { measure.Files,measure.GeoMath } fails { measure.Problem } {
+    let r = measure.inspect_inputs(c,true,inactive)?
+    Verified { key:measure.review_key(c),inputs:r.inputs,versions:r.versions,report:r.report,cache:r.cache }
+}
+
+struct Phase { name:str, elapsed:u64 }
+struct Finished {
+    data:measure.Calculation, task:u8, headers:Vec<measure.CsvHeader>,
+    inputs:Vec<str>, versions:Vec<str>, elapsed:u64 = 0, saved:Vec<str> = [],
+    phases:Vec<Phase> = [], layer:u64 = 0, town_page:u64 = 0,
+    csv:Projection = Projection {}, warnings:bool, indoor:bool = false, details:bool = false
+}
+
+fn calculate_now(move c:measure.Config,task:u8,move cache:Option<measure.Checked>,
+                 move inputs:Vec<str>,move versions:Vec<str>,warnings:bool) -> Finished
+        needs { measure.Files,measure.GeoMath } fails { measure.Problem } {
+    measure.verify_versions(inputs,versions)?
+    let data = measure.calculate(move c,workflow.protocol(task),move cache)?
+    measure.verify_versions(inputs,versions)?
+    let headers = data.headers()?
+    Finished { data,task,headers,inputs,versions,warnings }
+}
+
+enum Work {
+    SaveResults(Save)
+    Headers { sources:Vec<Header>,grid:str }
+    Filter { path:str }
+    Check { config:measure.Config,inactive:Vec<str> }
+    Compute { config:measure.Config,task:u8,cache:Option<measure.Checked>,inputs:Vec<str>,versions:Vec<str>,warnings:bool }
+}
+enum Reply {
+    SavedResults(Saved)
+    Failure { message:str }
+    Headers { list:Vec<Header>,grid:str,issue:str }
+    Filter { path:str,rule:measure.Rule }
+    Checked(Verified)
+    Complete(Finished)
+}
+struct Job { id:u64, work:Work }
+struct Completed { id:u64, reply:Reply }
+
+fn perform(move work:Work,id:u64,active:std.sync.Atomic<u64>) -> Reply needs { measure.Files,measure.GeoMath,std.sys.Fs } fails { measure.Problem } {
+    match move work {
+        .SaveResults(request) => .SavedResults(save_results(move request,id,active)),
+        .Headers { sources,grid } => read_headers(sources,grid)?,
+        .Filter { path } => { let rule = measure.inspect_filter(path)?
+            .Filter { path,rule } },
+        .Check { config,inactive } => .Checked(review_now(config,inactive)?),
+        .Compute { config,task,cache,inputs,versions,warnings } =>
+            .Complete(calculate_now(move config,task,move cache,move inputs,move versions,warnings)?)
+    }
+}
+
+fn execute(move job:Job,active:std.sync.Atomic<u64>,events:std.sync.Channel<Progress>) -> Reply needs { std.sys.Fs,measure.GeoMath } {
+    provide { Local(job.id,active,events) } {
+        perform(move job.work,job.id,active) catch { measure.Problem { message } => Reply.Failure { message } }
+    }
+}
+
+fn worker(jobs:std.sync.Channel<Job>,out:std.sync.Channel<Completed>,events:std.sync.Channel<Progress>,
+          active:std.sync.Atomic<u64>) needs { std.sys.Fs,measure.GeoMath } {
+    loop {
+        let job = jobs.recv() ?? return
+        let id = job.id
+        if id != active.load(.Acquire) && !(job.work is .SaveResults(_)) { continue }
+        let reply = execute(move job,active,events)
+        if out.send(Completed { id,reply }) is .Err(_) { return }
+    }
+}
+
+test "background jobs close when an editor is cancelled" {
+    provide { std.sys.Host, measure.GeoMath, std.tasks.PoolTasks } {
+        let jobs = std.sync.Channel.unbounded<Job>()
+        let out = std.sync.Channel.unbounded<Completed>()
+        let events = std.sync.Channel.unbounded<Progress>()
+        let active = std.sync.Atomic.new<u64>(2)
+        scope {
+            let t = fork { worker(jobs,out,events,active) }
+            let _ = jobs.send(Job { id:1,work:.Headers { sources:[],grid:"" } })
+            let _ = jobs.send(Job { id:2,work:.Headers { sources:[],grid:"" } })
+            jobs.close()
+            std.tasks.Task.join_ok(move t)
+        }
+        let replies = std.sync.Channel.into_vec(move out)
+        assert replies.len() == 1 && replies[0].id == 2 && replies[0].reply is .Headers { .. }
+        let _ = std.sync.Atomic.into_inner(move active)
+        std.sync.Channel.release(move events)
+        std.sync.Channel.release(move jobs)
+    }
+}
