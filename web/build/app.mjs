@@ -45,12 +45,28 @@ if (!fast || !existsSync(wasm)) {
 mkdirSync('dist', { recursive: true })
 if (!fast || !existsSync('dist/atlas/index.json')) run(process.env.PYTHON || 'python3', ['build/atlas.py'])
 copyFileSync(wasm, 'dist/measure.wasm')
+// The tab icon does not need the 1024 px desktop artwork. Reuse its
+// existing 256 px PNG from the multi-resolution app icon without resizing
+// or adding another image dependency to the web build.
+function favicon() {
+  const ico = readFileSync('../assets/icon.ico')
+  const end = 6 + 16 * ico.readUInt16LE(4)
+  for (let i = 6; i < end; i += 16) {
+    // A zero width or height in an ICO directory entry means 256 pixels.
+    if (ico[i] !== 0 || ico[i + 1] !== 0) continue
+    const offset = ico.readUInt32LE(i + 12)
+    const size = ico.readUInt32LE(i + 8)
+    const png = ico.subarray(offset, offset + size)
+    if (png.length === size && png.readBigUInt64BE() === 0x89504e470d0a1a0an) return png
+  }
+  throw Error('V ikone aplikácie chýba PNG pre web s rozmermi 256 × 256.')
+}
+writeFileSync('dist/icon.png', favicon())
 const assets = [
   'area.svg',
   'route.svg',
   'points.svg',
   'hills.svg',
-  'icon.png',
   'tunely.json',
   'fonts/InterVariable.ttf',
   'fonts/Inter-LICENSE',
@@ -78,6 +94,7 @@ const publicFiles = [
   'app.css',
   'compute.js',
   'measure.wasm',
+  'icon.png',
   ...assets.map((path) => path.split('/').pop()),
   'atlas/index.json',
   'atlas/ODbL.txt',
