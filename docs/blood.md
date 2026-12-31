@@ -74,7 +74,7 @@ Prehliadačové testy vyžadujú lokálny Chrome a prehliadače Firefox a WebKit
 
 Bežné testy vynechávajú dve skúšky so súkromnými vstupmi. Ak má pracovná kópia v `data/real_test` a `data/2100` pôvodné testovacie CSV, mapu overí príkaz `cargo test --locked --test regression local_desktop_map_matches_real_exports -- --ignored --nocapture`. Test očakáva konkrétne meranie vrátane počtu riadkov. Druhú skúšku možno zopakovať s [vlastnou jazdou](#vlastná-jazda-na-tomto-počítači).
 
-Skript `blood_screens.py` zostaví pôvodné rozhranie z Gitu a používa rovnakú sadu testovacích úkonov s oboma aplikáciami v Chrome. Obrázky zachytí po vykreslení plátna so zapnutou systémovou voľbou obmedzenia pohybu, aby neporovnával rôzne fázy prechodu farieb tlačidiel. Porovnáva aj uložené súbory vrátane obsahu zošitov po rozbalení.
+Skript `blood_screens.py` zostaví pôvodné rozhranie z Gitu a používa rovnakú sadu testovacích úkonov s oboma aplikáciami v Chrome. Pri porovnávaní snímok používa softvérové vykresľovanie a obmedzenie pohybu, aby sa vyhladzovanie okrajov a prechody farieb tlačidiel dali porovnať po jednotlivých pixeloch. Porovnáva aj uložené súbory vrátane obsahu zošitov po rozbalení. Bežné skúšky prehliadačov a merania výkonu ponechávajú predvolené vykresľovanie prehliadača.
 
 Na Macu sa dá s nainštalovaným Zig, LLVM 21 a cieľom `x86_64-pc-windows-gnu` otestovať aj zostava pre Windows. Postup používa lokálny preklad a voliteľný samostatný profil Wine. `MEASURE_WINE` má ukazovať na spustiteľný program `wine`.
 

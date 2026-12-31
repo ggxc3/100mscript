@@ -5,23 +5,46 @@ const name = '100mscript-freemap-v1'
 const root = new URL('./atlas/', document.baseURI)
 const url = (file: string) => new URL(file, root).href
 let manifest: Promise<Index> | undefined
+
+// On a first visit WebKit can deliver a truncated HTTP 200 response when
+// the page and the installing worker request the same large JSON file.
+// Prefer the worker's integrity-checked copy on retry. Do not block users
+// whose browser has disabled service workers or cannot install the shell.
+function waitForController() {
+  const workers = navigator.serviceWorker
+  if (!workers || workers.controller) return
+  return new Promise<void>((resolve) => {
+    const finish = () => {
+      clearTimeout(timer)
+      workers.removeEventListener('controllerchange', finish)
+      resolve()
+    }
+    const timer = setTimeout(finish, 2000)
+    workers.addEventListener('controllerchange', finish)
+    if (workers.controller) finish()
+  })
+}
+
+async function readIndex(): Promise<Index> {
+  for (const cache of ['default', 'reload'] as const) {
+    const r = await fetch(url('index.json'), { cache })
+    if (!r.ok) throw Error('Mapa · HTTP ' + r.status)
+    const m: Index | undefined = await r.json().catch(() => undefined)
+    if (
+      m?.tiles && Array.isArray(m.chunks) && m.chunks.length &&
+      m.chunks.every((item) => Array.isArray(item) && /^[a-f0-9]{20}\.bin$/.test(item[0]) &&
+        Number.isSafeInteger(item[1]) && item[1] > 0)
+    ) return m
+    if (cache === 'default') await waitForController()
+  }
+  throw Error('Zoznam častí mapy je neúplný. Skontrolujte pripojenie a skúste mapu otvoriť znova.')
+}
+
 export function atlasIndex() {
-  return (manifest ??= fetch(url('index.json'))
-    .then(async (r) => {
-      if (!r.ok) throw Error('Mapa · HTTP ' + r.status)
-      const m: Index = await r.json()
-      if (
-        !m.tiles ||
-        !m.chunks?.length ||
-        !m.chunks.every(([key, size]) => /^[a-f0-9]{20}\.bin$/.test(key) && size > 0)
-      )
-        throw Error('Chybný zoznam častí mapy.')
-      return m
-    })
-    .catch((e) => {
-      manifest = undefined
-      throw e
-    }))
+  return (manifest ??= readIndex().catch((e) => {
+    manifest = undefined
+    throw e
+  }))
 }
 const memory = new Map<string, Uint8Array>()
 const busy = new Map<string, Promise<Uint8Array>>()

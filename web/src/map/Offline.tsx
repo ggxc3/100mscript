@@ -9,7 +9,7 @@ type Stored = Awaited<ReturnType<typeof saved>>
 export function Offline() {
   const [stored, set] = useState<Stored>()
   const [error, setError] = useState('')
-  const [ready, setReady] = useState(!!navigator.serviceWorker?.controller)
+  const [ready, setReady] = useState(navigator.serviceWorker?.controller?.state === 'activated')
   const check = () =>
     saved()
       .then(set)
@@ -20,12 +20,23 @@ export function Offline() {
       return
     }
     void check()
-    const changed = () => setReady(!!navigator.serviceWorker.controller)
-    navigator.serviceWorker.addEventListener('controllerchange', changed)
+    const workers = navigator.serviceWorker
+    let controller: ServiceWorker | null = null
+    const changed = () => {
+      if (controller !== workers.controller) {
+        controller?.removeEventListener('statechange', changed)
+        controller = workers.controller
+        controller?.addEventListener('statechange', changed)
+      }
+      setReady(controller?.state === 'activated')
+    }
+    workers.addEventListener('controllerchange', changed)
     // An installation can finish between render and this effect.
     changed()
-    void navigator.serviceWorker.ready.then(changed)
-    return () => navigator.serviceWorker.removeEventListener('controllerchange', changed)
+    return () => {
+      workers.removeEventListener('controllerchange', changed)
+      controller?.removeEventListener('statechange', changed)
+    }
   }, [])
   async function install() {
     const stop = new AbortController()

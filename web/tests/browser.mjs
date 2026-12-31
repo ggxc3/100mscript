@@ -48,7 +48,13 @@ before(async () => {
   generate()
   await mkdir(output, { recursive: true })
   if (!address) ({ server, address, stageUpdate } = await serve())
-  browser = await { chromium, webkit, firefox }[target].launch(browserOptions(target))
+  const options = browserOptions(target)
+  // Pin the renderer for byte comparisons. GPU rasterization can vary by
+  // a few color levels on rounded corners even across identical frames.
+  // Normal browser tests and performance measurements use the default GPU.
+  if (target === 'chromium' && process.env.MEASURE_COMPARE_PIXELS === '1')
+    options.args = ['--disable-gpu', '--disable-partial-raster', '--num-raster-threads=1']
+  browser = await { chromium, webkit, firefox }[target].launch(options)
 })
 after(async () => {
   await browser?.close()
@@ -717,18 +723,25 @@ if (!process.env.MEASURE_TEST_URL) {
     const reopened = await ctx.newPage()
     await reopened.goto(address)
     await reopened.getByRole('heading', { name: 'Čo chcete vytvoriť?' }).waitFor()
-    // The heading can paint before the new worker finishes its activate
-    // handler. Check the actual controller and wait for old-cache cleanup.
-    await reopened.waitForFunction(async () => {
-      const registration = await navigator.serviceWorker.getRegistration()
-      if (!registration || registration.waiting || registration.active?.state !== 'activated' ||
-          navigator.serviceWorker.controller !== registration.active) return false
-      return (await caches.keys()).filter((key) => key.startsWith('100mscript-shell-')).length === 1
-    }, null, { timeout: 10000 })
-    const shells = await reopened.evaluate(async () =>
-      (await caches.keys()).filter((k) => k.startsWith('100mscript-shell-')),
-    )
+    // The old controller can still be active while the replacement takes
+    // over. Poll the registration AND the cache inside the page. Passing
+    // an async predicate to waitForFunction can accept a pending Promise.
+    const shells = await reopened.evaluate(async () => {
+      const deadline = performance.now() + 10000
+      while (true) {
+        const reg = await navigator.serviceWorker.getRegistration()
+        const keys = (await caches.keys()).filter((key) => key.startsWith('100mscript-shell-'))
+        if (reg?.active?.state === 'activated' && !reg.waiting && navigator.serviceWorker.controller === reg.active &&
+            keys.length === 1 && keys[0].startsWith('100mscript-shell-test-')) return keys
+        if (performance.now() > deadline) throw Error('Update did not activate: ' + keys.join(', '))
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      }
+    })
     assert.equal(shells.length, 1)
     assert.ok(shells[0].startsWith('100mscript-shell-test-'))
+    await a.disconnect()
+    await reopened.reload({ waitUntil: 'domcontentloaded' })
+    await reopened.getByRole('heading', { name: 'Čo chcete vytvoriť?' }).waitFor()
+    await homeArt(reopened)
   })
 }
