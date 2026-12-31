@@ -27,6 +27,12 @@ fn Desk.receive(mut s:Desk,move item:Completed) {
     let elapsed = s.clock-b.start
     s.cancel = false
     match move item.reply {
+        .Grid(g) => {
+            s.active.viewer.reference.grid = .Some(move g)
+            if !s.active.viewer.setup.camera.moved { s.active.fit() }
+            s.active.viewer.dirty = true
+        },
+        .Tracks(raw) => s.received_tracks(move raw),
         .Failure { message } => {
             if b.stage == .Compute && message.contains("Zmenil sa vstup") {
                 s.active.checked = .None
@@ -56,6 +62,8 @@ fn Desk.receive(mut s:Desk,move item:Completed) {
             s.changed()
             s.error = problem
             s.log("Náhľad · ${list.len()} súborov, ${s.active.e.mappings[0].items.len()} stĺpcov")
+            if s.page == MAP { let d = s.active.viewer.setup.stage
+                s.display(d) }
         },
         .Filter { path,rule } => {
             if path == s.rule_path { s.rule = .Some(move rule) }
@@ -68,9 +76,22 @@ fn Desk.receive(mut s:Desk,move item:Completed) {
             v.accepted = auto
             s.active.checked = .Some(move v)
             s.changed()
+            if !s.checked {
+                // A drive can change after the header preview and before
+                // inspection. Do not retry an obsolete mapping indefinitely.
+                s.active.checked = .None
+                s.active.expanded = .Some(.Main)
+                s.navigate(FILES)
+                s.reload(true)
+                s.problem("Od načítania stĺpcov sa vstupy zmenili. Skontrolujte nové stĺpce a spustite kontrolu znova.")
+                return
+            }
             if auto { s.start() catch { e => s.problem(e.message) } }
         },
         .Complete(r) => {
+            s.active.viewer.range_start = .None
+            r.route_key = s.active.e.route_key()
+            r.track_key = std.json.encode(s.active.e.tracks())
             r.elapsed = elapsed
             b.phases.push(Phase { name:b.phase,elapsed })
             r.phases = b.phases
@@ -83,6 +104,7 @@ fn Desk.receive(mut s:Desk,move item:Completed) {
             s.changed()
             s.navigate(RESULTS)
         },
+        .Printed(doc) => s.pdf_done(move doc),
         .SavedResults(saved) => {
             let .Some(r) = s.active.result.take() else { return }
             r.data.files = saved.originals

@@ -1,0 +1,188 @@
+namespace desktop
+
+@derive(Copy,Eq)
+enum Display { Raw, Results, Both }
+
+@derive(Copy)
+struct Camera {
+    bounds:measure.MapBox, x:f64, y:f64, zoom:f64 = 1.0, moved:bool = false
+}
+fn fitted(area:measure.MapBox) -> Camera {
+    let a = if measure.map_valid(area) { area } else { SK }
+    Camera { bounds:a,x:(a.x0+a.x1)*0.5,y:(a.y0+a.y1)*0.5 }
+}
+fn Camera.view(cam:Camera,w:u64,h:u64) -> measure.MapView {
+    transform(cam.x,cam.y,measure.map_scale(cam.bounds,w.to_f64(),h.to_f64(),cam.zoom),w,h)
+}
+fn Camera.pan(mut cam:Camera,v:measure.MapView,dx:f32,dy:f32) {
+    measure.map_pan(v.scale,dx.to_f64(),dy.to_f64(),mut cam.x,mut cam.y)
+    cam.moved = true
+}
+fn Camera.magnify(mut cam:Camera,v:measure.MapView,at_x:f32,at_y:f32,factor:f64) {
+    measure.map_zoom(cam.bounds,SK,v.right.to_f64(),v.bottom.to_f64(),(at_x-v.ox).to_f64(),(at_y-v.oy).to_f64(),
+        factor,mut cam.x,mut cam.y,mut cam.zoom)
+    cam.moved = true
+}
+fn Camera.focus(mut cam:Camera,xy:measure.MapXY) { cam.x = xy.x
+    cam.y = xy.y
+    cam.moved = true }
+
+@derive(Copy)
+struct Symbol {
+    shape:u8 = 0, turn:u8 = 0, width:Option<u8> = .None, height:u8 = 7, border:u8 = 1
+}
+fn Symbol.stamp(s:Symbol,radius:f32,round:bool,fixed:bool = false) -> measure.MapStamp {
+    let st = measure.MapStamp.default()
+    st.shape = s.shape
+    st.turn = if fixed { 0 } else { s.turn }
+    st.border = s.border.to_f32()
+    let width = if s.width is .Some(w) { w.to_f32() } else { std.f32.NAN }
+    measure.map_stamp(radius,width,s.height.to_f32(),measure.yes(round),mut st)
+    st
+}
+const LIGHT_MAP:[u32;14] = [0x00775a,0xab6106,0xbf520f,0x4c6760,0x336cad,0x336cad,0x08538b,0x1e90bb,0x8c61b2,0xb45b12,0x4c6760,0x162f29,0x513690,0xd6e4de]
+const DARK_MAP:[u32;14] = [0x6ad9c4,0xffc167,0xffac7b,0xabbcc7,0x86b9ff,0x86b9ff,0x71ddff,0x489fd4,0xbc93eb,0xffb565,0xabbcc7,0xeaf0f4,0xc3b2ff,0x32424b]
+@derive(Copy)
+struct MapStyle {
+    results:Symbol = Symbol {}, raw:Symbol = Symbol {}, highlight:bool = true, marks:bool = true,
+    line:u8 = 1, opacity:Option<u8> = .None, colors:[Option<u32>;14] = [.None;14]
+}
+fn MapStyle.rgb(st:MapStyle,key:u8,dark:bool) -> u32 {
+    if st.colors[key] is .Some(c) { return c }
+    if dark { DARK_MAP[key] } else { LIGHT_MAP[key] }
+}
+
+@derive(Copy)
+struct Footprint {
+    mode:u8 = 0,segments:bool = false,size:f64 = 100.0,filters:bool = false,extent:measure.MapBox = blank_extent()
+}
+fn Footprint.stations(fp:Footprint) -> bool { fp.mode == workflow.STATIONS }
+fn Footprint.square(fp:Footprint) -> bool { !fp.segments && !fp.stations() && fp.mode != workflow.AREA }
+fn Footprint.classify(fp:Footprint,m:measure.Marker,inside:bool) -> u8 {
+    measure.outcome_status(m.reading,measure.yes(fp.filters),measure.yes(inside)).to_u8()
+}
+fn corners(xy:[f64]) -> [measure.MapXY;4] {
+    let out = [measure.MapXY.default();4]
+    for i in 0..4 { out[i] = measure.MapXY { x:xy[2*i],y:xy[2*i+1] } }
+    out
+}
+fn outline(m:measure.Marker,size:f64) -> [measure.MapXY;4] needs { measure.GeoMath } {
+    let xy = [0.0f64;8]
+    if m.detail.area is .Some(a) {
+        let ((east,north),_) = a
+        measure.grid_outline(east,north,mut xy)
+    } else { measure.square(m.cell.x,m.cell.y,size,mut xy) }
+    corners(xy)
+}
+fn footprint(c:measure.Calculation,task:u8) -> Footprint needs { measure.GeoMath } {
+    let mode = workflow.mode(task)
+    let size = if mode == workflow.STATIONS { c.config.coverage.radius_m*2.0 } else { c.config.zone_size_m }
+    let segments = c.config.zone_mode == "segments" && mode != workflow.AREA && mode != workflow.STATIONS
+    let filters = if c.config.filter_paths is .Some(f) { f.len() > 0 } else { false }
+    let fp = Footprint { mode,segments,size,filters }
+    for l in c.map.layers {
+        for m in l.points {
+            measure.map_include(mut fp.extent,m.xy.x,m.xy.y)
+            if fp.square() {
+                for xy in outline(m,size) { measure.map_include(mut fp.extent,xy.x,xy.y) }
+            }
+        }
+    }
+    if mode == workflow.AREA { measure.map_pad(mut fp.extent,56.0) }
+    if fp.stations() { measure.map_pad(mut fp.extent,size*0.55) }
+    fp
+}
+
+@derive(Copy)
+struct MapSetup {
+    stage:Display = .Raw, camera:Camera = fitted(SK), style:MapStyle = MapStyle {},
+    names:bool = true, tunnels:bool = true, axes:bool = false, shapes:bool = true, signal:bool = true
+}
+fn MapSetup.raw_stamp(s:MapSetup) -> measure.MapStamp {
+    s.style.raw.stamp(if s.stage == .Both { 3.0 } else { 4.0 },true)
+}
+fn MapSetup.result_stamp(s:MapSetup,fp:Footprint,scale:f64) -> measure.MapStamp {
+    s.style.results.stamp(measure.map_radius(fp.size*scale),fp.stations() || fp.segments,fp.stations())
+}
+fn MapSetup.opacity(s:MapSetup,fp:Footprint,scale:f64,selected:bool) -> u8 {
+    if s.style.opacity is .Some(n) { return n }
+    measure.map_opacity(fp.size*scale,measure.yes(fp.mode == workflow.AREA),measure.yes(s.stage == .Results),measure.yes(selected))
+}
+@derive(Copy)
+struct SceneSetup {
+    layout:MapSetup,file:u64 = ALL,carrier:u64 = ALL,w:u64 = 860,h:u64 = 474,
+    dark:bool = false,inspect_raw:bool = false
+}
+struct Capture { raw:Option<Recordings> = .None,reference:Reference = Reference {} }
+
+@derive(Copy)
+struct Drag { x:f32,y:f32,start_x:f32,start_y:f32,moved:bool = false }
+struct Reference {
+    grid:Option<measure.ReferenceGrid> = .None,square:Option<f64> = .None,selected:Option<measure.GridHit> = .None
+}
+fn Reference.enabled(ref:Reference) -> bool { ref.grid is .Some(_) || ref.square is .Some(_) }
+fn Reference.extent(ref:Reference) -> measure.MapBox {
+    let a = blank_extent()
+    if ref.grid is .Some(g) {
+        for p in g.info.corners { if p.len() >= 2 { measure.map_include(mut a,p[0],p[1]) } }
+    }
+    a
+}
+struct Viewer {
+    raw:Option<Recordings> = .None, reference:Reference = Reference {}, setup:MapSetup = MapSetup {},
+    range_start:Option<(u64,i64,i64)> = .None,
+    inspect_raw:bool = true, editing:bool = false, edit_raw:bool = true, color:Option<u8> = .None, hex:str = "",
+    sidebar:bool = true, drag:Option<Drag> = .None, dirty:bool = true, keep:bool = false,
+    restore:Option<SceneSetup> = .None, issue:str = "", hint:str = ""
+}
+struct MapSurface {
+    w:u64 = 840,h:u64 = 600,id:Option<ui.ImageId> = .None,signs:Vec<Sign> = [],location:str = "",zone:str = ""
+}
+fn Desk.viewport(s:Desk) -> measure.MapView {
+    s.active.viewer.setup.camera.view(s.surface.w,s.surface.h)
+}
+fn Workspace.same(w:Workspace) -> bool {
+    if w.result is .Some(r) && w.viewer.raw is .Some(t) { return t.matches(r) }
+    false
+}
+fn Workspace.has_plot(w:Workspace) -> bool {
+    if w.result is .Some(r) { return measure.map_valid(r.foot.extent) }
+    false
+}
+fn Workspace.fit(mut w:Workspace) {
+    let a = blank_extent()
+    let d = w.viewer.setup.stage
+    if d != .Raw && w.result is .Some(r) { union_area(mut a,r.foot.extent) }
+    if d != .Results && w.viewer.raw is .Some(raw) { union_area(mut a,raw.visible.bounds) }
+    let size = w.viewer.reference.square ?? std.f64.NAN
+    measure.map_fit(mut a,w.viewer.reference.extent(),size,measure.yes(d == .Raw))
+    w.viewer.setup.camera = fitted(a)
+    w.viewer.dirty = true
+}
+fn Workspace.snapshot(mut w:Workspace,width:u64,height:u64,dark:bool,from_result:bool) {
+    let layout = w.viewer.setup
+    if !w.has_plot() || (layout.stage == .Raw && !from_result) { return }
+    // A view can suggest an export scope even if its raw overlay cannot
+    // be used in a PDF (for example after a change of source files).
+    let usable = layout.stage == .Results || w.same()
+    let scene = SceneSetup { layout,w:width,h:height,dark,inspect_raw:w.viewer.inspect_raw }
+    if layout.stage != .Results && w.viewer.raw is .Some(raw) {
+        scene.file = raw.file
+        scene.carrier = raw.carrier
+    }
+    if w.result.take() is .Some(r) {
+        if usable {
+            r.view = .Some(scene)
+            r.capture = Capture {}
+            if layout.stage != .Results {
+                r.capture.raw = w.viewer.raw.take()
+                r.capture.reference = std.mem.replace(mut w.viewer.reference,Reference {})
+            }
+        }
+        if layout.stage != .Raw && !workflow.protocol(r.task) && workflow.coverage(r.task) {
+            let combined = if r.current() is .Some(m) { m.reading is .Combined { .. } } else { false }
+            r.csv.suggested = workflow.suggested_scope(0,false,true,combined)
+        }
+        w.result = .Some(move r)
+    }
+}

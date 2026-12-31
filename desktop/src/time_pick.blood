@@ -1,0 +1,192 @@
+namespace desktop
+
+// Keep a row index per distinct visit, including when several networks
+// were measured at the same GPS coordinate.
+@derive(Copy)
+struct Visit { ms:i64,row:u64 }
+struct Visits { list:Vec<Visit> = [],index:u64 = 0 }
+fn Visits.current(s:Visits) -> Option<Visit> { if s.index < s.list.len() { .Some(s.list[s.index]) } else { .None } }
+fn Visits.pin(mut s:Visits) {
+    if s.current() is .Some(v) { s.list = [v]
+        s.index = 0 }
+}
+fn near(raw:Recordings,v:measure.MapView,x:f32,y:f32,other:Option<Visit>) -> Visits
+        needs { measure.MapMath } fails { measure.Problem } {
+    let area = point_box(world(v,x,y),16.0/v.scale)
+    let pts = Vec.new<measure.MapMoment>()
+    for block in raw.visible.blocks {
+        if !measure.map_overlap(block.area,area) { continue }
+        for i in block.start..block.end {
+            let f = raw.visible_at(i)
+            if !measure.map_in(area,f.data.x,f.data.y) { continue }
+            pts.push(measure.MapMoment { x:f.data.x,y:f.data.y,time:f.time,row:i,timed:measure.yes(f.time != std.i64.MIN) })
+        }
+    }
+    let h = Visits {}
+    let previous = if other is .Some(before) { before.ms } else { 0i64 }
+    let n = measure.map_near(mut pts,v,x,y,previous,measure.yes(other is .Some(_)),mut h.index)
+    measure.require(n != ALL,"Tento bod nemá platný čas. Vyberte iný alebo skontrolujte stĺpce Date a Time, prípadne UTC.")?
+    for i in 0..n { h.list.push(Visit { ms:pts[i].time,row:pts[i].row }) }
+    h
+}
+
+@derive(Copy)
+struct ReturnView { scene:SceneSetup,inspect_raw:bool,selected:u64 }
+struct Picker {
+    first:Visits = Visits {},last:Visits = Visits {},next:u64 = 0, count:u64 = 0, tunnel:str = "",
+    problem:str = ""
+}
+fn Picker.boundary(c:Picker,k:u64) -> Option<Visit> {
+    if k == 0 { c.first.current() } else { c.last.current() }
+}
+fn Picker.ready(c:Picker) -> bool { c.problem == "" && c.first.current() is .Some(_) && c.last.current() is .Some(_) }
+fn Picker.manual(mut c:Picker) {
+    if c.tunnel != "" { c.first.pin()
+        c.last.pin()
+        c.tunnel = "" }
+}
+fn Picker.adjust(mut c:Picker,raw:Recordings) {
+    c.problem = ""
+    let .Some(a) = c.first.current() else { return }
+    let .Some(b) = c.last.current() else { return }
+    c.count = raw.count_times(a.ms,b.ms)
+    if a.ms > b.ms {
+        std.mem.swap(mut c.first,mut c.last)
+        c.next = 1-c.next
+    }
+}
+fn Picker.step(mut c:Picker,raw:Recordings,delta:i64) {
+    if c.first.list.len() == 0 { return }
+    let index = [c.first.index,c.last.index]
+    measure.map_time_step(mut index,[c.first.list.len(),c.last.list.len()],c.next,measure.yes(c.tunnel != ""),delta)
+    c.first.index = index[0]
+    c.last.index = index[1]
+    c.adjust(raw)
+}
+fn Picker.choose(mut c:Picker,raw:Recordings,v:measure.MapView,x:f32,y:f32,tunnels:[Tunnel],labels:[Sign])
+        needs { measure.MapMath,measure.GeoMath } fails { measure.Problem } {
+    let chosen = near(raw,v,x,y,c.boundary(1-c.next))?
+    if chosen.list.len() > 0 {
+        c.manual()
+        if c.next == 0 { c.first = move chosen } else { c.last = move chosen }
+    } else {
+        let id = tunnel_at(tunnels,labels,v,x,y) ?? fail measure.Problem { message:"Tu nie je bod merania. Kliknite na bod alebo si mapu priblížte." }
+        let t = tunnels[id]
+        let passes = t.passes(tunnels,raw)
+        measure.require(passes.len() != 0,"Pri portáloch chýba dvojica susedných polôh s časom z rovnakého súboru a siete. Vyberte oba body ručne.")?
+        c.first = Visits {}
+        c.last = Visits {}
+        for pass in passes {
+            c.first.list.push(Visit { ms:pass.start,row:pass.a })
+            c.last.list.push(Visit { ms:pass.end,row:pass.b })
+        }
+        c.tunnel = t.name.clone()
+    }
+    c.adjust(raw)
+    c.next = 1
+}
+fn Desk.pick_visit(mut s:Desk,v:measure.MapView,x:f32,y:f32,atlas:Option<Atlas>) needs { measure.GeoMath,measure.MapMath } {
+    let .Some(raw) = s.active.viewer.raw else { return }
+    try {
+        if s.active.viewer.setup.tunnels && atlas is .Some(a) {
+            s.picker.choose(raw,v,x,y,a.tunnels,s.surface.signs)?
+        } else { s.picker.choose(raw,v,x,y,[],[])? }
+    } catch { measure.Problem { message } => s.picker.problem = message }
+    s.active.viewer.dirty = true
+    s.active.viewer.sidebar = true
+}
+fn Desk.focus_point(s:Desk) -> Option<measure.MapXY> {
+    if s.time_pick {
+        if s.active.viewer.raw is .Some(t) {
+            let pick = s.picker.boundary(s.picker.next) ?? s.picker.first.current() ?? return .None
+            if pick.row < t.visible.rows.len() { return .Some(fix_xy(t.visible_at(pick.row))) }
+        }
+        return .None
+    }
+    s.active.location()
+}
+fn Desk.pick_dates(mut s:Desk,row:Option<u64>) {
+    if s.active.e.sources.len() == 0 || s.time_pick { return }
+    s.time_edit = row
+    s.picker = Picker {}
+    s.time_pick = true
+    s.return_map = .None
+    if s.page == MAP {
+        let layout = s.active.viewer.setup
+        let scene = SceneSetup { layout }
+        let selected = 0u64
+        if s.active.viewer.raw is .Some(raw) { scene.file = raw.file
+            scene.carrier = raw.carrier
+            selected = raw.selected }
+        s.return_map = .Some(ReturnView { scene,selected,inspect_raw:s.active.viewer.inspect_raw })
+        s.active.viewer.editing = false
+        s.active.viewer.sidebar = true
+        s.display(.Raw)
+        s.active.viewer.keep = layout.camera.moved
+    } else { s.navigate(MAP) }
+}
+fn Desk.undo_pick(mut s:Desk) -> bool {
+    if !s.time_pick { return false }
+    let .Some(returning) = s.return_map.take() else { return false }
+    s.picker = Picker {}
+    s.time_edit = .None
+    s.time_pick = false
+    s.active.viewer.setup = returning.scene.layout
+    s.active.viewer.inspect_raw = returning.inspect_raw
+    if s.active.viewer.raw.take() is .Some(t) {
+        t.filter(returning.scene.file,returning.scene.carrier)
+        if returning.selected < t.visible.rows.len() { t.selected = returning.selected }
+        s.active.viewer.raw = .Some(move t)
+    }
+    if s.active.viewer.setup.stage == .Both && !s.active.same() { s.display(.Results) }
+    s.active.viewer.dirty = true
+    true
+}
+
+fn Desk.set_times(mut s:Desk,start:i64,end:i64,approved:bool) fails { measure.Problem } {
+    let cal = measure.calendar()
+    let (a,b) = measure.local_fields(cal,start,true)?
+    let (c,d) = measure.local_fields(cal,end,true)?
+    let cut = Cut { from_date:a,from_time:b,to_date:c,to_time:d }
+    let replace = s.time_edit
+    if approved {
+        let span = cut.interval()?
+        let parsed = measure.windows([span.clone()])?
+        measure.require(parsed[0].start == start && parsed[0].end == end,"Nepodarilo sa overiť časy merania. Obnovte údaje a vyberte body znova.")?
+        if replace is .None {
+            for i in 0..s.active.e.cuts.len() {
+                if s.active.e.cuts[i].applied() is .Some(other) && other.start == span.start && other.end == span.end {
+                    replace = .Some(i)
+                    break
+                }
+            }
+        }
+        cut.approved = .Some(move span)
+    }
+    if replace is .Some(i) {
+        measure.require(i < s.active.e.cuts.len(),"Pôvodný interval už neexistuje.")?
+        s.active.e.cuts[i] = move cut
+    } else { s.active.e.cuts.push(move cut) }
+    s.active.e.paused = false
+    s.active.viewer.range_start = .None
+    s.changed()
+    s.navigate(TIME)
+    s.flash(if approved { "Výrez je aktívny. Prejaví sa pri ďalšom výpočte." } else { "Skontrolujte časy a potvrďte interval." })
+}
+fn Desk.apply_pick(mut s:Desk) needs { std.sys.Fs } fails { measure.Problem } {
+    if !s.time_pick || !s.picker.ready() { return }
+    let .Some(t) = s.active.viewer.raw else { return }
+    let ok = t.key == std.json.encode(s.active.e.tracks())
+    for f in t.files {
+        if f.version == "" || (disk.version(f.path) ?? "") != f.version { ok = false
+            break }
+    }
+    if !ok {
+        s.picker = Picker { problem:"Meranie sa zmenilo alebo je nedostupné. Obnovte merania a vyberte body znova." }
+        s.active.viewer.dirty = true
+        return
+    }
+    let .Some(a) = s.picker.first.current() else { return }
+    let .Some(b) = s.picker.last.current() else { return }
+    s.set_times(a.ms,b.ms,true)?
+}

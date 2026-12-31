@@ -1,0 +1,82 @@
+namespace desktop
+
+// Segment IDs survive threshold changes, edits to output files and time
+// windows. Reordering the inputs or reassigning the networks invalidates them.
+fn Editor.route_key(e:Editor) -> str {
+    if e.task != workflow.COVERAGE || e.zone != 0 { return "" }
+    let size = measure.number(e.fields.value("size"))
+    if !std.f64.is_finite(size) || size <= 0.0 { return "" }
+    let fields:Vec<str> = [std.json.encode(e.tracks()),"${e.tech}","$size",e.fields.value("speed"),
+        "${e.sinr}","${e.both_gsm}","${e.contiguous}",std.json.encode(e.filters[workflow.COVERAGE].enabled)]
+    std.json.encode(fields)
+}
+fn Workspace.route_matches(w:Workspace,r:Finished) -> bool {
+    if r.route_key == "" || w.e.route_key() != r.route_key { return false }
+    if w.viewer.raw is .Some(t) && t.key == r.track_key && !t.matches(r) { return false }
+    for f in w.e.sources { if version_for(r.inputs,r.versions,f.path) != f.version { return false } }
+    true
+}
+fn Desk.range(mut s:Desk,start:bool) {
+    let .Some(r) = s.active.result else { return }
+    if !s.active.route_matches(r) { return }
+    let .Some(m) = r.current() else { return }
+    let id = m.cell.x.to_u64()
+    if start {
+        s.active.e.first = .Some(id)
+        if s.active.e.last is .Some(last) && id > last { s.active.e.last = .None }
+    } else {
+        s.active.e.last = .Some(id)
+        if s.active.e.first is .Some(first) && first > id { s.active.e.first = .None }
+    }
+    s.changed()
+}
+fn Desk.range_cut(mut s:Desk,file:u64) fails { measure.Problem } {
+    let .Some(r) = s.active.result else { return }
+    measure.require(s.active.route_matches(r),"Trasa sa zmenila. Spustite vyhodnotenie znova.")?
+    let .Some(m) = r.current() else { return }
+    let .Some(times) = r.data.map.intervals.get_view(m.cell.x) else { return }
+    let .Some(pair) = times.get_view("$file") else { return }
+    let first = pair[0]
+    let last = pair[1]
+    if s.active.viewer.range_start is .Some(begin) {
+        let (source,from,to) = begin
+        measure.require(source == file || s.active.e.contiguous,"Oba konce musia patriť rovnakej jazde.")?
+        s.set_times(std.num.min(first,from),std.num.max(last,to),false)?
+    } else { s.active.viewer.range_start = .Some((file,first,last)) }
+}
+fn route_actions(mut v:ui.View<Msg>,s:Desk,p:Palette,r:Finished) {
+    if r.task != workflow.COVERAGE || !r.foot.segments { return }
+    let .Some(m) = r.current() else { return }
+    if !s.active.route_matches(r) {
+        note(mut v,p,"Pre výber rozsahu znova spracujte aktuálnu trasu.")
+        return
+    }
+    let e = s.active.e
+    let start = s.active.viewer.range_start
+    let box = panel(mut v,p,12.0,7.0)
+    v.col("range",box) { mut v =>
+        label(mut v,"Rozsah ďalšieho výpočtu",p.ink,14.0,true)
+        v.row("buttons",ui.Box.row(6.0)) { mut v =>
+            let a = if e.first is .Some(id) { "Od úseku $id" } else { "Od úseku" }
+            let b = if e.last is .Some(id) { "Po úsek $id" } else { "Po úsek" }
+            tab(mut v,p,"start",a,e.first is .Some(_),.Chart(.Range(true)),true)
+            tab(mut v,p,"end",b,e.last is .Some(_),.Chart(.Range(false)),true)
+        }
+        if e.first is .Some(_) || e.last is .Some(_) { button(mut v,p,"all","Celá trasa",.Link,.ClearSpan) }
+        line(mut v,"split",p)
+        if r.data.map.intervals.get_view(m.cell.x) is .Some(times) {
+            for i in 0..r.data.config.input_file_paths.len() {
+                let .Some(pair) = times.get_view("$i") else { continue }
+                let path = r.data.config.input_file_paths[i]
+                note(mut v,p,"${base(path)} · ${time_text(pair[0])}")
+                let other = if start is .Some(at) { !e.contiguous && at.0 != i } else { false }
+                let title = if other { "Iný prejazd" } else if start is .Some(_) { "Ukončiť výrez" } else { "Začať výrez" }
+                button(mut v,p,"cut-$i",title,if other { .Off } else { .Button },.Chart(.RangeCut(i)),true)
+            }
+        } else { note(mut v,p,"Tento úsek nemá časovú značku. Výrez začnite alebo ukončite na meranom úseku.") }
+        if start is .Some(at) {
+            note(mut v,p,"Začiatok výrezu · ${time_text(at.1)}")
+            button(mut v,p,"cancel","Zrušiť výber",.Link,.Chart(.ClearRange))
+        }
+    }
+}

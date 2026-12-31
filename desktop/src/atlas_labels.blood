@@ -1,0 +1,138 @@
+namespace desktop
+
+// Keep labels away from survey symbols, one another and the chosen tunnel.
+struct Reserved { columns:u64, rows:u64,busy:Vec<bool> }
+fn Reserved.new(v:measure.MapView) -> Reserved {
+    let columns = v.right.to_u64()/12+1
+    let rows = v.bottom.to_u64()/12+1
+    Reserved { columns,rows,busy:Vec.filled(columns*rows,false) }
+}
+fn Reserved.mark(mut r:Reserved,x:f64,y:f64) {
+    if x < 0.0 || y < 0.0 { return }
+    let i = x.to_u64()/12
+    let j = y.to_u64()/12
+    if i < r.columns && j < r.rows { r.busy[j*r.columns+i] = true }
+}
+fn Reserved.claim(mut r:Reserved,x:f64,y:f64,w:f64,h:f64) -> bool {
+    let left = clamp_pixel(x-w*0.5,r.columns*12)/12
+    let right = std.num.min(r.columns,clamp_pixel(x+w*0.5,r.columns*12)/12+1)
+    let top = clamp_pixel(y-h*0.5,r.rows*12)/12
+    let bottom = std.num.min(r.rows,clamp_pixel(y+h*0.5,r.rows*12)/12+1)
+    if left >= right || top >= bottom { return false }
+    for j in top..bottom {
+        for i in left..right { if r.busy[j*r.columns+i] { return false } }
+    }
+    for j in top..bottom {
+        for i in left..right { r.busy[j*r.columns+i] = true }
+    }
+    true
+}
+
+struct Caption { x:f64,y:f64,kind:u8,name:str }
+fn visible_names(tiles:[Tile],v:measure.MapView,clip:measure.MapBox) -> Vec<Vec<Caption>> {
+    let groups = Vec.filled(14,Vec.new<Caption>())
+    for t in tiles {
+        for i in 0..KIND_COUNT {
+            let k = i.to_u8()
+            if land_rgb(k,false) != 0 { continue }
+            let point = point_rank(k).0 < 14
+            for f in t.layers[i] {
+                if !measure.map_overlap(f.area,clip) || (!point && f.name == "") { continue }
+                let mid = t.vertices[f.from+(f.to-f.from)/2]
+                let (x,y) = screen(v,mid)
+                if x < 0.0 || y < 0.0 || x >= v.right.to_f64() || y >= v.bottom.to_f64() { continue }
+                let a = t.vertices[f.from]
+                let b = t.vertices[f.to-1]
+                let u = a.x-b.x
+                let z = a.y-b.y
+                let rank = place_rank(k,v.scale,std.f64.sqrt(u*u+z*z))
+                if rank >= 14 { continue }
+                groups[rank].push(Caption { x,y,kind:k,name:f.name.clone() })
+            }
+        }
+    }
+    groups
+}
+
+fn label_places(mut p:Pen,groups:[Vec<Caption>],fonts:Typefaces,dark:bool,mut used:Reserved) fails { measure.Problem } {
+    let printed = Set.new<str>()
+    let normal = fonts.face()?
+    let bold = fonts.face(true)?
+    let sizes = [15.0f64,14.0,13.0,12.0,12.0,11.5,11.5,11.5,11.0,11.0,11.0,10.5,10.0,10.0]
+    let halo = if dark { pigment(0x182829,237) } else { pigment(0xfffef9,220) }
+    for rank in 0..groups.len() {
+        let face = if rank < 3 { bold } else { normal }
+        let size = sizes[rank]
+        for c in groups[rank] {
+            let k = c.kind
+            if k == K_TREE || c.name == "" {
+                if k == K_TREE { p.dot(c.x,c.y,2.4,shade(dark,0x7baa73,0x83b890)) }
+                else if k == K_SPRING || k == K_VIEWPOINT || k == K_TRANSIT || k == K_CHURCH || k == K_LANDMARK || k == K_TOWER || k == K_HALT {
+                    p.dot(c.x,c.y,2.9,shade(dark,0x846589,0xe6c3e8))
+                }
+                continue
+            }
+            let key = "$k ${c.name} ${(c.x/380.0+0.5).to_u64()} ${(c.y/240.0+0.5).to_u64()}"
+            if printed.contains(key) { continue }
+            let w = string_width(face,c.name,size)
+            if w > 390.0 || w > p.page.width.to_f64()-8.0 || !used.claim(c.x,c.y,w+6.0,size) { continue }
+            let _ = printed.insert(move key)
+            let ink = place_ink(k,rank,dark)
+            p.write(face,c.name,size,c.x-w*0.5,c.y,ink,halo,if rank < 4 { 3.5 } else { 2.7 })
+        }
+    }
+}
+
+fn Atlas.backdrop(mut a:Atlas,mut p:Pen,v:measure.MapView,dark:bool,names:bool,mut used:Reserved) -> bool
+        needs { std.sys.Fs } fails { measure.Problem } {
+    let area = extent(v)
+    let frame = a.visible(area,v.scale,dark)
+    let clip = area
+    measure.map_pad(mut clip,12.0/v.scale)
+    p.clear(shade(dark,0xf6f5ee,0x202c2e))
+    land(mut p,frame.shapes,v,clip,dark)
+    for t in frame.textures { relief(mut p,t,v) }
+    paths(mut p,frame.shapes,v,clip,dark)
+    if names {
+        let groups = visible_names(frame.shapes,v,area)
+        label_places(mut p,groups,a.fonts,dark,mut used)?
+    }
+    let all = frame.missed == 0
+    a.keep(move frame)
+    all
+}
+
+test "Freemap at four scales with labels, relief, places, roads, tunnels and local details" {
+    provide { std.sys.Host } {
+        if (try std.os.env("MEASURE_RESOURCES")) is .Ok(path) {
+            let a = Atlas.open(path)?
+            let views = [transform(-375000.0,-1242500.0,0.002,1000,620),
+                transform(-574297.75,-1281221.30,0.125,1000,620),
+                transform(-289769.90,-1206255.25,0.56,1000,620),
+                transform(-574297.75,-1281221.30,2.8,1000,620)]
+            for i in 0..views.len() {
+                let v = views[i]
+                let image0 = 0u32
+                for run in 0..2 {
+                    let before = std.sys.Clock.now()
+                    let p = Pen.open(1000,620)?
+                    let used = Reserved.new(v)
+                    let complete = a.backdrop(mut p,v,i == 3,true,mut used)?
+                    assert complete && a.shapes.len() > 0 && a.textures.len() > 0
+                    let elapsed = std.sys.Clock.now()-before
+                    let ms = elapsed.to_f64()/1000000.0
+                    let img = Pen.finish(move p)
+                    let crc = std.hash.crc32(img.pixels)
+                    if run == 0 { image0 = crc } else { assert image0 == crc }
+                    if (try std.os.env("MEASURE_UI_OUT")) is .Ok(folder) {
+                        std.sys.Stdio.eprintln("atlas $i / $run · $ms ms")
+                        if run == 0 {
+                            std.sys.Fs.make_dir_all(folder)?
+                            std.sys.Fs.write_atomic(std.path.join(folder,"atlas-$i.png"),image.png_encode(img)?)?
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

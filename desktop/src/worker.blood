@@ -69,7 +69,9 @@ fn review_now(c:measure.Config,inactive:[str]) -> Verified needs { measure.Files
 
 struct Phase { name:str, elapsed:u64 }
 struct Finished {
-    data:measure.Calculation, task:u8, headers:Vec<measure.CsvHeader>,
+    capture:Capture = Capture {}, pdf:PdfForm = PdfForm {},
+    foot:Footprint = Footprint {}, view:Option<SceneSetup> = .None, selected:u64 = 0,
+    data:measure.Calculation, task:u8, track_key:str = "", route_key:str = "", headers:Vec<measure.CsvHeader>,
     inputs:Vec<str>, versions:Vec<str>, elapsed:u64 = 0, saved:Vec<str> = [],
     phases:Vec<Phase> = [], layer:u64 = 0, town_page:u64 = 0,
     csv:Projection = Projection {}, warnings:bool, indoor:bool = false, details:bool = false
@@ -82,10 +84,17 @@ fn calculate_now(move c:measure.Config,task:u8,move cache:Option<measure.Checked
     let data = measure.calculate(move c,workflow.protocol(task),move cache)?
     measure.verify_versions(inputs,versions)?
     let headers = data.headers()?
-    Finished { data,task,headers,inputs,versions,warnings }
+    let foot = footprint(data,task)
+    let layer = 0u64
+    for i in 0..data.map.layers.len() { if data.map.layers[i].points.len() > 0 { layer = i
+        break } }
+    Finished { data,foot,layer,task,headers,inputs,versions,warnings }
 }
 
 enum Work {
+    Print(PrintJob)
+    Tracks { inputs:MapInputs,task:u8,tech:u8,previous:Option<Recordings> }
+    Grid { path:str,code:str,expected:str }
     SaveResults(Save)
     Headers { sources:Vec<Header>,grid:str }
     Filter { path:str }
@@ -93,6 +102,9 @@ enum Work {
     Compute { config:measure.Config,task:u8,cache:Option<measure.Checked>,inputs:Vec<str>,versions:Vec<str>,warnings:bool }
 }
 enum Reply {
+    Printed(Printed)
+    Tracks(Recordings)
+    Grid(measure.ReferenceGrid)
     SavedResults(Saved)
     Failure { message:str }
     Headers { list:Vec<Header>,grid:str,issue:str }
@@ -103,8 +115,22 @@ enum Reply {
 struct Job { id:u64, work:Work }
 struct Completed { id:u64, reply:Reply }
 
-fn perform(move work:Work,id:u64,active:std.sync.Atomic<u64>) -> Reply needs { measure.Files,measure.GeoMath,std.sys.Fs } fails { measure.Problem } {
+fn perform(move work:Work,id:u64,active:std.sync.Atomic<u64>) -> Reply needs { measure.Files,measure.GeoMath,measure.MapMath,std.sys.Fs } fails { measure.Problem } {
     match move work {
+        .Print(job) => .Printed(save_pdf(move job,id,active)),
+        .Tracks { inputs,task,tech,previous } => {
+            if previous is .Some(raw) && raw.valid(inputs) {
+                let .Some(same) = previous.take() else { fail measure.Problem { message:"Chýba náhľad merania." } }
+                return .Tracks(move same)
+            }
+            .Tracks(read_recordings(inputs,task,tech))
+        },
+        .Grid { path,code,expected } => {
+            measure.require(expected != "" && measure.Files.version(path)? == expected,"Po načítaní meraní sa zmenila mriežka. Otvorte mapu znova.")?
+            let g = measure.load_reference(path,code)?
+            measure.verify_versions([path],[expected])?
+            .Grid(move g)
+        },
         .SaveResults(request) => .SavedResults(save_results(move request,id,active)),
         .Headers { sources,grid } => read_headers(sources,grid)?,
         .Filter { path } => { let rule = measure.inspect_filter(path)?
@@ -115,25 +141,25 @@ fn perform(move work:Work,id:u64,active:std.sync.Atomic<u64>) -> Reply needs { m
     }
 }
 
-fn execute(move job:Job,active:std.sync.Atomic<u64>,events:std.sync.Channel<Progress>) -> Reply needs { std.sys.Fs,measure.GeoMath } {
+fn execute(move job:Job,active:std.sync.Atomic<u64>,events:std.sync.Channel<Progress>) -> Reply needs { std.sys.Fs,measure.GeoMath,measure.MapMath } {
     provide { Local(job.id,active,events) } {
         perform(move job.work,job.id,active) catch { measure.Problem { message } => Reply.Failure { message } }
     }
 }
 
 fn worker(jobs:std.sync.Channel<Job>,out:std.sync.Channel<Completed>,events:std.sync.Channel<Progress>,
-          active:std.sync.Atomic<u64>) needs { std.sys.Fs,measure.GeoMath } {
+          active:std.sync.Atomic<u64>) needs { std.sys.Fs,measure.GeoMath,measure.MapMath } {
     loop {
         let job = jobs.recv() ?? return
         let id = job.id
-        if id != active.load(.Acquire) && !(job.work is .SaveResults(_)) { continue }
+        if id != active.load(.Acquire) && !(job.work is .SaveResults(_)) && !(job.work is .Print(_)) { continue }
         let reply = execute(move job,active,events)
         if out.send(Completed { id,reply }) is .Err(_) { return }
     }
 }
 
 test "background jobs close when an editor is cancelled" {
-    provide { std.sys.Host, measure.GeoMath, std.tasks.PoolTasks } {
+    provide { std.sys.Host, measure.GeoMath, measure.MapMath, std.tasks.PoolTasks } {
         let jobs = std.sync.Channel.unbounded<Job>()
         let out = std.sync.Channel.unbounded<Completed>()
         let events = std.sync.Channel.unbounded<Progress>()

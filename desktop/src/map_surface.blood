@@ -1,0 +1,135 @@
+namespace desktop
+
+fn Reference.draw(ref:Reference,mut p:Pen,v:measure.MapView,style:MapStyle,dark:bool,raw:Option<Recordings>) needs { measure.GeoMath } {
+    let size = ref.square ?? 100.0
+    if !ref.enabled() || v.scale*size < MIN_SPAN { return }
+    let ink = style.rgb(11,dark)
+    let clip = extent(v)
+    if ref.grid is .Some(g) {
+        let data = g.visible([clip.x0,clip.y0,clip.x1,clip.y1])
+        for i in 0..data.len()/10 {
+            let at = i*10+2
+            let _ = p.polygon(v,corners(data[at..at+8]))
+        }
+    } else if raw is .Some(t) {
+        let cells = Set.new<measure.CellKey>()
+        measure.map_pad(mut clip,size)
+        for block in t.visible.blocks {
+            if !measure.map_overlap(block.area,clip) { continue }
+            for i in block.start..block.end {
+                let b = t.visible_at(i).data
+                if !measure.map_in(clip,b.x,b.y) { continue }
+                let key = measure.CellKey { x:measure.survey_cell(b.x,size),y:measure.survey_cell(b.y,size) }
+                if !cells.insert(key) { continue }
+                let points = [0.0f64;8]
+                measure.square(key.x,key.y,size,mut points)
+                let _ = p.polygon(v,corners(points))
+            }
+        }
+    }
+    p.trace(style.line.to_f64()+0.25,pigment(ink,135))
+    if style.highlight && ref.selected is .Some(selected) {
+        let outline = Vec.new<measure.MapXY>()
+        for pair in selected.outline { outline.push(measure.MapXY { x:pair[0],y:pair[1] }) }
+        if p.polygon(v,outline) { p.fill(pigment(ink,26),false)
+            p.trace(style.line.to_f64()+1.4,pigment(ink)) }
+    }
+}
+
+fn Pen.scale_bar(mut p:Pen,v:measure.MapView,layout:MapSetup,dark:bool,face:text.font.Face)
+        needs { measure.GeoMath,measure.MapMath } {
+    let step = measure.map_scale_bar(v.scale)
+    let d = step*v.scale
+    if layout.axes && d >= 1.0 {
+        let line = pigment(layout.style.rgb(13,dark),185)
+        for vertical in [true,false] {
+            let length = if vertical { v.right.to_f64() } else { v.bottom.to_f64() }
+            let offset = measure.map_axis_start(length,if vertical { -v.x*v.scale } else { v.y*v.scale },d)
+            while offset < length {
+                let x = std.f64.floor(offset+0.5)
+                if vertical { p.box(x,0.0,1.0,v.bottom.to_f64(),line) }
+                else { p.box(0.0,x,v.right.to_f64(),1.0,line) }
+                offset += d
+            }
+        }
+    }
+    let units = if step >= 1000.0 { "${decimal(step/1000.0)} km" } else { "${decimal(step)} m" }
+    let x = 14.0f64
+    let y = v.bottom.to_f64()-15.0
+    let ink = shade(dark,0x354e47,0xd3e0ee)
+    let panel = shade(dark,0xffffff,0x151b20,240)
+    p.box(x-6.0,y-10.0,d+string_width(face,units,11.0)+20.0,20.0,panel,5.0)
+    for at in [x,x+d] { p.box(at,y-4.0,1.5,7.0,ink) }
+    p.box(x,y,d,1.5,ink)
+    p.write(face,units,11.0,x+d+7.0,y,ink)
+    let credit = "Freemap.sk · © OpenStreetMap contributors"
+    let width = string_width(face,credit,10.0)
+    let left = v.right.to_f64()-width-18.0
+    if left > d+100.0 {
+        p.box(left-6.0,y-10.0,width+12.0,20.0,panel,5.0)
+        p.write(face,credit,10.0,left,y,ink)
+    }
+}
+
+@derive(Copy)
+struct RenderMap {
+    layout:MapSetup, w:u64, h:u64, dark:bool, layer:u64 = 0, inside:bool = false,
+    selected:u64 = ALL, selected_raw:u64 = ALL, time:Option<TimeOverlay> = .None
+}
+struct Painted {
+    image:image.Image, signs:Vec<Sign>,complete:bool
+}
+fn reserve_fixes(mut used:Reserved,v:measure.MapView,raw:Recordings) {
+    let a = extent(v)
+    for b in raw.visible.blocks {
+        if !measure.map_overlap(a,b.area) { continue }
+        for i in b.start..b.end {
+            let (x,y) = screen(v,fix_xy(raw.visible_at(i)))
+            used.mark(x,y)
+        }
+    }
+}
+fn render_map(mut atlas:Atlas,req:RenderMap,raw:Option<Recordings>,result:Option<Finished>,reference:Reference)
+        -> Painted needs { std.sys.Fs,measure.GeoMath,measure.MapMath } fails { measure.Problem } {
+    let layout = req.layout
+    let v = layout.camera.view(req.w,req.h)
+    let p = Pen.open(req.w,req.h)?
+    let used = Reserved.new(v)
+    let show_fixes = layout.stage != .Results
+    let show_results = layout.stage != .Raw
+    let signs = Vec.new<Sign>()
+    if layout.names {
+        if show_results && result is .Some(r) && req.layer < r.data.map.layers.len() {
+            for m in r.data.map.layers[req.layer].points { let (x,y) = screen(v,m.xy)
+                used.mark(x,y) }
+        }
+        if show_fixes && raw is .Some(t) { reserve_fixes(mut used,v,t) }
+        if layout.tunnels { signs = reserve_tunnels(atlas.tunnels,v,atlas.fonts.face(true)?,mut used) }
+    }
+    let complete = atlas.backdrop(mut p,v,req.dark,layout.names,mut used)?
+    let face = atlas.fonts.face(true)?
+    if layout.tunnels { p.tunnel_lines(atlas.tunnels,signs,v,face,req.dark,layout.style.rgb(12,req.dark)) }
+    if show_fixes { reference.draw(mut p,v,layout.style,req.dark,raw) }
+    let highlight:Option<Glyph> = .None
+    if show_results && result is .Some(r) && r.data.map.layers.get_view(req.layer) is .Some(layer) {
+        p.footprints(v,layer.points,r.foot,req.inside,layout,req.dark,req.selected)
+        p.results(v,layer.points,r.foot,req.inside,layout,req.dark,req.selected,mut highlight)
+    }
+    if show_fixes && raw is .Some(t) {
+        if req.time is .Some(span) { p.time_pins(v,t,span,face,req.dark) }
+        else { p.drive(v,t.files,t.visible,layout,req.dark,req.selected_raw,mut highlight) }
+    }
+    if layout.style.highlight && reference.selected is .None && highlight is .Some(g) { p.stamp(g,req.dark,true) }
+    p.scale_bar(v,layout,req.dark,face)
+    Painted { image:Pen.finish(move p),signs,complete }
+}
+fn Desk.render_request(s:Desk) -> RenderMap {
+    let m = s.active.viewer
+    let req = RenderMap { layout:m.setup, w:s.surface.w,h:s.surface.h,dark:s.dark }
+    if s.time_pick { req.time = .Some(TimeOverlay { a:s.picker.first.current(),b:s.picker.last.current() }) }
+    if m.inspect_raw && m.raw is .Some(t) { req.selected_raw = t.selected }
+    if s.active.result is .Some(r) { req.layer = r.layer
+        req.inside = r.indoor
+        if !m.inspect_raw && m.reference.selected is .None { req.selected = r.selected } }
+    req
+}

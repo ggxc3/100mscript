@@ -1,0 +1,149 @@
+namespace desktop
+
+fn wizard_pdf(mut s:Desk,task:u8,dir:str,shots:str)
+        needs { std.sys.Fs,measure.MapMath,measure.GeoMath,ui.WindowHost,std.sys.Stdio } fails { measure.Problem,std.sys.IoError } {
+    let path = std.path.join(dir,"report-$task.pdf")
+    activate(mut s,footer_key("pdf"))
+    assert s.page == PDF
+    let expected = if s.active.result is .Some(r) { r.pages().len() } else { 0u64 }
+    assert expected > 0
+    if task == 2 || task == 3 || task == 4 { assert expected == 5 }
+    s.edit(.Report("path"),path)
+    s.edit(.Report("place"),"Skúšobná trasa")
+    s.edit(.Report("organization"),"Skúšobné pracovisko")
+    s.edit(.Report("reference"),"SK / 42")
+    s.edit(.Report("author"),"Skúška")
+    s.edit(.Report("measured"),"10. 9. 2026")
+    s.today = calendar_day("12.09.2026") ?? s.today
+    let controls = page_key(PDF)
+    let choices = controls.child("maps").child("modes")
+    activate(mut s,choices.child("current"))
+    assert if s.active.result is .Some(r) { r.pages().len() == 1 } else { false }
+    activate(mut s,choices.child("none"))
+    assert if s.active.result is .Some(r) { r.pages().len() == 0 } else { false }
+    activate(mut s,choices.child("tables"))
+    if task >= 2 {
+        let options = controls.child("tables").child("scope")
+        activate(mut s,options.child("mode-1"))
+        let common = if s.active.result is .Some(r) { r.pages().len() } else { 0u64 }
+        activate(mut s,options.child("mode-0"))
+        let individual = if s.active.result is .Some(r) { r.pages().len() } else { 0u64 }
+        assert common > 0 && individual > 0 && expected == common+individual
+        activate(mut s,options.child("mode-2"))
+    }
+    activate(mut s,controls.child("sources"),1280.0)
+    checkpoint(mut s,shots,"pdf-$task")
+    assert if s.active.result is .Some(r) { r.pdf.sources && r.pages().len() == expected } else { false }
+    activate(mut s,footer_key("pdf-save"))
+    assert s.busy is .Some(_) && s.active.result is .None
+    drain(mut s)
+    if s.error != "" { std.sys.Stdio.eprintln("PDF $task · ${s.error}") }
+    assert s.page == RESULTS && s.current && !s.unsaved()
+    assert if s.active.result is .Some(r) { r.pdf.saved == path && r.data.files.len() > 0 } else { false }
+    let bytes = std.sys.Fs.read(path)?
+    assert bytes.len() > 10000 && std.bytes.eq(bytes[..5],"%PDF-")
+    let n = 0u64
+    for i in 0..bytes.len()-11 { if bytes[i] == 47 && std.bytes.eq(bytes[i..i+11],"/Type /Page") && bytes[i+11] == 32 { n += 1 } }
+    assert n > expected
+    activate(mut s,footer_key("pdf"))
+    activate(mut s,footer_key("pdf-save"))
+    drain(mut s)
+    assert s.page == PDF && s.collisions.len() == 1 && std.sys.Fs.read(path)? == bytes
+    activate(mut s,controls.child("replace").child("buttons").child("no"))
+    assert s.collisions.len() == 0
+    s.edit(.Report("path"),std.path.join(dir,"report-$task.txt"))
+    activate(mut s,footer_key("pdf-save"))
+    drain(mut s)
+    assert s.page == PDF && s.error.contains(".pdf") && s.active.result is .Some(_)
+    s.edit(.Report("path"),path)
+    s.handle(.Back)?
+    assert s.page == RESULTS
+    if task == 3 { print_variants(mut s,dir)? }
+}
+
+fn csv_auto(s:Desk,scope:u8,manual:bool) -> bool {
+    if s.active.result is .Some(r) { r.csv.scope == scope && r.csv.manual == manual } else { false }
+}
+fn independent_exports(mut s:Desk) needs { std.sys.Fs,measure.MapMath,measure.GeoMath } fails { measure.Problem } {
+    let area = page_key(OUTPUT).child("scope")
+    let save = ui.key("map").child("content").child("canvas").child("layers").child("save")
+    activate(mut s,footer_key("pdf"))
+    s.handle(.Report(.Scope(1)))?
+    s.handle(.Back)?
+    activate(mut s,footer_key("output"))
+    assert csv_auto(s,0,false)
+    s.handle(.Back)?
+    let a = ALL
+    let b = ALL
+    if s.active.result is .Some(r) {
+        a = r.layer_for("231","1","LTE") ?? ALL
+        b = r.layer_for("","","LTE") ?? ALL
+    }
+    assert a != ALL && b != ALL
+    s.handle(.Layer(b))?
+    assert s.map_requests(.None) && s.page == MAP
+    activate(mut s,save)
+    assert s.page == OUTPUT && csv_auto(s,1,false)
+    activate(mut s,area.child("choices").child("mode-2"))
+    assert csv_auto(s,2,true)
+    s.navigate(RESULTS)
+    s.handle(.Layer(a))?
+    assert s.map_requests(.None) && s.page == MAP
+    activate(mut s,save)
+    assert csv_auto(s,2,true)
+    activate(mut s,area.child("manual").child("restore"))
+    assert csv_auto(s,0,false)
+    s.navigate(RESULTS)
+    activate(mut s,footer_key("pdf"))
+    s.handle(.Report(.Scope(2)))?
+    s.handle(.Back)?
+    assert s.page == RESULTS && s.unsaved()
+}
+
+fn print_variants(mut s:Desk,dir:str) needs { std.sys.Fs,measure.MapMath,measure.GeoMath } fails { measure.Problem } {
+    let top = ui.key("map").child("top")
+    let controls = ui.key("map").child("content").child("canvas").child("layers")
+    for mode in ["overlay","raw","current","none"] {
+        activate(mut s,page_key(RESULTS).child("intro").child("map"))
+        drain(mut s)
+        if mode == "overlay" {
+            activate(mut s,top.child("both"))
+            drain(mut s)
+            if s.active.viewer.raw.take() is .Some(t) {
+                t.selected = 1
+                s.active.viewer.raw = .Some(move t)
+            }
+            s.active.viewer.inspect_raw = true
+            s.active.viewer.setup.style.raw.shape = 2
+            s.active.viewer.setup.style.raw.turn = 2
+            s.active.viewer.setup.style.colors[5] = .Some(0xc32e44)
+        } else if mode == "raw" {
+            assert s.active.viewer.setup.stage == .Both && s.active.same()
+            assert if s.active.viewer.raw is .Some(t) { t.selected == 1 } else { false }
+            activate(mut s,top.child("measurements"))
+            drain(mut s)
+        }
+        let mixed = mode == "overlay"
+        assert s.active.same()
+        activate(mut s,controls.child("pdf"))
+        assert s.page == PDF
+        let path = std.path.join(dir,"variant-$mode.pdf")
+        s.edit(.Report("path"),path)
+        if mode == "current" { s.handle(.Report(.Maps(.Current)))? }
+        if mode == "none" { s.handle(.Report(.Maps(.Off)))? }
+        let n = if mixed { 5u64 } else if mode == "raw" { 6u64 } else if mode == "current" { 1u64 } else { 0u64 }
+        assert if s.active.result is .Some(r) { r.pages().len() == n && r.capture.raw is .Some(_) } else { false }
+        if mixed {
+            activate(mut s,footer_key("pdf-save"))
+            drain(mut s,true)
+            assert s.page == PDF && s.error.contains("zrušené") && s.active.result is .Some(_)
+            assert (try disk.metadata(path)) is .Err(_)
+        }
+        activate(mut s,footer_key("pdf-save"))
+        drain(mut s)
+        assert s.page == RESULTS && s.current && csv_auto(s,0,false)
+        assert if s.active.result is .Some(r) && r.capture.raw is .Some(t) {
+            r.pdf.saved == path && t.visible.rows.len() == 2 && t.carrier == ALL && (!mixed || t.selected == 1)
+        } else { false }
+    }
+}

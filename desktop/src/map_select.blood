@@ -1,0 +1,308 @@
+namespace desktop
+
+const MIN_SPAN:f64 = 18.0
+const STALE_OVERLAY:str = "Vstupy sa od výpočtu zmenili. Spoločnú mapu zobrazíte po novom vyhodnotení."
+
+fn Finished.current(r:Finished) -> Option<measure.Marker> {
+    let .Some(l) = r.data.map.layers.get_view(r.layer) else { return .None }
+    if r.selected < l.points.len() { return .Some(l.points[r.selected]) }
+    .None
+}
+fn probe(i:u64,p:measure.MapXY,h:measure.Heading) -> measure.MapProbe {
+    measure.MapProbe { index:i,x:p.x,y:p.y,east:h.east,north:h.north,
+        heading:measure.yes(h.east != 0.0 || h.north != 0.0),cell:0 }
+}
+fn nearest(points:[measure.Marker],previous:measure.Marker) -> u64 needs { measure.GeoMath } {
+    let best = std.f64.INFINITY
+    let selected = 0u64
+    let probes = [measure.MapProbe.default();256]
+    let start = 0u64
+    while start < points.len() {
+        let n = std.num.min(BLOCK,points.len()-start)
+        for i in 0..n {
+            let p = points[i+start]
+            if p.cell == previous.cell { return i+start }
+            probes[i] = probe(i+start,p.xy,p.heading)
+        }
+        measure.map_closest(probes[..n],previous.xy.x,previous.xy.y,0.0,mut best,mut selected)
+        start += n
+    }
+    selected
+}
+
+fn Finished.choose_layer(mut r:Finished,i:u64) -> bool needs { measure.GeoMath } {
+    let .Some(l) = r.data.map.layers.get_view(i) else { return false }
+    if l.points.len() == 0 { return false }
+    let keep = r.current()
+    let selected = if keep is .Some(m) { nearest(l.points,m) } else { 0u64 }
+    let combined = l.mcc == "" && l.mnc == ""
+    r.layer = i
+    r.selected = selected
+    r.csv.suggested = workflow.suggested_scope(0,false,workflow.coverage(r.task),combined)
+    true
+}
+
+fn Workspace.location(w:Workspace) -> Option<measure.MapXY> {
+    if w.viewer.reference.selected is .Some(g) && g.outline.len() == 4 {
+        let xy = measure.MapXY.default()
+        for p in g.outline { xy.x += 0.25*p[0]
+            xy.y += 0.25*p[1] }
+        return .Some(xy)
+    }
+    if w.viewer.inspect_raw {
+        if w.viewer.raw is .Some(raw) && raw.current() is .Some(p) { return .Some(fix_xy(p)) }
+    } else if w.result is .Some(r) && r.current() is .Some(m) { return .Some(m.xy) }
+    .None
+}
+fn Workspace.reveal(mut w:Workspace) {
+    if w.viewer.setup.camera.moved && w.location() is .Some(xy) { w.viewer.setup.camera.focus(xy) }
+    w.viewer.dirty = true
+}
+fn Workspace.change_layer(mut w:Workspace,i:u64) -> bool needs { measure.GeoMath } {
+    let .Some(r) = w.result.take() else { return false }
+    let ok = r.choose_layer(i)
+    w.result = .Some(move r)
+    if ok {
+        w.viewer.inspect_raw = false
+        w.viewer.reference.selected = .None
+        w.reveal()
+    }
+    ok
+}
+
+fn Desk.open_map(mut s:Desk,from:u8) {
+    if from == HELP || from == LOG || from == ABOUT || from == RESET { return }
+    let result = (from == RESULTS || from == PDF) && s.active.has_plot()
+    s.active.viewer.restore = .None
+    s.active.viewer.editing = false
+    s.active.viewer.sidebar = true
+    s.active.viewer.setup.camera = fitted(SK)
+    if result && s.active.result is .Some(r) && r.view is .Some(scene) &&
+        (scene.layout.stage == .Results || r.track_key == std.json.encode(s.active.e.tracks())) {
+        let saved = scene
+        s.active.viewer.setup = saved.layout
+        s.active.viewer.restore = .Some(saved)
+        if saved.layout.stage != .Results && s.active.result.take() is .Some(done) {
+            s.active.viewer.raw = done.capture.raw.take()
+            s.active.result = .Some(move done)
+        }
+        s.display(saved.layout.stage)
+        s.active.viewer.inspect_raw = saved.inspect_raw
+        if saved.layout.stage != .Results && s.active.result.take() is .Some(done) {
+            s.active.viewer.reference = std.mem.replace(mut done.capture.reference,Reference {})
+            s.active.result = .Some(move done)
+        }
+    } else { s.display(if result { .Results } else { .Raw }) }
+}
+fn Desk.display(mut s:Desk,d:Display) {
+    let v = s.active.viewer
+    let keep = v.restore is .Some(_) || (v.setup.camera.moved && v.setup.stage != d && s.active.same())
+    s.active.viewer.stage_defaults(d,keep)
+    if d == .Results {
+        s.active.viewer.restore = .None
+        if !keep { s.active.fit() }
+        return
+    }
+    if s.busy is .Some(b) && b.stage == .Headers { return }
+    let inputs = s.active.e.tracks()
+    let previous = s.active.viewer.raw.take()
+    s.begin(.Tracks,"Načítavam polohy meraní",.Tracks { inputs,task:s.active.e.task,tech:s.active.e.tech,previous })
+}
+fn Viewer.stage_defaults(mut v:Viewer,d:Display,keep:bool) {
+    v.setup.stage = d
+    v.drag = .None
+    v.reference = Reference {}
+    v.color = .None
+    v.inspect_raw = d == .Raw
+    v.edit_raw = d == .Raw
+    v.keep = keep
+    v.dirty = true
+    v.issue = ""
+    v.hint = ""
+}
+fn Desk.received_tracks(mut s:Desk,move raw:Recordings) {
+    let stage = s.active.viewer.setup.stage
+    let same = if s.active.result is .Some(r) { raw.matches(r) } else { false }
+    let restore = s.active.viewer.restore.take()
+    if !same && restore is .Some(_) && s.active.has_plot() {
+        s.active.viewer.raw = .Some(move raw)
+        s.active.viewer.stage_defaults(.Results,false)
+        s.active.viewer.issue = STALE_OVERLAY.clone()
+        s.active.fit()
+        return
+    }
+    if !same && stage == .Both {
+        s.active.viewer.stage_defaults(.Raw,false)
+        s.active.viewer.issue = STALE_OVERLAY.clone()
+    }
+    if restore is .Some(scene) {
+        if raw.file != scene.file || raw.carrier != scene.carrier { raw.filter(scene.file,scene.carrier) }
+    } else if s.time_pick && s.return_map is .None && (raw.file != ALL || raw.carrier != ALL) { raw.filter(ALL,ALL) }
+    if s.locate is .Some(row) {
+        if raw.show_row(row.file,row.row) {
+            s.active.viewer.hint = "Nájdený riadok ${row.row} · ${base(row.file)}"
+        } else { s.active.viewer.issue = "Riadok ${row.row} nemá zobrazenú polohu. Overte súradnice v súbore ${base(row.file)}." }
+    }
+    if raw.visible.rows.len() == 0 && s.active.viewer.issue == "" {
+        s.active.viewer.issue = "Nie sú k dispozícii body s platnou polohou. Skontrolujte stĺpce zemepisnej šírky a dĺžky."
+    }
+    s.active.viewer.raw = .Some(move raw)
+    if !s.active.viewer.keep { s.active.fit() }
+    if s.locate is .Some(_) && s.active.viewer.hint != "" && s.active.location() is .Some(point) {
+        let v = s.viewport()
+        s.active.viewer.setup.camera.focus(point)
+        if v.scale < 0.5 { s.active.viewer.setup.camera.magnify(v,v.ox,v.oy,0.5/v.scale) }
+    }
+    s.active.viewer.dirty = true
+}
+fn Desk.can_reference(s:Desk) -> bool {
+    let stage = s.active.viewer.setup.stage
+    if s.time_pick || stage == .Results { return false }
+    let e = s.active.e
+    if e.mode() == workflow.AREA { return e.fields.value("grid") != "" }
+    stage == .Raw && e.mode() != workflow.STATIONS && e.zone != 0 && e.sources.len() > 0
+}
+fn Desk.reference(mut s:Desk) fails { measure.Problem } {
+    if s.active.viewer.reference.enabled() { s.active.viewer.reference = Reference {} }
+    else if s.can_reference() {
+        if s.active.e.mode() == workflow.AREA {
+            let .Some(raw) = s.active.viewer.raw else { return }
+            let work = Work.Grid { path:raw.grid.clone(),code:s.active.e.fields.value("code"),expected:raw.grid_version.clone() }
+            s.begin(.Grid,"Načítavam referenčnú mriežku",move work)
+            return
+        }
+        let size = measure.number(s.active.e.fields.value("size"))
+        measure.require(size > 0.0 && std.f64.is_finite(size*4.0),"V nastaveniach zadajte platnú veľkosť štvorca v metroch.")?
+        s.active.viewer.reference.square = .Some(size)
+    }
+    if !s.active.viewer.setup.camera.moved { s.active.fit() }
+}
+fn Workspace.step_point(mut w:Workspace,delta:i64) {
+    w.viewer.reference.selected = .None
+    if w.viewer.inspect_raw {
+        if w.viewer.raw.take() is .Some(raw) {
+            raw.selected = measure.map_move(raw.selected,raw.visible.rows.len(),delta)
+            w.viewer.raw = .Some(move raw)
+        }
+    } else if w.result.take() is .Some(r) {
+        if r.layer < r.data.map.layers.len() {
+            r.selected = measure.map_move(r.selected,r.data.map.layers[r.layer].points.len(),delta)
+        }
+        w.result = .Some(move r)
+    }
+    w.reveal()
+}
+fn Workspace.filter_raw(mut w:Workspace,file:u64,carrier:u64) {
+    let .Some(raw) = w.viewer.raw.take() else { return }
+    raw.filter(file,carrier)
+    w.viewer.raw = .Some(move raw)
+    w.viewer.inspect_raw = true
+    w.viewer.reference.selected = .None
+    w.fit()
+}
+
+fn point_box(xy:measure.MapXY,pad:f64) -> measure.MapBox {
+    measure.MapBox { x0:xy.x-pad,y0:xy.y-pad,x1:xy.x+pad,y1:xy.y+pad }
+}
+fn Recordings.probes(raw:Recordings,block:Block,mut points:[measure.MapProbe]) {
+    for j in block.start..block.end {
+        let p = raw.visible_at(j)
+        points[j-block.start] = probe(j,fix_xy(p),p.heading)
+    }
+}
+fn Workspace.pick_point(mut w:Workspace,v:measure.MapView,x:f32,y:f32) needs { measure.GeoMath,measure.MapMath } {
+    let xy = world(v,x,y)
+    let setup = w.viewer.setup
+    let raw_stamp = setup.raw_stamp()
+    let st = if w.result is .Some(r) { setup.result_stamp(r.foot,v.scale) } else { raw_stamp }
+    let reach = std.f32.max(15.0,std.f32.max(measure.map_hit_radius(st),measure.map_hit_radius(raw_stamp)))
+    let current = ALL
+    if w.viewer.inspect_raw {
+        if w.viewer.raw is .Some(raw) { current = raw.selected }
+    } else if w.result is .Some(r) { current = r.selected }
+    let choice = measure.MapChoice { x:xy.x,y:xy.y,sx:x,sy:y,inspect_raw:measure.yes(w.viewer.inspect_raw),
+        raw:0,current,chosen:ALL,distance:reach,reach,advance:0 }
+    let batch = [measure.MapProbe.default();256]
+    if setup.stage != .Results && w.viewer.raw is .Some(raw) {
+        let close = point_box(xy,(reach+1.0).to_f64()/v.scale)
+        for block in raw.visible.blocks {
+            if measure.map_block(close,block.area) == 0 { continue }
+            raw.probes(block,mut batch)
+            measure.map_pick(mut batch[..block.end-block.start],v,raw_stamp,1,0.0,0,mut choice)
+        }
+    }
+    let cell = ALL
+    if setup.stage != .Raw && w.result is .Some(r) && r.layer < r.data.map.layers.len() {
+        let size = if setup.shapes && !r.foot.segments { r.foot.size } else { 0.0 }
+        let points = r.data.map.layers[r.layer].points
+        let start = 0u64
+        while start < points.len() {
+            let n = std.num.min(BLOCK,points.len()-start)
+            for i in 0..n { let m = points[start+i]
+                batch[i] = probe(start+i,m.xy,m.heading) }
+            measure.map_pick(mut batch[..n],v,st,0,size,measure.yes(r.foot.stations()),mut choice)
+            for i in 0..n {
+                let b = batch[i]
+                if b.cell == 1 || (b.cell == 2 && measure.map_contains(xy.x,xy.y,outline(points[b.index],size)) != 0) {
+                    cell = b.index
+                }
+            }
+            start += n
+        }
+    } else if choice.chosen == ALL && setup.stage == .Raw && w.viewer.reference.square is .Some(side)
+        && side*v.scale >= MIN_SPAN && w.viewer.raw is .Some(raw) {
+        let near = point_box(xy,side)
+        let best = std.f64.INFINITY
+        for block in raw.visible.blocks {
+            if measure.map_block(near,block.area) == 0 { continue }
+            raw.probes(block,mut batch)
+            measure.map_closest(batch[..block.end-block.start],xy.x,xy.y,side,mut best,mut cell)
+        }
+    }
+    let hit = if choice.chosen != ALL { choice.chosen } else { cell }
+    if hit != ALL {
+        w.viewer.reference.selected = .None
+        w.viewer.inspect_raw = if choice.chosen != ALL { choice.raw != 0 } else { setup.stage == .Raw }
+        if w.viewer.inspect_raw {
+            if w.viewer.raw.take() is .Some(raw) {
+                raw.selected = hit
+                w.viewer.raw = .Some(move raw)
+            }
+        } else if w.result.take() is .Some(r) {
+            r.selected = hit
+            w.result = .Some(move r)
+        }
+    } else if w.viewer.reference.grid is .Some(g) && v.scale*100.0 >= MIN_SPAN {
+        w.viewer.reference.selected = g.at(xy.x,xy.y)
+    }
+    w.viewer.dirty = true
+}
+
+// Native UI handlers are pure. Run projections, selection, and filesystem
+// checks once per action on the host side of the event loop.
+enum MapRequest { Apply, Layer(u64), Hit { x:f32,y:f32 } }
+fn Desk.map_requests(mut s:Desk,atlas:Option<Atlas>) -> bool needs { measure.GeoMath,measure.MapMath,std.sys.Fs } {
+    let .Some(task) = s.projection.take() else { return false }
+    match move task {
+        .Apply => s.apply_pick() catch { e => s.picker.problem = e.message },
+        .Layer(i) => {
+            if s.active.change_layer(i) {
+                if s.page != MAP {
+                    if s.active.result.take() is .Some(r) {
+                        r.view = .None
+                        r.capture = Capture {}
+                        s.active.result = .Some(move r)
+                    }
+                    s.navigate(MAP)
+                }
+                s.active.viewer.inspect_raw = false
+            }
+        },
+        .Hit { x,y } => { if s.page == MAP {
+            let v = s.viewport()
+            if s.time_pick { s.pick_visit(v,x,y,atlas) }
+            else { s.active.pick_point(v,x,y) }
+        } }
+    }
+    true
+}

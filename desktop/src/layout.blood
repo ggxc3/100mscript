@@ -137,6 +137,7 @@ fn page(mut v:ui.View<Msg>,s:Desk,p:Palette) {
         LOG => log_page(mut v,s,p),
         RESET => reset_page(mut v,s,p),
         OUTPUT => output_page(mut v,s,p),
+        PDF => pdf_page(mut v,s,p),
         RESULTS => results_page(mut v,s,p),
         REVIEW => review_page(mut v,s,p),
         SETTINGS => settings_page(mut v,s,p),
@@ -170,6 +171,7 @@ fn footer(mut v:ui.View<Msg>,s:Desk,p:Palette) {
                     btn(mut v,p,"pdf","Protokol PDF",.Go(PDF))
                     button(mut v,p,"output",if s.active.e.protocol() { "Uložiť protokol" } else { "Uložiť výsledky" },kind,.Go(OUTPUT))
                 } },
+                PDF => { if s.collisions.len() == 0 { button(mut v,p,"pdf-save","Uložiť PDF",kind,.Report(.Save(false))) } },
                 OUTPUT => { if s.active.result is .Some(r) && s.collisions.len() == 0 {
                     button(mut v,p,"save",r.save_label(),if r.csv.valid(r.headers) { kind } else { .Off },.Save(false))
                 } },
@@ -183,6 +185,8 @@ fn draw(id:u8,s:Desk,mut v:ui.View<Msg>) {
     let width = v.width()
     let height = v.height()
     let p = colors(s.dark,width < 1120.0 || height < 760.0)
+    if s.page == MAP { map_view(mut v,s,p)
+        return }
     let rail_w = if p.small { 221.0f32 } else { 259.0f32 }
     let frame = v.style(ui.Style { bg:.Some(p.bg) })
     v.row("app",ui.Box { style:frame,h:.Fill }) { mut v =>

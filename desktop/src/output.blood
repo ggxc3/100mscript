@@ -46,7 +46,7 @@ fn Projection.toggle(mut p:Projection,i:u64,name:str) {
     p.basic[i] = false
 }
 fn Finished.select_scope(mut r:Finished,mode:u8,manual:bool) {
-    if manual { r.csv.manual = true }
+    if manual { r.csv.manual = mode != r.csv.suggested }
     if r.csv.scope == mode || !workflow.coverage(r.task) || workflow.protocol(r.task) { return }
     r.csv.scope = mode
     for i in 0..2 {

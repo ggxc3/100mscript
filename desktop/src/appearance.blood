@@ -1,0 +1,87 @@
+namespace desktop
+
+fn style_value(mut v:ui.View<Msg>,s:Desk,p:Palette,k:u8,name:str,unit:str = "px") {
+    let m = s.active.viewer
+    let size = m.setup.setting(s.active.foot(),s.viewport().scale,m.edit_raw,k)
+    let symbol = if m.edit_raw { m.setup.style.raw } else { m.setup.style.results }
+    let automatic = (k == 0 && symbol.width is .None) || (k == 4 && m.setup.style.opacity is .None)
+    v.row("size-$k",ui.Box { align:.Center,gap:5.0 }) { mut v =>
+        v.col("caption",ui.Box.col(1.0)) { mut v =>
+            label(mut v,name,p.ink,13.0,true)
+            if automatic { label(mut v,"Automaticky",p.sub,12.0) }
+        }
+        btn(mut v,p,"dec","−",.Chart(.Adjust { key:k,plus:false }))
+        v.col("value",ui.Box { w:fixed(53.0) }) { mut v => centered(mut v,"shown","$size $unit",p.ink,13.0) }
+        btn(mut v,p,"inc","+",.Chart(.Adjust { key:k,plus:true }))
+    }
+    if (k == 0 || k == 4) && !automatic {
+        button(mut v,p,"restore-$k",if k == 4 { "Výplň podľa priblíženia" } else { "Automatická veľkosť" },.Link,.Chart(.Restore(k)))
+    }
+}
+fn edit_colors(mut v:ui.View<Msg>,s:Desk,p:Palette) {
+    heading(mut v,p,"Farby")
+    note(mut v,p,"Vyberte položku a zmeňte jej farbu.")
+    map_legend(mut v,s,p,true)
+    let m = s.active.viewer
+    if m.color is .None { return }
+    let inks = [0x07805bu32,0x1264cf,0x008da4,0x8c44b7,0xc32e44,0xd97513,0xffcb35,0x243342,0x808a90,0xffffff]
+    v.row("swatches",ui.Box.row(4.0)) { mut v =>
+        for rgb in inks {
+            let style = v.style(ui.Style { bg:.Some(ui.Color.from_rgb(rgb,1.0)),border:.Some(p.line),border_w:1.0,radius:5.0 })
+            v.rect("ink-$rgb",ui.Box { style,h:fixed(26.0) })
+            v.on_click(.Chart(.Color(.Some(rgb))))
+        }
+    }
+    let bad = measure.map_color(measure.trimmed(m.hex)) == std.u32.MAX
+    v.row("custom",ui.Box.row(8.0)) { mut v =>
+        input(mut v,p,"hex","#RRGGBB",m.hex,.Hex,bad)
+        btn(mut v,p,"original","Pôvodná",.Chart(.Color(.None)))
+    }
+    if bad { warning(mut v,p,"Zadajte šesť znakov farby, napr. #008DA4.") }
+}
+fn appearance(mut v:ui.View<Msg>,s:Desk,p:Palette) {
+    let m = s.active.viewer
+    let st = m.setup.style
+    let d = m.setup.stage
+    let sym = if m.edit_raw { st.raw } else { st.results }
+    let fp = s.active.foot()
+    v.row("heading",ui.Box { align:.Center }) { mut v =>
+        heading(mut v,p,"Vzhľad mapy")
+        v.space()
+        button(mut v,p,"done","Hotovo",.Link,.Chart(.Toggle(.Style)))
+    }
+    note(mut v,p,"Zmeny uvidíte na mape aj v PDF. Výsledky výpočtu sa nemenia.")
+    if d == .Both {
+        v.row("edit",ui.Box.row(6.0)) { mut v =>
+            tab(mut v,p,"plot","Výsledky",!m.edit_raw,.Chart(.Edit(false)),true)
+            tab(mut v,p,"drive","Merania",m.edit_raw,.Chart(.Edit(true)),true)
+        }
+    }
+    let names = ["Auto","Kruh","Elipsa","Štvorec","Kosoštv.","Trojuh."]
+    for row in 0..2 {
+        v.row("shape-$row",ui.Box.row(4.0)) { mut v =>
+            for i in row*3..row*3+3 { tab(mut v,p,"sym-$i",names[i],sym.shape == i.to_u8(),.Chart(.Shape(i.to_u8())),true) }
+        }
+    }
+    if !(!m.edit_raw && fp.stations()) && sym.shape != 1 {
+        label(mut v,"Otočenie značiek",p.sub,13.0,true)
+        v.row("turn",ui.Box.row(4.0)) { mut v =>
+            tab(mut v,p,"fixed","Pevné",sym.turn == 0,.Chart(.Turn(0)),true)
+            tab(mut v,p,"along","V smere",sym.turn == 1,.Chart(.Turn(1)),true)
+            tab(mut v,p,"across","O 90°",sym.turn == 2,.Chart(.Turn(2)),true)
+        }
+        if sym.turn != 0 { note(mut v,p,if sym.turn == 2 { "Dlhšia os leží naprieč smerom jazdy." } else { "Značky sledujú smer jazdy." }) }
+    }
+    style_value(mut v,s,p,0,if sym.shape == 2 { "Šírka" } else { "Veľkosť" })
+    if sym.shape == 2 { style_value(mut v,s,p,1,"Výška") }
+    style_value(mut v,s,p,2,"Obrys")
+    if !m.edit_raw { tick(mut v,p,"marks","Bodka a čiarka podľa výsledku",st.marks,.Chart(.Toggle(.Marks))) }
+    tick(mut v,p,"highlight","Zvýrazniť vybraný bod",st.highlight,.Chart(.Toggle(.Highlight)))
+    if (d != .Raw && !fp.segments && m.setup.shapes) || m.reference.enabled() {
+        style_value(mut v,s,p,3,"Hranice")
+        if d != .Raw && !fp.segments { style_value(mut v,s,p,4,"Výplň","%") }
+    }
+    line(mut v,"divider",p)
+    edit_colors(mut v,s,p)
+    button(mut v,p,"reset","Obnoviť pôvodný vzhľad",.Button,.Chart(.AllDefaults),true)
+}

@@ -1,0 +1,121 @@
+namespace desktop
+
+fn Recordings.for_page(mut t:Recordings,scene:SceneSetup,l:measure.MapLayer,old:Option<PointRef>) -> bool {
+    let code = scene.carrier
+    let combined = l.points.len() > 0 && l.points[0].reading is .Combined { .. }
+    if !combined {
+        let a = std.num.parse_u64(l.mcc) ?? return false
+        let b = std.num.parse_u64(l.mnc) ?? return false
+        if a > 65535 || b > 65535 { return false }
+        let network = 65536*a+b
+        if code != ALL && network != code { return false }
+        code = network
+    }
+    t.visible = subset(t.files,scene.file,code,l.technology)
+    t.carrier = code
+    t.selected = ALL
+    if old is .Some(was) {
+        for i in 0..t.visible.rows.len() {
+            if t.visible.rows[i] == was { t.selected = i
+                break }
+        }
+    }
+    t.visible.rows.len() > 0
+}
+
+fn legend_symbol(st:measure.MapStamp,color:u32,label:str,n:u64) -> measure.LegendItem {
+    let name = match st.shape { 1 => "circle",2 => "ellipse",4 => "diamond",5 => "triangle",_ => "square" }
+    let ratio:Option<f32> = if st.shape == 2 { .Some(st.ry/st.rx) } else { Option<f32>.None }
+    measure.LegendItem { shape:name,label:label.clone(),color,value:n,ratio }
+}
+fn raw_legend(key:u8) -> str {
+    match key {
+        6 => "od −90 dBm",7 => "−105 až < −90 dBm",8 => "−120 až < −105 dBm",
+        9 => "< −120 dBm",10 => "Bez údaja",_ => "Pôvodné merania"
+    }
+}
+fn frame_legend(req:RenderMap,r:Finished,raw:Option<Recordings>) -> measure.Snapshot {
+    let v = req.layout.camera.view(req.w,req.h)
+    let out = req.layout.stage != .Raw
+    let points = req.layout.stage != .Results
+    let style = req.layout.style
+    let legend = Vec.new<measure.LegendItem>()
+    let counts = ""
+    let description = ""
+    let title = if !out { "Mapa pôvodných meraní" } else if points { "Mapa výsledkov a meraní" } else { "Mapa výsledkov" }
+    if out && r.data.map.layers.get_view(req.layer) is .Some(l) {
+        let values = [0u64;5]
+        let n = 0u64
+        for m in l.points {
+            let (x,y) = screen(v,m.xy)
+            if x < 0.0 || x >= v.right.to_f64() || y < 0.0 || y >= v.bottom.to_f64() { continue }
+            values[r.foot.classify(m,req.inside)] += 1
+            n += 1
+        }
+        let stamp = req.layout.result_stamp(r.foot,v.scale)
+        for key in outcomes(r.foot) {
+            let label = if key == 4 { "Bez kontroly filtrov" } else if r.task == workflow.FREQUENCIES && key == 0 { "Zhoda celej šírky pásma" }
+                else { category_name(key,r.task == workflow.FREQUENCIES) }
+            legend.push(legend_symbol(stamp,style.rgb(key,req.dark),label,values[key]))
+        }
+        description = layer_title(l)
+        if r.task == workflow.FREQUENCIES { description = std.text.upper(description) }
+        if workflow.coverage(r.task) { description.push(if req.inside { " · interiér" } else { " · exteriér" }) }
+        counts = "Výsledky vo výreze  ${count(n)} / ${count(l.points.len())}"
+    }
+    if points && raw is .Some(t) {
+        let a = extent(v)
+        let values = [0u64;11]
+        let n = 0u64
+        for b in t.visible.blocks {
+            let kind = measure.map_block(a,b.area)
+            if kind == 0 { continue }
+            for i in b.start..b.end {
+                let pt = t.visible_at(i)
+                if kind != 2 && !measure.map_in(a,pt.data.x,pt.data.y) { continue }
+                values[raw_key(pt,req.layout)] += 1
+                n += 1
+            }
+        }
+        let keys:Vec<u8> = if !out && req.layout.signal { [9,8,7,6,10] } else { [5] }
+        for key in keys { legend.push(legend_symbol(req.layout.raw_stamp(),style.rgb(key,req.dark),raw_legend(key),values[key])) }
+        if out { counts.push("     ·     ")
+            description.push("  ·  ") }
+        counts.push("Merania vo výreze  ${count(n)} / ${count(t.visible.rows.len())}")
+        if t.carrier == ALL { description.push("Pôvodné merania") }
+        else { description.push("Merania ${t.carrier/65536}/${t.carrier%65536}") }
+        if t.file != ALL { description.push(" · vstup č. ${t.file+1}") }
+    }
+    measure.Snapshot { title,description,counts,legend,aspect:req.w.to_f32()/req.h.to_f32() }
+}
+
+// Borrow the already calculated result. The CSV and XLSX data are never
+// reparsed and no original measurement is read again for the PDF.
+fn print_map(mut atlas:Atlas,scene:SceneSetup,index:u64,result:Option<Finished>,mut raw:Option<Recordings>,reference:Reference,selected:Option<PointRef>)
+        -> (measure.Snapshot,Vec<u8>) needs { std.sys.Fs,measure.GeoMath,measure.MapMath } fails { measure.Problem } {
+    let .Some(r) = result else { fail measure.Problem { message:"Chýba výpočet pre mapu." } }
+    let layer = if index == ALL { r.layer } else { index }
+    let req = RenderMap { layout:scene.layout,layer,inside:r.indoor,w:scene.w,h:scene.h,dark:scene.dark }
+    if index != ALL {
+        if scene.layout.stage == .Raw {
+            req.layout.stage = .Results
+            req.layout.style.highlight = false
+        } else if scene.layout.stage == .Both {
+            let shown = false
+            if raw.take() is .Some(t) {
+                shown = t.for_page(scene,r.data.map.layers[layer],selected)
+                raw = .Some(move t)
+            }
+            if !shown { req.layout.stage = .Results }
+        }
+    }
+    if scene.inspect_raw && req.layout.stage != .Results && raw is .Some(t) { req.selected_raw = t.selected }
+    else if !scene.inspect_raw && req.layout.stage != .Raw && r.current() is .Some(m) {
+        req.selected = if layer == r.layer { r.selected } else { nearest(r.data.map.layers[layer].points,m) }
+    }
+    let info = frame_legend(req,r,raw)
+    let frame = render_map(mut atlas,req,raw,result,reference)?
+    measure.require(frame.complete,"Časť mapového podkladu sa nepodarilo načítať. Skontrolujte balík 100mscript.pack.")?
+    let jpg = image.jpeg_encode(frame.image,95) ?? fail measure.Problem { message:"Nepodarilo sa pripraviť obrázok mapy." }
+    (info,move jpg)
+}

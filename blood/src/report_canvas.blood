@@ -144,13 +144,12 @@ fn PrintedPage.commit(p:PrintedPage,mut doc:ReportPdf) -> u64 {
     id
 }
 
-fn report_picture(mut doc:ReportPdf,index:u64) -> u64 needs { Files } fails { Problem } {
-    let raw = read_file("maps/$index.jpg",67108864)?
+fn report_picture(mut doc:ReportPdf,raw:[u8]) -> u64 fails { Problem } {
     // Different operator pages often have the same pixels. Reuse an
     // image object only after comparing every byte, keeping legend and
     // counts independent. Compare against the final document in place.
     for saved in doc.images {
-        if saved.size == raw.len() && doc.data.view_of()[saved.start..saved.start+saved.size] == raw.view_of() {
+        if saved.size == raw.len() && doc.data.view_of()[saved.start..saved.start+saved.size] == raw {
             return saved.id
         }
     }
@@ -208,6 +207,14 @@ fn report_document(calc:Calculation,info:ProtocolInfo,maps:[Snapshot]) -> Vec<u8
     Files.progress("Pripravujem výsledky pre PDF",5)
     let a = read_file("fonts/InterReport-440.ttf",2097152)?
     let b = read_file("fonts/InterReport-675.ttf",2097152)?
+    report_assets(calc,info,maps,a,b,[])?
+}
+
+// Native rendering supplies the same assets directly. The browser reads
+// images one page at a time from the worker's virtual filesystem.
+fn report_assets(calc:Calculation,info:ProtocolInfo,maps:[Snapshot],a:[u8],b:[u8],pictures:[Vec<u8>])
+        -> Vec<u8> needs { Files } fails { Problem } {
+    require(pictures.len() == 0 || pictures.len() == maps.len(),"Počet obrázkov a popisov máp sa nezhoduje.")?
     let error = "Písmo Inter sa nepodarilo načítať."
     let regular = text.font.Face.from_bytes(a) ?? fail Problem { message:error }
     let bold = text.font.Face.from_bytes(b) ?? fail Problem { message:error }
@@ -218,12 +225,13 @@ fn report_document(calc:Calculation,info:ProtocolInfo,maps:[Snapshot]) -> Vec<u8
     let pages = Vec.new<u64>()
     let sheets = render_pages(book,mut enc,regular,bold,[],0)?
     let total = sheets.len()+maps.len()
+    let start = if pictures.len() > 0 { 70u64 } else { 12u64 }
     for page in sheets {
-        Files.progress("Pripravujem strany PDF",(12+70*pages.len()/total).to_u8())
+        Files.progress("Pripravujem strany PDF",(start+(82-start)*pages.len()/total).to_u8())
         pages.push(page.commit(mut doc))
     }
     for i in 0..maps.len() {
-        Files.progress("Kreslím mapu do PDF",(12+70*pages.len()/total).to_u8())
+        Files.progress("Kreslím mapu do PDF",(start+(82-start)*pages.len()/total).to_u8())
         let view = maps[i]
         require(view.aspect > 0.0 && std.f32.is_finite(view.aspect),"Neplatná veľkosť mapy.")?
         let params = PdfMap { aspect:view.aspect,index:i+1,page:pages.len()+1,total }
@@ -233,7 +241,8 @@ fn report_document(calc:Calculation,info:ProtocolInfo,maps:[Snapshot]) -> Vec<u8
         fields.push(view.counts.clone())
         let frame = pdf_book(r,fields,report_widths(fields,regular,bold))
         pdf_map_frame(mut frame,r,params,fields)
-        let id = report_picture(mut doc,i)?
+        let id = if pictures.len() != 0 { report_picture(mut doc,pictures[i])? }
+            else { report_picture(mut doc,read_file("maps/$i.jpg",67108864)?)? }
         let attachment = render_pages(frame,mut enc,regular,bold,maps[i..i+1],id)?
         pages.push(attachment[0].commit(mut doc))
     }

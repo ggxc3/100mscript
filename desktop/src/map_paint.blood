@@ -1,0 +1,163 @@
+namespace desktop
+
+// All dimensions here are in screen pixels. Changing a symbol never changes
+// the geometric footprint, picked measurement or result.
+@derive(Copy)
+struct Glyph {
+    x:f64,y:f64,st:measure.MapStamp,rgb:u32,mark:u8 = 255
+}
+fn oriented(st:measure.MapStamp,h:measure.Heading) -> measure.MapStamp {
+    let shape = st
+    if h.east != 0.0 || h.north != 0.0 { measure.map_orient(h.east,h.north,mut shape) }
+    shape
+}
+fn Pen.silhouette(mut p:Pen,g:Glyph,delta:f64,scale:f64,ink:u32) {
+    let rx = (g.st.rx.to_f64()+delta)*scale
+    let ry = (g.st.ry.to_f64()+delta)*scale
+    match g.st.shape {
+        1 | 2 => svg.build_ellipse_path(mut p.path,0.0,0.0,rx,ry),
+        4 => {
+            p.path.move_to(0.0,-ry)
+            p.path.line_to(rx,0.0)
+            p.path.line_to(0.0,ry)
+            p.path.line_to(-rx,0.0)
+            p.path.close()
+        },
+        5 => {
+            p.path.move_to(0.0,-ry)
+            p.path.line_to(rx,ry)
+            p.path.line_to(-rx,ry)
+            p.path.close()
+        },
+        _ => {
+            let r = if g.st.shape == 0 { rx*0.22 } else { 0.0 }
+            svg.build_rect_path(mut p.path,-rx,-ry,2.0*rx,2.0*ry,r,r)
+        }
+    }
+    let c = g.st.c.to_f64()
+    let s = g.st.s.to_f64()
+    let tf = svg.Transform { a:c,b:s,c:-s,d:c,e:g.x,f:g.y }
+    svg.raster_fill_solid(mut p.page,p.path,tf,.NonZero,ink,mut p.raster)
+    p.path.clear()
+}
+fn Pen.mark(mut p:Pen,g:Glyph) {
+    if g.mark != 0 && g.mark != 2 { return }
+    let x = g.x
+    let y = g.y
+    if g.st.shape == 5 {
+        x -= g.st.s.to_f64()*g.st.ry.to_f64()*0.25
+        y += g.st.c.to_f64()*g.st.ry.to_f64()*0.25
+    }
+    let light = ((g.rgb >> 16) & 255)*299+((g.rgb >> 8) & 255)*587+(g.rgb & 255)*114
+    let ink = pigment(if light > 147900 { 0x172b28 } else { 0xffffff })
+    let width = std.f64.clamp(std.f32.min(g.st.rx,g.st.ry).to_f64()*0.5,1.2,3.0)
+    if g.mark == 0 { p.dot(x,y,std.f64.min(width,g.st.ry.to_f64()*0.42),ink) }
+    else { p.box(x-width,y-0.9,width*2.0,1.8,ink) }
+}
+fn Pen.stamp(mut p:Pen,g:Glyph,dark:bool,selected:bool) {
+    let border = g.st.border.to_f64()
+    let bg = shade(dark,0xffffff,0x151b20)
+    if selected {
+        p.silhouette(g,border+4.0,1.0,shade(dark,0x162f29,0xeaf0f4))
+        p.silhouette(g,border+2.0,1.0,bg)
+    } else if border > 0.0 { p.silhouette(g,border,1.0,bg) }
+    p.silhouette(g,0.0,1.0,pigment(g.rgb))
+    if g.mark == 3 { p.silhouette(g,0.0,0.56,shade(dark,0xf5f9f7,0x1c272a)) }
+    else if std.f32.min(g.st.rx,g.st.ry) >= 3.2 { p.mark(g) }
+}
+
+fn Pen.polygon(mut p:Pen,v:measure.MapView,source:[measure.MapXY]) -> bool {
+    let clip = extent(v)
+    measure.map_pad(mut clip,12.0/v.scale)
+    let xy = [measure.MapXY.default();88]
+    if source.len() > 80 { return false }
+    let whole = true
+    for i in 0..source.len() { xy[i] = source[i]
+        if !measure.map_in(clip,source[i].x,source[i].y) { whole = false } }
+    let n = if whole { source.len() } else { measure.map_clip_polygon(clip,mut xy,source.len()) }
+    if n < 3 { return false }
+    for i in 0..n {
+        let (x,y) = screen(v,xy[i])
+        if i == 0 { p.path.move_to(x,y) } else { p.path.line_to(x,y) }
+    }
+    p.path.close()
+    true
+}
+fn Pen.disc(mut p:Pen,v:measure.MapView,center:measure.MapXY,radius:f64) -> bool needs { measure.GeoMath } {
+    let path = [measure.MapXY.default();80]
+    for i in 0..80 {
+        let angle = i.to_f64()*6.283185307179586/80.0
+        path[i] = measure.MapXY { x:center.x+radius*measure.GeoMath.cos(angle),y:center.y+radius*measure.GeoMath.sin(angle) }
+    }
+    p.polygon(v,path)
+}
+fn Pen.footprints(mut p:Pen,v:measure.MapView,points:[measure.Marker],fp:Footprint,inside:bool,
+                   layout:MapSetup,dark:bool,selected:u64) needs { measure.GeoMath } {
+    if !layout.shapes || fp.segments || v.scale*fp.size < 5.0 { return }
+    let clip = extent(v)
+    measure.map_pad(mut clip,fp.size*1.1)
+    for i in 0..points.len() {
+        let m = points[i]
+        if !measure.map_in(clip,m.xy.x,m.xy.y) { continue }
+        let visible = if fp.stations() { p.disc(v,m.xy,fp.size*0.5) } else { p.polygon(v,outline(m,fp.size)) }
+        if !visible { continue }
+        let active = i == selected && layout.style.highlight
+        let status = fp.classify(m,inside)
+        let rgb = layout.style.rgb(status,dark)
+        let fill = if status == 3 && layout.style.opacity is .None { 6u8 } else { layout.opacity(fp,v.scale,active) }
+        if fill > 0 { p.fill(pigment(rgb,((fill.to_u32()*255+50)/100).to_u8()),false) }
+        p.trace(layout.style.line.to_f64()+if active { 1.1 } else { 0.1 },pigment(rgb,if active { 255 } else { 178 }))
+    }
+}
+fn Pen.results(mut p:Pen,v:measure.MapView,points:[measure.Marker],fp:Footprint,inside:bool,layout:MapSetup,
+               dark:bool,selected:u64,mut highlight:Option<Glyph>) {
+    let st = layout.result_stamp(fp,v.scale)
+    let span = v.scale*fp.size
+    let s = layout.style.results
+    let natural = s.shape == 0 && s.turn == 0 && s.width is .None && s.border == 1
+    let cells = layout.shapes && natural && layout.style.opacity is .None && layout.stage == .Results &&
+        fp.mode == workflow.AREA && span >= 9.0 && span < 32.0
+    for i in 0..points.len() {
+        let m = points[i]
+        let (x,y) = screen(v,m.xy)
+        if x < 0.0 || x >= v.right.to_f64() || y < 0.0 || y >= v.bottom.to_f64() { continue }
+        let status = fp.classify(m,inside)
+        let g = Glyph { x,y,st:oriented(st,m.heading),rgb:layout.style.rgb(status,dark),
+            mark:if layout.style.marks || status == 3 { status } else { 255 } }
+        if cells && status != 3 { p.mark(g) } else { p.stamp(g,dark,false) }
+        if i == selected { highlight = .Some(g) }
+    }
+}
+
+fn raw_key(p:measure.DrivePoint,layout:MapSetup) -> u8 {
+    if !layout.signal || layout.stage == .Both { return 5 }
+    6+measure.map_power(p.data.power,measure.yes(std.f32.is_finite(p.data.power)))
+}
+fn Pen.drive(mut p:Pen,v:measure.MapView,files:[Recording],visible:Subset,layout:MapSetup,
+             dark:bool,selected:u64,mut highlight:Option<Glyph>) {
+    let st = layout.raw_stamp()
+    let clip = extent(v)
+    let thin = visible.rows.len() > 2500
+    let width = p.page.width/3+1
+    let seen = Vec.filled(if thin { width*(p.page.height/3+1) } else { 0u64 },false)
+    for block in visible.blocks {
+        let kind = measure.map_block(clip,block.area)
+        if kind == 0 { continue }
+        for i in block.start..block.end {
+            let at = visible.rows[i]
+            let pt = files[at.file].points[at.at]
+            if kind != 2 && !measure.map_in(clip,pt.data.x,pt.data.y) { continue }
+            let (x,y) = screen(v,fix_xy(pt))
+            let g = Glyph { x,y,st:oriented(st,pt.heading),rgb:layout.style.rgb(raw_key(pt,layout),dark) }
+            if i == selected { highlight = .Some(g) }
+            // Coalesce only for the raster. The index used for picking and
+            // the list of times always contain the original, unthinned rows.
+            if thin {
+                let key = clamp_pixel(y-0.5,p.page.height)/3*width+clamp_pixel(x-0.5,p.page.width)/3
+                if seen[key] { continue }
+                seen[key] = true
+            }
+            p.stamp(g,dark,false)
+        }
+    }
+}

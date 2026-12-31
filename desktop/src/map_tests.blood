@@ -1,0 +1,218 @@
+namespace desktop
+
+fn click_row(mut s:Desk,i:u64) needs { std.sys.Fs,measure.MapMath,measure.GeoMath } {
+    let (width,height) = map_dimensions(990.0,640.0,true)
+    s.surface.w = width
+    s.surface.h = height
+    let pt = if s.active.viewer.raw is .Some(t) { fix_xy(t.visible_at(i)) } else { measure.MapXY.default() }
+    let (x,y) = screen(s.viewport(),pt)
+    let w = ui.Scene.open<Msg>(2048,990.0,640.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s,mut sh,ui.OutlineText {},test_draw)
+    let cx = x.to_f32()
+    let cy = y.to_f32()+MAP_HEADER
+    w.input_with(mut s,.Down { x:cx,y:cy },test_draw,test_on)
+    assert s.active.viewer.drag is .Some(_)
+    w.input_with(mut s,.Up { x:cx,y:cy },test_draw,test_on)
+    assert s.active.viewer.drag is .None
+    assert s.map_requests(.None)
+}
+
+fn demo_trip() -> str {
+    let csv = "Date;Time;Latitude;Longitude;MCC;MNC;PCI;Frequency;RSRP;SINR;5G NR;Speed\n"
+    for (time,lon) in [("00.000","17.10"),("01.123","17.101"),("12.040","17.102"),("12.041","17.103")] {
+        csv.push("10.9.2026;14:00:$time;48.14;$lon;231;1;22;806000000;-102;3;yes;10\n")
+    }
+    csv
+}
+fn exercise_picker(dir:str,shots:str)
+        needs { std.sys.Fs,std.sys.Env,ui.WindowHost,measure.GeoMath,measure.MapMath } fails { measure.Problem,std.sys.IoError } {
+    let path = std.path.join(dir,"time.csv")
+    let original = demo_trip()
+    std.sys.Fs.write_atomic(path,original)?
+    let s = Desk { compact:true,resources:std.os.env("MEASURE_RESOURCES") ?? "" }
+    select_task(mut s,workflow.ZONES)
+    s.attach(.Main,[path.clone()])
+    drain(mut s)
+    s.handle(.Geometry(1))?
+    s.navigate(TIME)
+    activate(mut s,page_key(TIME).child("controls").child("map"))
+    drain(mut s)
+    assert s.time_pick && s.page == MAP
+    assert if s.active.viewer.raw is .Some(raw) { raw.visible.timed == 4 } else { false }
+    click_row(mut s,2)
+    assert !s.picker.ready()
+    click_row(mut s,1)
+    assert s.picker.ready() && s.picker.count == 2
+    let key = ui.key("map").child("content")
+    activate(mut s,key.child("canvas").child("layers").child("names"))
+    assert s.picker.count == 2 && !s.active.viewer.setup.names
+    checkpoint(mut s,shots,"time-map")
+    activate(mut s,key.child("selection").child("use"))
+    assert s.map_requests(.None)
+    assert s.page == TIME && s.active.e.cuts.len() == 1
+    let item = s.active.e.cuts[0].interval()?
+    assert item.start == "10.09.2026 14:00:01.123" && item.end == "10.09.2026 14:00:12.040"
+    activate(mut s,page_key(TIME).child("cut-0").child("header").child("edit"))
+    drain(mut s)
+    assert s.time_pick && s.time_edit == .Some(0)
+    click_row(mut s,3)
+    activate(mut s,ui.key("map").child("top").child("close"))
+    assert s.page == TIME && s.active.e.cuts[0].interval()?.start == item.start
+    s.inspect(false)?
+    drain(mut s)
+    s.accept()?
+    s.start()?
+    drain(mut s)
+    assert if s.active.result is .Some(r) { r.data.summary.excluded_measurements == 2 } else { false }
+    assert std.bytes.eq(std.sys.Fs.read(path)?,original)
+    s.navigate(MAP)
+    s.chart(.Zoom(2.0))?
+    let camera = s.active.viewer.setup.camera
+    s.pick_dates(.None)
+    drain(mut s)
+    s.chart(.Fit)?
+    click_row(mut s,1)
+    s.handle(.Back)?
+    assert !s.time_pick && s.page == MAP && s.active.viewer.setup.stage == .Results && s.current
+    assert s.active.viewer.setup.camera.zoom == camera.zoom && s.active.viewer.setup.camera.x == camera.x
+    s.pick_dates(.None)
+    drain(mut s)
+    s.chart(.Fit)?
+    click_row(mut s,1)
+    click_row(mut s,2)
+    s.apply_pick()?
+    assert s.active.e.cuts.len() == 1
+    s.pick_dates(.None)
+    drain(mut s)
+    click_row(mut s,1)
+    click_row(mut s,3)
+    std.sys.Fs.write_atomic(path,"$original\n")?
+    s.apply_pick()?
+    assert s.page == MAP && !s.picker.ready() && s.picker.problem.contains("zmenilo")
+    s.chart(.Refresh)?
+    drain(mut s)
+    assert s.picker.problem == "" && !s.picker.ready() && s.active.e.cuts.len() == 1
+}
+
+test "native map pointer excludes exact milliseconds, restores a cancelled edit and rejects stale files" {
+    provide { std.sys.Host, measure.GeoMath, measure.MapMath, ui.WindowHost } {
+        let shots = std.os.env("MEASURE_UI_SHOTS") ?? ""
+        if shots != "" { std.sys.Fs.make_dir_all(shots)? }
+        let _ = std.r#test.with_temp_dir("measure-pointer") { dir => exercise_picker(dir,shots)? }?
+    }
+}
+
+fn synthetic_track(coords:[(f64,i64,u32)]) -> Recordings {
+    let rec = Recording { path:"demo.csv",version:"1",label:"test",stream:"LTE" }
+    for (x,time,network) in coords {
+        let p = measure.PlotPoint.default()
+        p.x = x
+        p.mcc = 231
+        p.mnc = network
+        rec.points.push(measure.DrivePoint { data:p,time,row:rec.points.len()+2,heading:measure.Heading.default() })
+    }
+    let raw = Recordings { key:"sample",files:[move rec] }
+    raw.filter(ALL,ALL)
+    raw
+}
+
+test "native map paired tunnel passes, repeated visits, untimed rows and interleaved PLMNs" {
+    provide { measure.GeoMath,measure.MapMath } {
+        let a = measure.MapXY { x:0.0,y:0.0 }
+        let b = measure.MapXY { x:600.0,y:0.0 }
+        let archive = [Tunnel { name:"Test",path:[a,b],bounds:measure.MapBox { x0:0.0,y0:0.0,x1:600.0,y1:0.0 } }]
+        let s = synthetic_track([(-2.0,100,1),(-2.0,110,2),(602.0,200,1),(602.0,300,1),(-2.0,400,1)])
+        let v = transform(300.0,0.0,1.0,800,400)
+        let picker = Picker {}
+        picker.choose(s,v,400.0,200.0,archive,[])?
+        assert picker.tunnel == "Test" && picker.ready() && picker.first.list.len() == 2
+        assert picker.first.list[0].ms == 100 && picker.last.list[0].ms == 200
+        picker.step(s,1)
+        assert picker.first.index == 1 && picker.last.index == 1
+        assert picker.first.list[1].ms == 300 && picker.last.list[1].ms == 400 && picker.count == 2
+        picker.choose(s,v,98.0,200.0,[],[])?
+        assert picker.tunnel == "" && picker.first.list.len() == 1
+        let bad = synthetic_track([(-2.0,100,1),(1000.0,std.i64.MIN,1),(602.0,200,1)])
+        assert archive[0].passes(archive,bad).len() == 0
+        let times = synthetic_track([(-2.0,10,1),(-2.0,10,2),(-2.0,30,1),(602.0,32,1),(604.0,std.i64.MIN,1)])
+        let hit = near(times,v,98.0,200.0,.Some(Visit { ms:32,row:3 }))?
+        assert hit.index == 1 && hit.list.len() == 2
+        assert (try near(times,v,704.0,200.0,.None)) is .Err(_)
+        times.filter(ALL,231*65536+1)
+        assert times.visible.rows.len() == 4 && times.visible.timed == 3
+    }
+}
+test "native map controls, drag, scroll anchor, reference cells and duplicate point cycling" {
+    provide { std.sys.Host, measure.MapMath,measure.GeoMath } {
+        let s = Desk { page:MAP }
+        s.active.viewer.raw = .Some(synthetic_track([(0.0,10,1),(0.0,11,2),(100.0,20,2)]))
+        s.active.fit()
+        click_row(mut s,0)
+        assert if s.active.viewer.raw is .Some(t) { t.selected == 1 } else { false }
+        click_row(mut s,1)
+        assert if s.active.viewer.raw is .Some(t) { t.selected == 0 } else { false }
+        let scene = ui.Scene.open<Msg>(2048,990.0,640.0)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_with(s,mut sh,ui.OutlineText {},test_draw)
+        let before = world(s.viewport(),150.0,100.0)
+        scene.input_with(mut s,.Wheel { x:150.0,y:MAP_HEADER+100.0,dy:-50.0 },test_draw,test_on)
+        let after = world(s.viewport(),150.0,100.0)
+        assert s.active.viewer.setup.camera.zoom > 1.0 && std.f64.abs(before.x-after.x) < 0.0001 && std.f64.abs(before.y-after.y) < 0.0001
+        let prev = s.viewport()
+        scene.input_with(mut s,.Down { x:150.0,y:170.0 },test_draw,test_on)
+        scene.input_with(mut s,.Move { x:200.0,y:190.0 },test_draw,test_on)
+        scene.input_with(mut s,.Up { x:205.0,y:198.0 },test_draw,test_on)
+        assert s.projection is .None && s.active.viewer.drag is .None && prev.x > s.viewport().x && prev.y < s.viewport().y
+        s.chart(.Fit)?
+        s.active.viewer.reference.square = .Some(25.0)
+        let v = s.viewport()
+        let (x,y) = screen(v,measure.MapXY { x:103.5,y:8.0 })
+        s.active.pick_point(v,x.to_f32(),y.to_f32())
+        assert if s.active.viewer.raw is .Some(t) { t.selected == 2 } else { false }
+    }
+}
+
+test "native map route anchors and draft times preserve the selected segment, reset on new geometry" {
+    provide { std.sys.Host,measure.GeoMath,measure.MapMath } {
+        let _ = std.r#test.with_temp_dir("segment-selection") { dir => {
+            let path = std.path.join(dir,"trip.csv")
+            std.sys.Fs.write_atomic(path,demo_trip())?
+            let s = Desk {}
+            select_task(mut s,workflow.COVERAGE)
+            s.attach(.Main,[path])
+            drain(mut s)
+            s.edit(.Field("size"),"60")
+            s.inspect(false)?
+            drain(mut s)
+            s.accept()?
+            s.start()?
+            drain(mut s)
+            assert s.page == RESULTS && s.current
+            s.navigate(MAP)
+            s.chart(.Step(1))?
+            s.chart(.Range(true))?
+            s.chart(.Step(1))?
+            s.chart(.Range(false))?
+            assert s.active.e.first == .Some(1) && s.active.e.last == .Some(2)
+            s.handle(.ClearSpan)?
+            assert s.current
+            s.chart(.Step(-1))?
+            s.chart(.RangeCut(0))?
+            s.chart(.RangeCut(0))?
+            assert s.page == TIME && s.active.e.cuts.len() == 1 && s.active.e.cuts[0].approved is .None
+            assert s.active.e.cuts[0].from_time == "14:00:01.123"
+            assert (try s.active.e.configure()) is .Err(_)
+            s.handle(.ApproveCut(0))?
+            assert s.active.e.configure()?.time_windows.len() == 1
+            s.navigate(RESULTS)
+            s.navigate(MAP)
+            s.chart(.Range(true))?
+            assert s.active.e.first == .Some(1)
+            s.edit(.Field("size"),"80")
+            assert s.active.e.first is .None
+            s.chart(.Range(false))?
+            assert s.active.e.last is .None
+        } }?
+    }
+}

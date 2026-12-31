@@ -1,0 +1,151 @@
+namespace desktop
+
+// Keep the full road and rail tunnels, separate from the cropped shapes
+// in the offline tiles. Only the original two endpoints are portals.
+@derive(std.Json)
+struct ArchivePath { name:str,path:Vec<Vec<f64>> }
+@derive(std.Json)
+struct Archive { tunnels:Vec<ArchivePath> }
+struct Tunnel {
+    name:str,path:Vec<measure.MapXY>,bounds:measure.MapBox
+}
+fn tunnels(pack:Resources) -> Vec<Tunnel> needs { std.sys.Fs } fails { measure.Problem } {
+    let source = std.json.decode_bytes<Archive>(pack.read("tunely.json")?) ?? fail invalid_pack()
+    let list = Vec.new<Tunnel>()
+    for row in move source.tunnels {
+        let path = Vec.new<measure.MapXY>()
+        for pair in row.path { if pair.len() == 2 { path.push(measure.MapXY { x:pair[0],y:pair[1] }) } }
+        let bounds = blank_extent()
+        if measure.map_tunnel_bounds(path,mut bounds) != 0 { list.push(Tunnel { name:row.name,path,bounds }) }
+    }
+    std.sort.sort_by_key(mut list) { t => -(measure.map_span(t.bounds)*1000.0).to_i64() }
+    list
+}
+fn Tunnel.same(t:Tunnel,b:Tunnel) -> bool needs { measure.GeoMath } {
+    let span = std.f64.min(measure.map_span(t.bounds),measure.map_span(b.bounds))
+    measure.map_same_tunnel(t.name,b.name,t.path,b.path,span) != 0
+}
+fn Tunnel.visible(t:Tunnel,v:measure.MapView) -> bool {
+    measure.map_span(t.bounds)*v.scale >= 9.0 && measure.map_overlap(t.bounds,extent(v))
+}
+@derive(Copy)
+struct Sign { rect:measure.MapBox, id:u64 }
+fn tunnel_at(list:[Tunnel],labels:[Sign],v:measure.MapView,x:f32,y:f32) -> Option<u64> needs { measure.GeoMath } {
+    for s in labels { if measure.map_in(s.rect,x.to_f64(),y.to_f64()) { return .Some(s.id) } }
+    let xy = world(v,x,y)
+    let distance = 8.0/v.scale
+    let best:Option<u64> = .None
+    for i in 0..list.len() {
+        let t = list[i]
+        if t.visible(v) && measure.map_tunnel_hit(t.path,xy.x,xy.y,mut distance) != 0 { best = .Some(i) }
+    }
+    best
+}
+fn Tunnel.passes(t:Tunnel,all:[Tunnel],raw:Recordings) -> Vec<measure.MapPass> needs { measure.GeoMath } {
+    let out = Vec.new<measure.MapPass>()
+    for tube in all {
+        if !t.same(tube) { continue }
+        let area = tube.bounds
+        measure.map_tunnel_search(mut area)
+        let points = Vec.new<measure.MapPortal>()
+        for b in raw.visible.blocks {
+            if !measure.map_overlap(area,b.area) { continue }
+            for i in b.start..b.end {
+                let key = raw.visible.rows[i]
+                let p = raw.point(key)
+                if p.time == std.i64.MIN || !measure.map_in(area,p.data.x,p.data.y) { continue }
+                points.push(measure.MapPortal { x:p.data.x,y:p.data.y,time:p.time,source:key.file,row:i,network:operator_code(p.data) })
+            }
+        }
+        let pairs = Vec.filled(points.len(),measure.MapPass.default())
+        let n = measure.map_passes(points,tube.path,mut pairs)
+        let nets = [0u64;256]
+        for j in 0..n {
+            let pair = pairs[j]
+            // Include intervening fixes outside the portal search and fixes without a clock.
+            let i = pair.a+1
+            while i < pair.b {
+                let size = std.num.min(BLOCK,pair.b-i)
+                for k in 0..size { nets[k] = operator_code(raw.visible_at(i+k).data) }
+                pair.interrupted = measure.map_pass_interrupted(nets[..size],pair.network)
+                if pair.interrupted != 0 { break }
+                i += size
+            }
+            out.push(pair)
+        }
+    }
+    let kept = measure.map_unique_passes(mut out)
+    out.truncate(kept)
+    out
+}
+
+fn on_map_segment(v:measure.MapView,a:measure.MapXY,b:measure.MapXY) -> Option<measure.MapBox> {
+    let line = measure.MapBox { x0:a.x,y0:a.y,x1:b.x,y1:b.y }
+    if measure.map_clip_segment(extent(v),mut line) == 0 { return .None }
+    let (x0,y0) = screen(v,measure.MapXY { x:line.x0,y:line.y0 })
+    let (x1,y1) = screen(v,measure.MapXY { x:line.x1,y:line.y1 })
+    .Some(measure.MapBox { x0,y0,x1,y1 })
+}
+fn reserve_tunnels(list:[Tunnel],v:measure.MapView,face:text.font.Face,mut used:Reserved) -> Vec<Sign> needs { measure.GeoMath } {
+    let signs = Vec.new<Sign>()
+    for id in 0..list.len() {
+        let t = list[id]
+        if !t.visible(v) { continue }
+        let best = std.f64.INFINITY
+        let cx = 0.0f64
+        let cy = 0.0f64
+        for i in 1..t.path.len() {
+            let .Some(s) = on_map_segment(v,t.path[i-1],t.path[i]) else { continue }
+            let dx = s.x1-s.x0
+            let dy = s.y1-s.y0
+            let count = std.num.max(1u64,std.f64.ceil(measure.GeoMath.hypot(dx,dy)/9.0).to_u64())
+            for j in 0..count+1 { let k = j.to_f64()/count.to_f64()
+                used.mark(s.x0+k*dx,s.y0+k*dy) }
+            let x = s.x0+0.5*dx
+            let y = s.y0+0.5*dy
+            let d = measure.GeoMath.hypot(x-v.ox.to_f64(),y-v.oy.to_f64())
+            if d < best { best = d
+                cx = x
+                cy = y }
+        }
+        if !std.f64.is_finite(best) || measure.map_span(t.bounds)*v.scale < 48.0 { continue }
+        let duplicate = false
+        for prev in signs { if t.same(list[prev.id]) { duplicate = true
+            break } }
+        if duplicate { continue }
+        let half = string_width(face,t.name,12.0)*0.5+6.0
+        for (x,y) in [(cx,cy-24.0),(cx,cy+24.0),(cx,cy-48.0),(cx,cy+48.0),
+                (cx+half+26.0,cy),(cx-half-26.0,cy),(cx,cy-70.0),(cx,cy+70.0)] {
+            if x-half < 6.0 || x+half > v.right.to_f64()-6.0 || y < 44.0 || y > v.bottom.to_f64()-42.0 { continue }
+            if !used.claim(x,y,half*2.0+9.0,26.0) { continue }
+            signs.push(Sign { rect:measure.MapBox { x0:x-half,y0:y-10.0,x1:x+half,y1:y+10.0 },id })
+            break
+        }
+    }
+    signs
+}
+fn Pen.tunnel_lines(mut p:Pen,list:[Tunnel],signs:[Sign],v:measure.MapView,face:text.font.Face,dark:bool,color:u32) {
+    let halo = shade(dark,0xffffff,0x151b20,240)
+    let ink = pigment(color)
+    for t in list {
+        if !t.visible(v) { continue }
+        for dashed in [false,true] {
+            for j in 1..t.path.len() {
+                let .Some(s) = on_map_segment(v,t.path[j-1],t.path[j]) else { continue }
+                p.segment(s.x0,s.y0,s.x1,s.y1,if dashed { 7.0 } else { 0.0 },4.0)
+            }
+            if dashed { p.trace(2.6,ink,true,false) } else { p.trace(5.0,halo) }
+        }
+        for id in [0u64,t.path.len()-1] {
+            let (x,y) = screen(v,t.path[id])
+            if !measure.map_in(extent(v),t.path[id].x,t.path[id].y) { continue }
+            p.box(x-4.7,y-4.7,9.4,9.4,halo,1.0)
+            p.box(x-3.4,y-3.4,6.8,6.8,ink,0.7)
+        }
+    }
+    for sign in signs {
+        let b = sign.rect
+        p.box(b.x0,b.y0,b.x1-b.x0,b.y1-b.y0,halo,5.0)
+        p.write(face,list[sign.id].name,12.0,b.x0+6.0,b.y0+10.0,ink)
+    }
+}

@@ -1,0 +1,118 @@
+namespace desktop
+
+// The live map and the pages for print share this RGBA surface. The Blood
+// SVG rasteriser handles clipping, curve antialiasing and round line joins.
+fn pigment(rgb:u32,alpha:u8 = 255) -> u32 {
+    svg.pack_premul_rgba(svg.rgba(((rgb >> 16) & 255).to_u8(),((rgb >> 8) & 255).to_u8(),(rgb & 255).to_u8(),alpha))
+}
+fn shade(dark:bool,light:u32,night:u32,alpha:u8 = 255) -> u32 { pigment(if dark { night } else { light },alpha) }
+
+struct Pen {
+    page:svg.Canvas, raster:svg.RasterScratch, stroke:svg.StrokeScratch, outline:svg.PathBuf,
+    path:svg.PathBuf, fonts:text.font.Scratch
+}
+fn Pen.open(w:u64,h:u64) -> Pen fails { measure.Problem } {
+    let page = svg.canvas_try_new(w,h) ?? fail measure.Problem { message:"Príliš veľká plocha mapy." }
+    Pen { page,raster:svg.raster_scratch_new(w,h),stroke:svg.stroke_scratch_new(),outline:svg.path_buf_new(128),
+          path:svg.path_buf_new(128),fonts:text.font.Scratch.new() }
+}
+fn Pen.clear(mut p:Pen,color:u32) { svg.canvas_clear(mut p.page,color) }
+fn Pen.fill(mut p:Pen,color:u32,reset:bool = true) {
+    svg.raster_fill_solid(mut p.page,p.path,svg.tf_identity(),.NonZero,color,mut p.raster)
+    if reset { p.path.clear() }
+}
+fn Pen.trace(mut p:Pen,width:f64,color:u32,reset:bool = true,round:bool = true) {
+    let style = svg.StrokeStyle { width,cap:if round { .Round } else { .Butt },join:if round { .Round } else { .Bevel },miter_limit:2.0 }
+    svg.expand_stroke(p.path,style,0.22,mut p.stroke,mut p.outline)
+    svg.raster_fill_solid(mut p.page,p.outline,svg.tf_identity(),.NonZero,color,mut p.raster)
+    if reset { p.path.clear() }
+}
+fn Pen.dot(mut p:Pen,x:f64,y:f64,r:f64,color:u32) {
+    svg.build_ellipse_path(mut p.path,x,y,r,r)
+    p.fill(color)
+}
+fn Pen.box(mut p:Pen,x:f64,y:f64,w:f64,h:f64,color:u32,radius:f64 = 0.0) {
+    svg.build_rect_path(mut p.path,x,y,w,h,radius,radius)
+    p.fill(color)
+}
+
+// Clip before splitting dashed strokes so panning across long high-zoom
+// contour lines cannot create millions of offscreen dashes.
+fn Pen.segment(mut p:Pen,a:f64,b:f64,c:f64,d:f64,dash:f64 = 0.0,gap:f64 = 0.0) {
+    let limit = measure.MapBox { x0:-24.0,y0:-24.0,x1:p.page.width.to_f64()+24.0,y1:p.page.height.to_f64()+24.0 }
+    let segment = measure.MapBox { x0:a,y0:b,x1:c,y1:d }
+    if measure.map_clip_segment(limit,mut segment) == 0 { return }
+    let x = segment.x0
+    let y = segment.y0
+    if dash == 0.0 { p.path.move_to(x,y)
+        p.path.line_to(segment.x1,segment.y1)
+        return }
+    let dx = segment.x1-x
+    let dy = segment.y1-y
+    let len = std.f64.sqrt(dx*dx+dy*dy)
+    let offset = 0.0
+    while offset < len {
+        let start = offset/len
+        let end = std.f64.min(1.0,(offset+dash)/len)
+        p.path.move_to(x+dx*start,y+dy*start)
+        p.path.line_to(x+dx*end,y+dy*end)
+        offset += dash+gap
+    }
+}
+fn Pen.finish(move p:Pen) -> image.Image {
+    image.Image { w:p.page.width.to_u32(),h:p.page.height.to_u32(),pixels:p.page.pixels }
+}
+
+// Glyph contours come from the same Inter faces as the report. Position
+// and scale in double precision before rasterisation, including diacritics.
+struct Lettering { path:svg.PathBuf,x:f64,y:f64,k:f64 }
+impl text.font.OutlineSink for Lettering {
+    fn move_to(mut f:Lettering,x:f32,y:f32) { f.path.move_to(f.x+x.to_f64()*f.k,f.y-y.to_f64()*f.k) }
+    fn line_to(mut f:Lettering,x:f32,y:f32) { f.path.line_to(f.x+x.to_f64()*f.k,f.y-y.to_f64()*f.k) }
+    fn quad_to(mut f:Lettering,cx:f32,cy:f32,x:f32,y:f32) {
+        f.path.quad_to(f.x+cx.to_f64()*f.k,f.y-cy.to_f64()*f.k,f.x+x.to_f64()*f.k,f.y-y.to_f64()*f.k)
+    }
+    fn cubic_to(mut f:Lettering,ax:f32,ay:f32,bx:f32,by:f32,x:f32,y:f32) {
+        f.path.cubic_to(f.x+ax.to_f64()*f.k,f.y-ay.to_f64()*f.k,f.x+bx.to_f64()*f.k,
+            f.y-by.to_f64()*f.k,f.x+x.to_f64()*f.k,f.y-y.to_f64()*f.k)
+    }
+    fn close(mut f:Lettering) { f.path.close() }
+}
+fn string_width(face:text.font.Face,value:str,size:f64) -> f64 {
+    let total = 0u64
+    for ch in value.chars() { total += measure.report_advance(face,ch).to_u64() }
+    total.to_f64()*size/face.metrics().units_per_em.to_f64()
+}
+fn Pen.write(mut p:Pen,face:text.font.Face,value:str,size:f64,x:f64,y:f64,ink:u32,
+             halo:u32 = 0,border:f64 = 0.0) {
+    let path = std.mem.replace(mut p.path,svg.path_buf_new(0))
+    let sink = Lettering { path,x,y:y+size*0.36,k:size/face.metrics().units_per_em.to_f64() }
+    for ch in value.chars() {
+        let glyph = measure.face_glyph(face,ch)
+        let _ = try face.outline_into(glyph,mut p.fonts,mut sink)
+        sink.x += face.advance_width(glyph).to_f64()*sink.k
+    }
+    p.path = sink.path
+    if border > 0.0 { p.trace(border,halo,false) }
+    p.fill(ink)
+}
+struct Typefaces { regular:Vec<u8>,bold:Vec<u8> }
+fn Resources.fonts(res:Resources) -> Typefaces needs { std.sys.Fs } fails { measure.Problem } {
+    Typefaces { regular:res.read("fonts/InterReport-440.ttf")?,bold:res.read("fonts/InterReport-675.ttf")? }
+}
+fn Typefaces.face(f:Typefaces,bold:bool = false) -> text.font.Face from { f } fails { measure.Problem } {
+    if bold { return text.font.Face.from_bytes(f.bold) ?? fail invalid_pack() }
+    text.font.Face.from_bytes(f.regular) ?? fail invalid_pack()
+}
+
+test "paint uses premultiplied RGBA and clips dashed lines at the image" {
+    let p = Pen.open(80,60)?
+    p.clear(pigment(0xffffff))
+    p.segment(-10000000.0,5.0,5.0,5.0,2.0,3.0)
+    assert p.path.cmds.len() <= 16
+    p.trace(2.0,pigment(0x000000))
+    p.dot(20.0,30.0,10.0,pigment(0x0012ff))
+    let img = Pen.finish(move p)
+    let i = (30*80+20)*4
+    assert img.pixels[i] == 0 && img.pixels[i+1] == 18 && img.pixels[i+2] == 255 && img.pixels[i+3] == 255
+}

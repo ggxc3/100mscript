@@ -304,6 +304,7 @@ fn results_page(mut v:ui.View<Msg>,s:Desk,p:Palette) {
         title(mut v,p,r.caption(),make_preset(c).caption())
         if r.data.map.layers.len() > 0 { button(mut v,p,"map","Zobraziť mapu",.Main,.Go(MAP)) }
     }
+    if r.pdf.saved != "" { saved_line(mut v,p,"saved-pdf",r.pdf.saved,"Uložený protokol PDF") }
     if !s.current { warning(mut v,p,"Zobrazujete posledný dokončený výpočet. Pre aktuálne vstupy a nastavenia zopakujte kontrolu dát a výpočet.") }
     if report {
         let o = c.coverage

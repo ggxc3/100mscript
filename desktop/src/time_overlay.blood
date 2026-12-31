@@ -1,0 +1,146 @@
+namespace desktop
+
+@derive(Copy)
+struct TimeOverlay { a:Option<Visit>,b:Option<Visit> }
+fn Pen.time_pins(mut p:Pen,v:measure.MapView,raw:Recordings,selection:TimeOverlay,face:text.font.Face,dark:bool)
+        needs { measure.MapMath } {
+    let area = extent(v)
+    let blue = shade(dark,0x336cad,0x86b9ff)
+    let orange = shade(dark,0xc55312,0xffb062)
+    let ink = shade(dark,0x162f29,0xeaf0f4)
+    let bg = shade(dark,0xffffff,0x151b20)
+    let width = p.page.width/3+1
+    let thin = raw.visible.rows.len() > 2500
+    let seen = Vec.filled(if thin { width*(p.page.height/3+1) } else { 0u64 },0u8)
+    let clocks = Vec.new<(f64,f64)>()
+    let chosen = Vec.new<(f64,f64)>()
+    for b in raw.visible.blocks {
+        if !measure.map_overlap(b.area,area) { continue }
+        for i in b.start..b.end {
+            let pt = raw.visible_at(i)
+            if !measure.map_in(area,pt.data.x,pt.data.y) { continue }
+            let (x,y) = screen(v,fix_xy(pt))
+            let timed = pt.time != std.i64.MIN
+            let inside = false
+            if selection.a is .Some(a) && selection.b is .Some(z) { inside = pt.time >= a.ms && pt.time <= z.ms }
+            if thin {
+                let ix = clamp_pixel(y-0.5,p.page.height)/3*width+clamp_pixel(x-0.5,p.page.width)/3
+                let bit = if inside { 4u8 } else if timed { 2u8 } else { 1u8 }
+                if seen[ix] & bit != 0 { continue }
+                seen[ix] = seen[ix] | bit
+            }
+            if inside { chosen.push((x,y)) }
+            else if timed { clocks.push((x,y)) }
+            else { p.dot(x,y,3.8,shade(dark,0x4c6760,0xabbcc7))
+                p.dot(x,y,2.0,bg) }
+        }
+    }
+    for (x,y) in clocks { p.dot(x,y,5.0,bg)
+        p.dot(x,y,4.0,blue) }
+    for (x,y) in chosen { p.dot(x,y,6.0,bg)
+        p.dot(x,y,5.0,orange) }
+    let badges = [measure.MapBadge.default();2]
+    let sides = [selection.a,selection.b]
+    for i in 0..2 {
+        let .Some(end) = sides[i] else { continue }
+        if end.row >= raw.visible.rows.len() { continue }
+        let (x,y) = screen(v,fix_xy(raw.visible_at(end.row)))
+        badges[i].x = x.to_f32()
+        badges[i].y = y.to_f32()
+        badges[i].shown = 1
+    }
+    measure.map_badges(v,mut badges)
+    for i in 0..2 {
+        let b = badges[i]
+        if b.shown == 0 { continue }
+        let x = b.x.to_f64()
+        let y = b.y.to_f64()
+        let cx = b.cx.to_f64()
+        let cy = b.cy.to_f64()
+        p.segment(x,y,cx,cy)
+        p.trace(2.5,ink)
+        p.dot(x,y,8.0,ink)
+        p.dot(x,y,6.0,bg)
+        p.dot(x,y,4.0,orange)
+        p.dot(cx,cy,14.0,bg)
+        p.dot(cx,cy,12.5,ink)
+        let title = if i == 0 { "A" } else { "B" }
+        p.write(face,title,14.0,cx-string_width(face,title,14.0)*0.5,cy,bg)
+    }
+}
+fn duration(ms:u64) -> str {
+    let sec = ms/1000
+    let frac = "${1000+ms%1000}"
+    let rest = if ms%1000 == 0 { "${sec%60} s" } else { "${sec%60},${frac[1..]} s" }
+    if sec < 60 { return rest }
+    if sec < 3600 { return "${sec/60} min $rest" }
+    "${sec/3600} h ${sec/60%60} min $rest"
+}
+fn endpoint(mut v:ui.View<Msg>,p:Palette,c:Picker,t:Recordings,k:u64) {
+    let active = c.next == k
+    let title = if k == 0 { "A · Začiatok" } else { "B · Koniec" }
+    let style = v.style(ui.Style { bg:.Some(if active { p.tint } else { p.bg }),border:.Some(if active { p.accent } else { p.line }),
+        border_w:1.0,radius:10.0 })
+    v.col("end-$k",ui.Box { style,pad:ui.Insets.xy(12.0,9.0),gap:5.0 }) { mut v =>
+        let chosen = c.boundary(k)
+        v.row("title",ui.Box { align:.Center }) { mut v =>
+            label(mut v,title,if active { p.accent } else { p.ink },14.0,true)
+            if chosen is .Some(_) {
+                v.space()
+                button(mut v,p,"locate","Nájsť",.Plain,.Chart(.VisitFocus(k)))
+                button(mut v,p,"change","Zmeniť",.Link,.Chart(.Endpoint(k)))
+            }
+        }
+        if chosen is .Some(a) && a.row < t.visible.rows.len() {
+            let row = t.visible.rows[a.row]
+            label(mut v,time_text(a.ms),p.ink,14.0,true)
+            note(mut v,p,"${t.files[row.file].label} · riadok ${t.point(row).row}")
+            let n = if k == 0 { c.first.list.len() } else { c.last.list.len() }
+            let at = if k == 0 { c.first.index } else { c.last.index }
+            if n > 1 && (k == 0 || c.tunnel == "") {
+                v.row("times",ui.Box { align:.Center,gap:5.0 }) { mut v =>
+                    let name = if c.tunnel != "" { "Prejazd" } else { "Čas na mieste" }
+                    note(mut v,p,"$name · ${at+1} z $n")
+                    v.space()
+                    button(mut v,p,"previous","‹",if at == 0 { .Off } else { .Button },.Chart(.VisitStep { k,delta:-1 }))
+                    button(mut v,p,"next","›",if at+1 == n { .Off } else { .Button },.Chart(.VisitStep { k,delta:1 }))
+                }
+            }
+        } else { note(mut v,p,if active { "Kliknite na modrý bod na mape." } else { "Najprv vyberte začiatok." }) }
+    }
+}
+fn selection_panel(mut v:ui.View<Msg>,s:Desk,p:Palette) {
+    let c = s.picker
+    let m = s.active.viewer
+    let .Some(t) = m.raw else {
+        btn(mut v,p,"retry","Obnoviť merania",.Chart(.Refresh))
+        return
+    }
+    heading(mut v,p,if s.time_edit is .Some(i) { "Upraviť interval ${i+1}" } else { "Vynechať časť merania" })
+    if t.visible.rows.len() == 0 { warning(mut v,p,"Chýbajú body s polohou. Overte filtre a stĺpce Latitude a Longitude.") }
+    else if t.visible.timed == 0 { warning(mut v,p,"Chýba platný čas. Skontrolujte stĺpce Date a Time alebo UTC.") }
+    else {
+        if c.tunnel != "" {
+            label(mut v,c.tunnel,p.ink,14.5,true)
+            warning(mut v,p,"Návrh podľa GPS pri portáloch. Skontrolujte prejazd a oba časy.")
+        } else { note(mut v,p,"Označte začiatok a koniec alebo kliknite na tunel. Poradie bodov sa upraví podľa času.") }
+        warning(mut v,p,c.problem)
+        endpoint(mut v,p,c,t,0)
+        endpoint(mut v,p,c,t,1)
+        if c.first.current() is .Some(a) && c.last.current() is .Some(b) {
+            let span = if a.ms == b.ms { "Jeden časový okamih" } else { duration(measure.map_elapsed(a.ms,b.ms)) }
+            label(mut v,"$span · ${count(c.count)} z ${count(t.visible.rows.len())} bodov",p.ink,13.5,true)
+        }
+        let text = if s.active.e.zone == 0 && s.active.e.mode() < workflow.AREA {
+            "Výrez vynechá celé dotknuté úseky na všetkých trasách, aj v medzerách medzi bodmi."
+        } else { "Výrez platí pre všetky spracované súbory a siete vrátane oboch časových hraníc." }
+        note(mut v,p,text)
+        if s.active.e.paused { warning(mut v,p,"Potvrdením sa znova zapnú uložené výrezy.") }
+        if t.visible.timed < t.visible.rows.len() { warning(mut v,p,"Sivé body nemajú čas. Ako hranicu použite bod s časom.") }
+        button(mut v,p,"use","Potvrdiť výrez",if c.ready() { .Main } else { .Off },.Chart(.ConfirmPick),true)
+        if c.first.list.len() > 0 { button(mut v,p,"clear","Vybrať znova",.Button,.Chart(.ResetPick),true) }
+    }
+    button(mut v,p,"refresh","Obnoviť merania a začať znova",.Link,.Chart(.Refresh))
+    line(mut v,"filters",p)
+    raw_filters(mut v,p,t)
+}

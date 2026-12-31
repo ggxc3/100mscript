@@ -1,0 +1,244 @@
+namespace desktop
+
+// Keep the physical file and the selected ROMES stream separate. A single
+// SQC can produce two independent traces in a frequency or NSA evaluation.
+const ALL:u64 = std.u64.MAX
+const BLOCK:u64 = 256
+@derive(std.Json)
+struct TrackInput {
+    path:str, tech:str = "", encoding:str = "auto", names:Map<str,str> = Map.new<str,str>()
+}
+@derive(std.Json)
+struct MapInputs { files:Vec<TrackInput> = [], grid:str = "", code:str = "" }
+fn MapInputs.add(mut list:MapInputs,paths:[str],tech:str,names:Map<str,str>) {
+    for path in paths {
+        let found = false
+        for prior in list.files {
+            if prior.path == path && (!measure.is_sqc(path) || prior.tech == tech) { found = true
+                break }
+        }
+        if !found { list.files.push(TrackInput { path:path.clone(),tech:tech.clone(),names:names.clone() }) }
+    }
+}
+fn gps_names(mut names:Map<str,str>,cols:[str]) {
+    for key in ["latitude","longitude"] {
+        let value = names.get(key) ?? continue
+        let k = measure.col_key(value)
+        let auto = if key == "latitude" { k == "latitude" || k == "lat" } else { k == "longitude" || k == "lon" || k == "lng" }
+        if !auto { continue }
+        let present = false
+        for col in cols { if measure.col_key(col) == k { present = true
+            break } }
+        if !present { let _ = names.remove(key) }
+    }
+}
+fn Editor.tracks(e:Editor) -> MapInputs {
+    let v = MapInputs {}
+    for s in e.sources {
+        let sqc = measure.is_sqc(s.path)
+        if e.task == workflow.FREQUENCIES && sqc {
+            for schema in s.schemas {
+                if s.technology != "both" && schema.technology != s.technology { continue }
+                let lte = schema.technology == "lte"
+                let names = e.mappings[if lte { 1 } else { 2 }].names.clone()
+                names.insert("frequency",if lte { "Frequency" } else { "SSRef" })
+                v.files.push(TrackInput { path:s.path.clone(),tech:if lte { "lte" } else { "5g_sa" },names })
+            }
+            continue
+        }
+        let t = ""
+        let names = Map.new<str,str>()
+        if e.coverage() {
+            let inferred = if s.active < s.schemas.len() { s.schemas[s.active].technology.clone() } else { "" }
+            t = if inferred == "gsm" || inferred == "lte" { inferred.clone() }
+                else if (inferred == "5g" && e.tech < measure.SA) || (inferred == "unknown" && !e.manual) { "" }
+                else { measure.slug(e.tech) }
+            names = e.mappings[3].names.clone()
+        } else if e.task == workflow.FREQUENCIES {
+            if s.technology == "lte" { names = e.mappings[1].names.clone()
+                t = "lte" }
+            if s.technology == "5g" { names = e.mappings[2].names.clone() }
+            if s.frequency != "" { names.insert("frequency",s.frequency.clone()) }
+        } else {
+            names = e.mappings[0].names.clone()
+            if sqc { t = measure.slug(e.primary()) }
+        }
+        if s.active < s.schemas.len() { gps_names(mut names,s.schemas[s.active].columns) }
+        v.files.push(TrackInput { path:s.path.clone(),tech:t,encoding:s.encoding.clone(),names })
+    }
+    if e.needs_lte() { v.add(e.companions(),"lte",Map.new<str,str>()) }
+    if e.mode() == workflow.AREA {
+        if e.protocol() {
+            let names = Map.new<str,str>()
+            if e.sch { names.insert("rsrp","SCHPower") }
+            v.add(e.gsm,"gsm",names)
+        }
+        v.grid = e.fields.value("grid")
+        v.code = e.fields.value("code")
+    }
+    v
+}
+
+fn operator_code(p:measure.PlotPoint) -> u64 {
+    if p.mcc <= 65535 && p.mnc <= 65535 { p.mcc.to_u64()*65536+p.mnc.to_u64() } else { ALL }
+}
+fn operator_label(id:u64) -> str {
+    if id == ALL { "Všetky siete" } else { network(id/65536,id%65536) }
+}
+fn fix_xy(p:measure.DrivePoint) -> measure.MapXY { measure.MapXY { x:p.data.x,y:p.data.y } }
+struct Recording {
+    path:str, version:str, label:str, stream:str, power:str = "",frequency:str = "",skipped:u64 = 0,
+    error:str = "",points:Vec<measure.DrivePoint> = [],networks:Vec<u64> = []
+}
+@derive(Copy, Eq)
+struct PointRef { file:u64,at:u64 }
+struct Block { start:u64,end:u64,area:measure.MapBox }
+struct Subset {
+    rows:Vec<PointRef> = [], timed:u64 = 0, bounds:measure.MapBox = blank_extent(), blocks:Vec<Block> = []
+}
+
+fn union_area(mut bounds:measure.MapBox,extra:measure.MapBox) {
+    if measure.map_valid(extra) {
+        measure.map_include(mut bounds,extra.x0,extra.y0)
+        measure.map_include(mut bounds,extra.x1,extra.y1)
+    }
+}
+
+fn subset(files:[Recording],file:u64,carrier:u64,printed:str = "") -> Subset {
+    let out = Subset {}
+    let entries = [measure.MapEntry.default();256]
+    let hits = [0u16;256]
+    for i in 0..files.len() {
+        let rec = files[i]
+        if measure.map_print_stream(i,file,printed,rec.stream) == 0 { continue }
+        let offset = 0u64
+        while offset < rec.points.len() {
+            let step = std.num.min(BLOCK,rec.points.len()-offset)
+            for k in 0..step {
+                let p = rec.points[offset+k]
+                entries[k] = measure.MapEntry { x:p.data.x,y:p.data.y,network:operator_code(p.data),timed:measure.yes(p.time != std.i64.MIN) }
+            }
+            let area = blank_extent()
+            let n = measure.map_subset(entries[..step],carrier,mut area,mut hits,mut out.timed)
+            if n > 0 {
+                let start = out.rows.len()
+                for j in 0..n { out.rows.push(PointRef { file:i,at:offset+hits[j].to_u64() }) }
+                out.blocks.push(Block { start,end:start+n,area })
+                union_area(mut out.bounds,area)
+            }
+            offset += step
+        }
+    }
+    out
+}
+
+struct Recordings {
+    key:str, files:Vec<Recording> = [], grid:str = "", grid_version:str = "",
+    file:u64 = ALL, carrier:u64 = ALL, networks:Vec<u64> = [],
+    visible:Subset = Subset {},selected:u64 = 0
+}
+
+fn Recordings.point(set:Recordings,loc:PointRef) -> measure.DrivePoint {
+    set.files[loc.file].points[loc.at]
+}
+fn Recordings.visible_at(set:Recordings,i:u64) -> measure.DrivePoint { set.point(set.visible.rows[i]) }
+fn Recordings.current(set:Recordings) -> Option<measure.DrivePoint> {
+    if set.selected < set.visible.rows.len() { .Some(set.visible_at(set.selected)) } else { .None }
+}
+fn Recordings.filter(mut set:Recordings,file:u64,carrier:u64) {
+    set.visible = subset(set.files,file,carrier)
+    set.file = file
+    set.carrier = carrier
+    set.selected = 0
+}
+fn Recordings.show_row(mut set:Recordings,path:str,row:u64) -> bool {
+    set.filter(ALL,ALL)
+    for i in 0..set.visible.rows.len() {
+        let src = set.visible.rows[i]
+        if set.files[src.file].path == path && set.point(src).row == row { set.selected = i
+            return true }
+    }
+    false
+}
+fn Recordings.count_times(set:Recordings,a:i64,b:i64) -> u64 {
+    let times = [0i64;256]
+    let n = 0u64
+    for block in set.visible.blocks {
+        for j in block.start..block.end { times[j-block.start] = set.visible_at(j).time }
+        n += measure.map_time_count(times[..block.end-block.start],a,b)
+    }
+    n
+}
+
+fn Recording.load(f:TrackInput,task:u8,tech:u8) -> Recording needs { measure.Files,measure.GeoMath } {
+    let path = f.path.clone()
+    let label = base(path)
+    if measure.is_sqc(path) { label.push(" · ${measure.tech_label(measure.tech_code(f.tech))}") }
+    let stream = if task == workflow.FREQUENCIES { if f.tech == "lte" { "lte" } else { "5g" } }
+        else { measure.tech_label(if f.tech == "" { tech } else { measure.tech_code(f.tech) }) }
+    let version = measure.Files.version(path) ?? ""
+    let rec = Recording { path,version,label,stream }
+    try {
+        let (info,points) = measure.raw_track(f.path,f.encoding,f.tech,f.names)?
+        measure.require(measure.Files.version(f.path)? == rec.version,"Počas čítania sa zmenil vstupný súbor.")?
+        rec.frequency = info.frequency
+        rec.power = info.power
+        rec.skipped = info.skipped
+        rec.points = move points
+        let networks = Set.new<u64>()
+        for point in rec.points {
+            let code = operator_code(point.data)
+            if code != ALL { let _ = networks.insert(code) }
+        }
+        rec.networks = networks.items()
+        rec.networks.sort_unstable()
+    } catch { measure.Problem { message } => rec.error = message }
+    rec
+}
+fn read_recordings(inputs:MapInputs,task:u8,tech:u8) -> Recordings needs { measure.Files,measure.GeoMath } {
+    let key = std.json.encode(inputs)
+    let set = Recordings { key,grid:inputs.grid.clone() }
+    let networks = Set.new<u64>()
+    if inputs.grid != "" { set.grid_version = measure.Files.version(inputs.grid) ?? "" }
+    for i in 0..inputs.files.len() {
+        let f = inputs.files[i]
+        measure.Files.source(f.path)
+        measure.Files.progress("Načítavam polohy meraní",(i*100/inputs.files.len()).to_u8())
+        let rec = Recording.load(f,task,tech)
+        for id in rec.networks { let _ = networks.insert(id) }
+        set.files.push(move rec)
+    }
+    set.networks = networks.items()
+    set.networks.sort_unstable()
+    set.filter(ALL,ALL)
+    set
+}
+fn version_for(paths:[str],versions:[str],path:str) -> str {
+    for i in 0..paths.len() { if paths[i] == path && i < versions.len() { return versions[i].clone() } }
+    ""
+}
+fn Recordings.matches(set:Recordings,r:Finished) -> bool {
+    if r.track_key != set.key { return false }
+    if set.grid != "" && (set.grid_version == "" || set.grid_version != version_for(r.inputs,r.versions,set.grid)) { return false }
+    for f in set.files {
+        if f.version == "" || f.version != version_for(r.inputs,r.versions,f.path) { return false }
+    }
+    true
+}
+
+test "GPS aliases from mixed CSV files remain strict for a manual override" {
+    let names = Map.new<str,str>()
+    names.insert("latitude","Latitude")
+    names.insert("longitude","My longitude")
+    gps_names(mut names,["Lat","Lon"])
+    assert !names.contains("latitude") && names.get("longitude")? == "My longitude"
+}
+
+fn Recordings.valid(set:Recordings,inputs:MapInputs) -> bool needs { measure.Files } {
+    if set.key != std.json.encode(inputs) { return false }
+    if set.grid != "" && (measure.Files.version(set.grid) ?? "") != set.grid_version { return false }
+    for f in set.files {
+        if f.error != "" || f.version == "" || (measure.Files.version(f.path) ?? "") != f.version { return false }
+    }
+    true
+}

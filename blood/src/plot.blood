@@ -259,17 +259,32 @@ fn raw_observations(path:str,q:std.json.Cursor) -> str needs { Files,GeoMath } f
     let encoding = q.str_or("encoding","auto") ?? "auto"
     let source = q.str_or("tech","") ?? ""
     let names = request_field<Map<str,str>>(q,"names") ?? Map.new<str,str>()
-    let (info,vals) = raw_track(path,encoding,source,names)?
-    let at = 0u64
-    while at < vals.len() {
-        let end = std.num.min(at+8192*12,vals.len())
-        Files.points(vals[at..end])
-        at = end
+    let (info,points) = raw_track(path,encoding,source,names)?
+    let vals = Vec.with_capacity<f64>(12*std.num.min(8192u64,points.len()))
+    for point in points {
+        let p = point.data
+        vals.push(p.x)
+        vals.push(p.y)
+        vals.push(heading_angle(point.heading))
+        vals.push(if point.time == std.i64.MIN { std.f64.NAN } else { point.time.to_f64() })
+        vals.push(if p.mcc <= 65535 && p.mnc <= 65535 { p.mcc.to_f64()*1000.0+p.mnc.to_f64() } else { std.f64.NAN })
+        vals.push(point.row.to_f64())
+        vals.push(p.lat)
+        vals.push(p.lon)
+        vals.push(sensor_value(p.power.to_f64()))
+        vals.push(sensor_value(p.quality.to_f64()))
+        vals.push(if p.pci <= 65535 { p.pci.to_f64() } else { std.f64.NAN })
+        vals.push(sensor_value(p.frequency))
+        if vals.len() == 8192*12 { Files.points(vals)
+            vals.clear() }
     }
+    if vals.len() > 0 { Files.points(vals) }
     std.json.encode(info)
 }
 
-pub fn raw_track(path:str,encoding:str,source:str,names:Map<str,str>) -> (Observed,Vec<f64>)
+@derive(Copy)
+pub struct DrivePoint { data:PlotPoint, time:i64, row:u64, heading:Heading }
+pub fn raw_track(path:str,encoding:str,source:str,names:Map<str,str>) -> (Observed,Vec<DrivePoint>)
         needs { Files,GeoMath } fails { Problem } {
     require(source.len() == 0 || slug(tech_code(source)) == source,"Neznáma technológia merania.")?
     let rows = Vec.new<Row>()
@@ -289,7 +304,7 @@ pub fn raw_track(path:str,encoding:str,source:str,names:Map<str,str>) -> (Observ
     let cal = calendar()
     let proj = krovak()
     let skipped = 0u64
-    let vals = Vec.with_capacity<f64>(rows.len()*12)
+    let points = Vec.with_capacity<DrivePoint>(rows.len())
     let fixes = Vec.with_capacity<Fix>(rows.len())
     for r in move rows {
         let p = PlotPoint.default()
@@ -299,23 +314,12 @@ pub fn raw_track(path:str,encoding:str,source:str,names:Map<str,str>) -> (Observ
         if time == std.i64.MIN { time = local_ms(mut cal,r.raw(times[0]),r.raw(times[1])) }
         if time == std.i64.MIN { time = instant(mut cal,r.raw(times[2])) }
         fixes.push(Fix { x:p.x,y:p.y,time,east:0.0,north:0.0 })
-        vals.push(p.x)
-        vals.push(p.y)
-        vals.push(std.f64.NAN)
-        vals.push(if time == std.i64.MIN { std.f64.NAN } else { time.to_f64() })
-        vals.push(if p.mcc <= 65535 && p.mnc <= 65535 { p.mcc.to_f64()*1000.0+p.mnc.to_f64() } else { std.f64.NAN })
-        vals.push(r.original.to_f64())
-        vals.push(p.lat)
-        vals.push(p.lon)
-        vals.push(sensor_value(p.power.to_f64()))
-        vals.push(sensor_value(p.quality.to_f64()))
-        vals.push(if p.pci <= 65535 { p.pci.to_f64() } else { std.f64.NAN })
-        vals.push(sensor_value(p.frequency))
+        points.push(DrivePoint { data:p,time,row:r.original,heading:Heading { east:0.0,north:0.0 } })
     }
     orient(mut fixes,[])
     for i in 0..fixes.len() {
-        vals[12*i+2] = heading_angle(Heading { east:fixes[i].east,north:fixes[i].north })
+        points[i].heading = Heading { east:fixes[i].east,north:fixes[i].north }
     }
     (Observed { tech:label,power:if cols[4] < schema.columns.len() { schema.columns[cols[4]].clone() } else { "" },
-        frequency:if cols[7] < schema.columns.len() { schema.columns[cols[7]].clone() } else { "" },size:fixes.len(),skipped },vals)
+        frequency:if cols[7] < schema.columns.len() { schema.columns[cols[7]].clone() } else { "" },size:fixes.len(),skipped },points)
 }

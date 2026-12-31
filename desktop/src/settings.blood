@@ -25,7 +25,9 @@ fn geometry(mut v:ui.View<Msg>,p:Palette,e:Editor) {
                 toggle(mut v,p,"continuous","Spojiť súbory do jednej súvislej jazdy",e.contiguous,.Continuous)
                 note(mut v,p,"Pri vypnutí sa vzdialenosť počíta od začiatku každého súboru. Čísla úsekov zostávajú jedinečné.")
             }
-            if e.first is .Some(a) && e.last is .Some(z) {
+            if e.first is .Some(_) || e.last is .Some(_) {
+                let a = if e.first is .Some(first) { "$first" } else { "začiatok" }
+                let z = if e.last is .Some(last) { "$last" } else { "koniec" }
                 v.row("range",ui.Box.row(10.0)) { mut v =>
                     label(mut v,"Vybrané úseky $a – $z",p.accent,14.0,true)
                     btn(mut v,p,"clear","Celá trasa",.ClearSpan)

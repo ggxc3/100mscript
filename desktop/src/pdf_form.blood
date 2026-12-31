@@ -1,0 +1,101 @@
+namespace desktop
+
+enum ReportAction { Maps(Maps),Scope(u8),Sources,Save(bool),ChangeMap }
+fn Desk.report(mut s:Desk,event:ReportAction) fails { measure.Problem } {
+    if s.page != PDF { return }
+    if event is .Save(replace) { return s.save_pdf(replace)? }
+    let .Some(r) = s.active.result.take() else { return }
+    s.collisions.clear()
+    s.error = ""
+    match event {
+        .Maps(choice) => r.pdf.maps = choice,
+        .Scope(scope) => r.pdf.scope = scope,
+        .Sources => r.pdf.sources = !r.pdf.sources,
+        .ChangeMap => { if r.pdf.maps == .Off { r.pdf.maps = .Tables } },
+        _ => {}
+    }
+    r.default_layer()
+    s.active.result = .Some(move r)
+    if event is .ChangeMap { s.navigate(MAP) }
+}
+fn Desk.prepare_pdf(mut s:Desk) {
+    if s.active.result.take() is .Some(r) {
+        r.pdf.prepare(r.data.config)
+        r.default_layer()
+        s.active.result = .Some(move r)
+    }
+}
+fn pdf_field(mut v:ui.View<Msg>,p:Palette,f:Fields,k:str,title:str,hint:str) {
+    v.col("field-$k",ui.Box.col(5.0)) { mut v =>
+        label(mut v,title,p.sub,13.0,true)
+        input(mut v,p,k,hint,f.get(k),.Report(k.clone()))
+    }
+}
+fn pdf_page(mut v:ui.View<Msg>,s:Desk,p:Palette) {
+    let .Some(r) = s.active.result else { return }
+    let form = r.pdf
+    let f = form.fields
+    let path = f.value("path")
+    let has_maps = measure.map_valid(r.foot.extent)
+    title(mut v,p,"Protokol PDF","")
+    if s.collisions.len() > 0 {
+        let b = block(mut v,p.amber)
+        v.col("replace",b) { mut v =>
+            warning(mut v,p,"Tento súbor už existuje. Chcete ho nahradiť?")
+            note(mut v,p,path)
+            v.row("buttons",ui.Box.row(7.0)) { mut v =>
+                btn(mut v,p,"no","Ponechať pôvodný",.Dismiss)
+                button(mut v,p,"yes","Nahradiť a uložiť",.Danger,.Report(.Save(true)))
+            }
+        }
+    }
+    v.col("path",ui.Box.col(5.0)) { mut v =>
+        label(mut v,"Kam uložiť PDF",p.ink,14.0,true)
+        v.row("row",ui.Box.row(8.0)) { mut v =>
+            input(mut v,p,"destination","Cesta k súboru .pdf",f.get("path"),.Report("path"),path == "" || !measure.has_extension(path,"pdf"))
+            btn(mut v,p,"browse","Vybrať…",.Request(.PdfPath))
+        }
+    }
+    if workflow.coverage(r.task) {
+        v.col("tables",ui.Box.col(5.0)) { mut v =>
+            label(mut v,"Tabuľky pokrytia",p.ink,14.0,true)
+            v.row("scope",ui.Box.row(7.0)) { mut v =>
+                let labels = ["Operátori samostatne","Aspoň jedna sieť","Obe možnosti"]
+                for i in 0..3 {
+                    tab(mut v,p,"mode-$i",labels[i],form.scope == i.to_u8(),.Report(.Scope(i.to_u8())),true)
+                }
+            }
+        }
+    }
+    if has_maps {
+        v.col("maps",ui.Box.col(6.0)) { mut v =>
+            label(mut v,"Mapová príloha",p.ink,14.0,true)
+            v.row("modes",ui.Box.row(7.0)) { mut v =>
+                let text = if workflow.coverage(r.task) { "Podľa tabuliek" } else { "Všetky siete" }
+                tab(mut v,p,"tables",text,form.maps == .Tables,.Report(.Maps(.Tables)),true)
+                tab(mut v,p,"current","Iba aktuálna mapa",form.maps == .Current,.Report(.Maps(.Current)),true)
+                tab(mut v,p,"none","Bez máp",form.maps == .Off,.Report(.Maps(.Off)),true)
+            }
+            if form.maps != .Off {
+                v.row("counts",ui.Box { align:.Center,gap:8.0 }) { mut v =>
+                    label(mut v,r.maps_caption(),p.accent,13.5,true)
+                    v.space()
+                    button(mut v,p,"edit","Upraviť mapu",.Link,.Report(.ChangeMap))
+                }
+            }
+        }
+    }
+    line(mut v,"rule",p)
+    heading(mut v,p,"Voliteľné údaje do záhlavia")
+    v.row("office",ui.Box.row(14.0)) { mut v =>
+        pdf_field(mut v,p,f,"organization","Organizácia","Organizácia alebo pracovisko")
+        pdf_field(mut v,p,f,"reference","Číslo protokolu","Evidenčné číslo")
+    }
+    v.row("where",ui.Box.row(14.0)) { mut v =>
+        pdf_field(mut v,p,f,"place","Miesto merania","Obec, trasa alebo lokalita")
+        pdf_field(mut v,p,f,"measured","Termín merania","Dátum alebo obdobie")
+    }
+    pdf_field(mut v,p,f,"author","Vyhotovil / vyhotovila","Meno a priezvisko")
+    tick(mut v,p,"sources","Uviesť názvy vstupných súborov bez ciest",form.sources,.Report(.Sources))
+    note(mut v,p,"PDF obsahuje výsledky posledného výpočtu. Uloženie CSV alebo zošita XLSX ostáva samostatné.")
+}

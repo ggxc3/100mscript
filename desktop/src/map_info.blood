@@ -1,0 +1,256 @@
+namespace desktop
+
+const HUES:[str;14] = ["Vyhovuje","Čiastočná zhoda","Nevyhovuje","Bez meraní","Merania bez kontroly filtrov","Merania",
+    "Od −90 dBm","Od −105 do −90 dBm","Od −120 do −105 dBm","Pod −120 dBm","Bez hodnoty výkonu",
+    "Hranice mriežky","Tunely","Súradnicová sieť"]
+fn category_name(key:u8,freq:bool) -> str {
+    if freq && key == 0 { return "Zhoda BW na všetkých frekvenciách" }
+    if freq && key == 2 { return "Bez zhody BW" }
+    HUES[key].clone()
+}
+fn outcomes(fp:Footprint) -> Vec<u8> {
+    if fp.mode == workflow.FREQUENCIES { if fp.filters { return [0,1,2] }
+        return [4] }
+    [0,2,3]
+}
+fn raw_hues(layout:MapSetup) -> Vec<u8> { if layout.stage == .Both || !layout.signal { [5] } else { [6,7,8,9,10] } }
+fn layer_name(l:measure.MapLayer) -> str {
+    if l.points.len() > 0 && l.points[0].reading is .Combined { .. } { return "Aspoň jedna sieť" }
+    if l.mcc == "" && l.mnc == "" { return "" }
+    measure.pdf_operator(l.mcc,l.mnc).replace("\n"," · ")
+}
+fn layer_title(l:measure.MapLayer) -> str {
+    let name = layer_name(l)
+    if l.technology == "" { return name }
+    if name == "" { return l.technology.clone() }
+    "${l.technology} · $name"
+}
+fn Finished.layer_stats(r:Finished,l:measure.MapLayer) -> Option<measure.CoverageTotals> {
+    if l.points.len() > 0 && l.points[0].reading is .Combined { .. } {
+        for t in r.data.summary.overall_coverage { if t.technology == l.technology { return .Some(t.clone()) } }
+    } else {
+        for record in r.data.summary.coverage_stats {
+            if record.totals.technology == l.technology && "${record.mcc}" == l.mcc && "${record.mnc}" == l.mnc {
+                return .Some(record.totals.clone())
+            }
+        }
+    }
+    .None
+}
+fn navigation(mut v:ui.View<Msg>,p:Palette,index:u64,n:u64) {
+    v.row("navigate",ui.Box { align:.Center,gap:7.0 }) { mut v =>
+        button(mut v,p,"prev","‹",if index == 0 { .Off } else { .Button },.Chart(.Step(-1)))
+        label(mut v,"${count(index+1)} / ${count(n)}",p.sub,13.0,true)
+        button(mut v,p,"next","›",if index+1 >= n { .Off } else { .Button },.Chart(.Step(1)))
+        v.space()
+        button(mut v,p,"focus","Na stred",.Link,.Chart(.Focus))
+    }
+}
+fn gps_line(mut v:ui.View<Msg>,p:Palette,text:str) {
+    if text == "" { return }
+    v.row("gps",ui.Box { align:.Center,gap:5.0 }) { mut v =>
+        label(mut v,text,p.sub,12.0)
+        v.space()
+        button(mut v,p,"copy","Kopírovať",.Link,.Request(.Copy(text.clone())))
+    }
+}
+fn mhz(hz:f64) -> str { "${decimal(std.f64.round(hz)/1000000.0)} MHz" }
+fn time_text(ms:i64) -> str {
+    if ms == std.i64.MIN { return "Bez času" }
+    let (day,time) = measure.local_fields(measure.calendar(),ms,false) ?? return "Čas sa nedá zobraziť"
+    "$day  $time"
+}
+fn raw_data(mut v:ui.View<Msg>,s:Desk,p:Palette,set:Recordings) {
+    let .Some(pt) = set.current() else { warning(mut v,p,"Pre tento výber nie sú k dispozícii polohy.")
+        return }
+    let src = set.visible.rows[set.selected]
+    let f = set.files[src.file]
+    let b = pt.data
+    let box = panel(mut v,p,12.0,6.0)
+    v.col("fix",box) { mut v =>
+        heading(mut v,p,"Riadok ${pt.row}")
+        note(mut v,p,f.label)
+        navigation(mut v,p,set.selected,set.visible.rows.len())
+        label(mut v,time_text(pt.time),p.ink,14.0,true)
+        let id = operator_code(b)
+        if id != ALL { note(mut v,p,operator_label(id)) }
+        else { note(mut v,p,"Bez určenia siete") }
+        if std.f32.is_finite(b.power) {
+            let name = if f.power != "" { f.power.clone() } else { "Výkon" }
+            label(mut v,"$name · ${measure.pdf_decimal(b.power.to_f64())} dBm",p.ink,14.0,true)
+        }
+        if std.f32.is_finite(b.quality) { note(mut v,p,"SINR · ${measure.pdf_decimal(b.quality.to_f64())} dB") }
+        if b.pci <= 65535 { note(mut v,p,"PCI · ${b.pci}") }
+        if std.f64.is_finite(b.frequency) { note(mut v,p,"${f.frequency} · ${mhz(b.frequency)}") }
+        if s.active.viewer.reference.square is .Some(size) {
+            note(mut v,p,"Štvorec ${measure.survey_cell(b.x,size)} / ${measure.survey_cell(b.y,size)}")
+        }
+        if s.active.viewer.reference.grid is .Some(_) { note(mut v,p,s.surface.zone) }
+        gps_line(mut v,p,s.surface.location)
+    }
+}
+fn describe(m:measure.Marker,inside:bool,gsm:bool,filters:bool) -> str {
+    match m.reading {
+        .Generated => "Na tomto mieste operátor nemá meranie. Skutočnú silu signálu nepoznáme.",
+        .Indication { .. } => "Podmienkou je vyhovujúca bunka LTE s indikáciou NR pre túto sieť.",
+        .Signal { rsrp,sinr,.. } => {
+            let q = if sinr is .Some(v) { " · SINR ${measure.pdf_decimal(v)} dB" } else { "" }
+            "RSRP ${measure.pdf_decimal(rsrp)} dBm$q"
+        },
+        .Coverage { power,sinr,lte,.. } => {
+            let q = if sinr is .Some(v) { " · SINR ${measure.pdf_decimal(v)} dB" } else { "" }
+            let name = if gsm { "Výkon" } else { "RSRP" }
+            let anchor = if lte is .Some(a) {
+                if a[if inside { 1 } else { 0 }] { " · LTE áno" } else { " · LTE nevyhovuje" }
+            } else { "" }
+            "$name ${measure.pdf_decimal(power)} dBm$q$anchor"
+        },
+        .Combined { measured,outside,inside:n } => {
+            if measured == 0 { "Na tomto mieste nemá meranie žiadna sieť." }
+            else { "Vyhovujúce siete · ${if inside { n } else { outside }} z $measured meraných" }
+        },
+        .Frequencies { strongest,channels,matching,matching_bw } => {
+            let freq = if filters { "Zhoda BW $matching_bw / $channels · Zhoda v strede $matching / $channels" }
+                else { "Frekvencie · $channels" }
+            "$freq\nMax. RSRP · ${measure.pdf_decimal(strongest)} dBm"
+        }
+    }
+}
+fn Finished.position(r:Finished,m:measure.Marker) -> str {
+    let x = m.cell.x
+    if r.foot.stations() { return "Stanovište $x" }
+    if r.foot.mode == workflow.AREA { return "Zóna ID $x" }
+    if !r.foot.segments { return "Zóna $x × ${m.cell.y}" }
+    let prefix = ""
+    let no = x
+    if r.data.summary.diagnostics is .Some(d) && d.route_starts.len() > 1 {
+        for i in 0..d.route_starts.len() {
+            if d.route_starts[i].to_i64() > x { break }
+            prefix = "Trasa ${i+1} · "
+            no = x-d.route_starts[i].to_i64()
+        }
+    }
+    let d = no.to_f64()*r.foot.size
+    let value = if d >= 1000.0 { "${measure.pdf_decimal(d/1000.0)} km" } else { "${measure.pdf_decimal(d)} m" }
+    "${prefix}Úsek $x · $value"
+}
+fn best_lines(mut v:ui.View<Msg>,p:Palette,r:Finished,tech:str,m:measure.Marker) {
+    let passing = ""
+    let best = ""
+    for l in r.data.map.layers {
+        if l.technology != tech || l.points.len() == 0 || l.points[0].reading is .Combined { .. } { continue }
+        let i = std.slice.binary_search_by(l.points) { b => b.cell.cmp(m.cell) } ?? continue
+        let hit = l.points[i]
+        if r.foot.classify(hit,r.indoor) == 0 {
+            if passing != "" { passing.push(", ") }
+            passing.push("${l.mcc}/${l.mnc}") }
+        if m.detail.best_network is .Some(pair) && "${pair.0}" == l.mcc && "${pair.1}" == l.mnc {
+            best = "Najlepší operátor · ${layer_name(l)}\n${describe(hit,r.indoor,tech == "GSM",r.foot.filters)}"
+        }
+    }
+    if passing.len() > 0 { note(mut v,p,"Vyhoveli · $passing") }
+    if best != "" { label(mut v,best,p.ink,13.5,true) }
+}
+
+fn deficit(n:f64) -> str { if n < 0.005 { "menej ako 0,01" } else { measure.pdf_decimal(n) } }
+fn requirements(mut v:ui.View<Msg>,p:Palette,r:Finished,l:measure.MapLayer,m:measure.Marker) {
+    let .Coverage { power,sinr,lte,.. } = m.reading else { return }
+    let c = r.data.config
+    let primary = measure.tech_code(c.coverage.technology)
+    let tech = if l.technology == "GSM" { measure.GSM } else if l.technology == "LTE" { measure.LTE } else { primary }
+    let profile = measure.profile(c,tech)
+    let required = if r.indoor { profile.limits.inside } else { profile.limits.outside }
+    let min_quality = profile.limits.quality
+    let text = "Minimum · ${measure.pdf_decimal(required)} dBm"
+    if profile.quality { text.push(" · SINR ${measure.pdf_decimal(min_quality)} dB") }
+    note(mut v,p,text)
+    if r.foot.classify(m,r.indoor) == 0 { label(mut v,"Všetky požadované podmienky sú splnené.",p.accent,13.0,true) }
+    if measure.meets(power,required) == 0 { warning(mut v,p,"Výkon je o ${deficit(required-power)} dB pod minimom.") }
+    if profile.quality && sinr is .Some(q) && q < min_quality {
+        warning(mut v,p,"Kvalita je o ${deficit(min_quality-q)} dB pod minimom.")
+    }
+    if lte is .Some(a) && !a[if r.indoor { 1 } else { 0 }] {
+        let why = if r.foot.mode == workflow.AREA { "V zóne chýba vyhovujúca bunka LTE s príznakom NR pre rovnakú sieť." }
+            else if r.foot.stations() { "V polomere chýba potvrdenie NR z párového LTE merania." }
+            else { "V časovom okne chýba potvrdenie NR zo siete LTE." }
+        warning(mut v,p,why)
+    }
+    if m.detail.source is .Some(src) {
+        let (file,row) = src
+        let paths = if tech == primary { c.input_file_paths }
+            else if tech == measure.GSM { c.coverage.gsm.input_file_paths } else { c.coverage.lte.input_file_paths }
+        if file < paths.len() { note(mut v,p,"${base(paths[file])} · prvá vzorka v riadku $row") }
+    }
+}
+fn swatch(mut v:ui.View<Msg>,key:str,rgb:u32) {
+    let style = v.style(ui.Style { bg:.Some(ui.Color.from_rgb(rgb,1.0)),radius:5.0 })
+    v.rect(key,ui.Box { style,w:fixed(12.0),h:fixed(12.0) })
+}
+fn result_data(mut v:ui.View<Msg>,s:Desk,p:Palette,r:Finished) {
+    let .Some(m) = r.current() else { return }
+    let l = r.data.map.layers[r.layer]
+    let status = r.foot.classify(m,r.indoor)
+    let box = panel(mut v,p,12.0,7.0)
+    v.col("cell",box) { mut v =>
+        heading(mut v,p,r.position(m))
+        navigation(mut v,p,r.selected,l.points.len())
+        v.row("outcome",ui.Box { gap:8.0,align:.Center }) { mut v =>
+            swatch(mut v,"ink",s.active.viewer.setup.style.rgb(status,s.dark))
+            let text = if m.reading is .Combined { .. } && status != 3 { if status == 0 { "Pokryté" } else { "Nepokryté" } }
+                else { category_name(status,r.task == workflow.FREQUENCIES) }
+            label(mut v,text,p.ink,14.0,true)
+        }
+        note(mut v,p,describe(m,r.indoor,l.technology == "GSM",r.foot.filters))
+        if m.reading is .Combined { .. } { best_lines(mut v,p,r,l.technology,m) }
+        if m.detail.area is .Some(area) { note(mut v,p,"Obyvatelia zóny · ${count(area.1.to_u64())}") }
+        if r.foot.stations() { note(mut v,p,"Polomer · ${decimal(r.foot.size*0.5)} m") }
+        if m.detail.radius_counts is .Some(n) { note(mut v,p,"V polomere · ${n.0} bodov, mimo · ${n.1}") }
+        if m.detail.samples > 0 {
+            let extra = "Vzoriek · ${m.detail.samples}"
+            if m.detail.pci is .Some(pci) { extra.push(" · PCI $pci") }
+            if m.detail.frequency_hz is .Some(hz) { extra.push(" · ${mhz(hz)}") }
+            if m.detail.nr is .Some(nr) { extra.push(if nr { " · NR áno" } else { " · NR nie" }) }
+            note(mut v,p,extra)
+        }
+        gps_line(mut v,p,s.surface.location)
+        if m.reading is .Coverage { .. } {
+            line(mut v,"separator",p)
+            requirements(mut v,p,r,l,m)
+        }
+        if l.channels.get_view(m.cell) is .Some(freqs) {
+            for c in freqs {
+                let info = "${mhz(c.hz)} · ${measure.pdf_decimal(c.power)} dBm · ${c.samples} vz."
+                if r.foot.filters { info.push(if c.matching_bw { " · zhoda BW" } else if c.matching { " · zhoda v strede" } else { " · bez zhody" }) }
+                note(mut v,p,info)
+            }
+        }
+    }
+}
+fn grid_description(g:measure.GridHit) -> str {
+    let place = if g.code == "" { "" } else { " · obec ${g.code}" }
+    "Zóna ${g.id}$place · ${g.residents} obyv."
+}
+fn reference_panel(mut v:ui.View<Msg>,s:Desk,p:Palette) {
+    let ref = s.active.viewer.reference
+    if !ref.enabled() { return }
+    let size = ref.square ?? 100.0
+    if ref.grid is .Some(g) {
+        v.row("grid",ui.Box { align:.Center }) { mut v =>
+            label(mut v,"Zóny · ${count(g.info.count)}",p.sub,13.5,true)
+            v.space()
+            button(mut v,p,"full","Celá mriežka",.Link,.Chart(.FitGrid))
+        }
+    } else { note(mut v,p,"Štvorce s meraniami · ${decimal(size)} m") }
+    if size*s.viewport().scale < MIN_SPAN { note(mut v,p,"Priblížte mapu, aby sa zobrazili hranice zón.") }
+    else if ref.grid is .Some(_) { note(mut v,p,"Kliknutím na plochu zobrazíte zónu. Samotný obrys neoznačuje pokrytie.") }
+    else { note(mut v,p,"Kliknutím do štvorca vyberiete najbližší bod v ňom.") }
+    if ref.selected is .Some(g) {
+        let b = panel(mut v,p,12.0)
+        v.col("reference",b) { mut v =>
+            heading(mut v,p,grid_description(g))
+            note(mut v,p,"UTM 34N · ${g.center[0]} / ${g.center[1]}")
+            gps_line(mut v,p,s.surface.location)
+            btn(mut v,p,"reset","Zrušiť výber zóny",.Chart(.ClearReference))
+        }
+    }
+}

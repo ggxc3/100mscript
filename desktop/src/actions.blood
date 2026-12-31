@@ -10,12 +10,16 @@ enum Select { Encoding(u64), Frequency(u64), Plmn(u64), Mapping { kind:u64,key:s
 struct Chooser { title:str, which:Select, options:Vec<str>, current:str, query:str = "", empty:bool = true }
 
 enum Text {
+    Report(str)
+    Hex
     Field(str)
     Cut { i:u64,k:u8 }
     Csv
     Search
 }
 enum Msg {
+    Report(ReportAction)
+    Chart(MapEvent)
     Tick
     Close
     EraseLog
@@ -107,6 +111,24 @@ fn Cut.set(mut c:Cut,k:u8,value:str) {
 }
 fn Desk.edit(mut s:Desk,move target:Text,value:str) {
     match move target {
+        .Report(key) => {
+            if s.active.result.take() is .Some(r) {
+                r.pdf.fields.set(key,value)
+                s.active.result = .Some(move r)
+                s.collisions.clear()
+                s.error = ""
+            }
+            return
+        },
+        .Hex => {
+            s.active.viewer.hex = value.clone()
+            let c = measure.map_color(measure.trimmed(value))
+            if c != std.u32.MAX && s.active.viewer.color is .Some(k) {
+                s.active.viewer.setup.style.colors[k] = .Some(c)
+                s.active.viewer.dirty = true
+            }
+            return
+        },
         .Field(key) => {
             s.active.e.fields.set(key,value)
             if key == "template" && value != "" { s.active.e.template_reset = false }
@@ -249,9 +271,13 @@ fn Desk.handle(mut s:Desk,move msg:Msg) fails { measure.Problem } {
             if s.unsaved() { s.closing = true
                 s.navigate(RESET) } else { s.quit = true }
         },
-        .Back => { s.closing = false
+        .Back => { if s.page == MAP && s.undo_pick() { return }
+            if s.page == MAP && s.active.viewer.editing { s.active.viewer.editing = false
+                return }
+            s.closing = false
             s.back() },
-        .Theme => s.dark = !s.dark,
+        .Theme => { s.dark = !s.dark
+            s.active.viewer.dirty = true },
         .Go(page) => { s.closing = false
             s.navigate(page) },
         .Choose(task) => s.choose(task),
@@ -306,9 +332,7 @@ fn Desk.handle(mut s:Desk,move msg:Msg) fails { measure.Problem } {
         .CloseDate => s.calendar = .None,
         .Locate(row) => { s.locate = .Some(move row)
             s.navigate(MAP) },
-        .TimeMap(row) => { s.time_edit = row
-            s.time_pick = true
-            s.navigate(MAP) },
+        .TimeMap(row) => s.pick_dates(row),
         .AddCut => { s.active.e.add_cut()
             s.changed() },
         .ApproveCut(i) => {
@@ -390,17 +414,9 @@ fn Desk.handle(mut s:Desk,move msg:Msg) fails { measure.Problem } {
                 s.inspect(false)?
             }
         },
-        .Layer(i) => {
-            if s.active.result.take() is .Some(r) {
-                if i < r.data.map.layers.len() {
-                    r.layer = i
-                    let l = r.data.map.layers[i]
-                    r.csv.suggested = workflow.suggested_scope(0,false,workflow.coverage(r.task),l.mcc == "" && l.mnc == "")
-                    s.navigate(MAP)
-                }
-                s.active.result = .Some(move r)
-            }
-        },
+        .Chart(e) => s.chart(e)?,
+        .Report(e) => s.report(e)?,
+        .Layer(i) => s.projection = .Some(.Layer(i)),
         .DefaultPaths => {
             if s.active.result is .Some(r) {
                 for i in 0..2 { s.active.e.fields.set(r.output_key(i),"") }

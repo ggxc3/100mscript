@@ -1,0 +1,137 @@
+namespace desktop
+
+fn layer_line(mut v:ui.View<Msg>,p:Palette,key:str,name:str,detail:str,right:str,on:bool,move msg:Msg) {
+    let edge = if on { p.accent } else { p.line }
+    let style = v.style(ui.Style { bg:.Some(if on { p.tint } else { p.bg }),hover_bg:.Some(p.faint),
+        border:.Some(edge),border_w:1.0,radius:8.0 })
+    v.row(key,ui.Box { style,gap:9.0,align:.Center,pad:ui.Insets.xy(11.0,8.0) }) { mut v =>
+        let radio = v.style(ui.Style { bg:.Some(p.bg),border:.Some(if on { p.accent } else { p.muted }),
+            border_w:if on { 4.5 } else { 1.0 },radius:8.0 })
+        v.rect("radio",ui.Box { style:radio,w:fixed(15.0),h:fixed(15.0) })
+        v.col("title",ui.Box.col(1.0)) { mut v =>
+            label(mut v,name,if on { p.accent } else { p.ink },13.5,true)
+            if detail != "" { label(mut v,detail,p.sub,12.0) }
+        }
+        if right != "" { label(mut v,right,if on { p.accent } else { p.sub },13.0,true) }
+    }
+    v.on_click(move msg)
+}
+fn result_layers(mut v:ui.View<Msg>,p:Palette,r:Finished) {
+    if workflow.coverage(r.task) {
+        v.row("environment",ui.Box.row(6.0)) { mut v =>
+            tab(mut v,p,"out","Vonku",!r.indoor,.Chart(.Indoor(false)),true)
+            tab(mut v,p,"in","Vnútri",r.indoor,.Chart(.Indoor(true)),true)
+        }
+    }
+    v.col("operators",ui.Box.col(5.0)) { mut v =>
+        for i in 0..r.data.map.layers.len() {
+            let .Some(l) = r.data.map.layers.get_view(i) else { continue }
+            if l.points.len() == 0 { continue }
+            let name = layer_name(l)
+            let detail = "${count(l.points.len())} ${r.unit()}"
+            let pct_text = ""
+            if r.layer_stats(l) is .Some(t) {
+                let hits = if r.indoor { t.inside } else { t.outside }
+                detail = "${count(hits)} z ${count(t.zones)}"
+                pct_text = if t.zones == t.missing { "Bez meraní" } else { pct(if r.indoor { t.inside_percent } else { t.outside_percent }) }
+            }
+            if name == "" { name = l.technology.clone() }
+            else if l.technology != "" { detail = "${l.technology}  ·  $detail" }
+            layer_line(mut v,p,"op-$i",name,detail,pct_text,r.layer == i,.Layer(i))
+        }
+    }
+}
+fn raw_filters(mut v:ui.View<Msg>,p:Palette,raw:Recordings) {
+    let many = raw.files.len() > 1
+    if many || raw.networks.len() != 0 {
+        heading(mut v,p,"Výber meraní")
+        note(mut v,p,"Tieto voľby ovplyvňujú len zobrazenie mapy.")
+    }
+    if many {
+        v.col("files",ui.Box.col(4.0)) { mut v =>
+            layer_line(mut v,p,"all","Všetky merania","${raw.files.len()} súborov","",raw.file == ALL,.Chart(.File(ALL)))
+            for i in 0..raw.files.len() {
+                let f = raw.files[i]
+                layer_line(mut v,p,"file-$i",f.label,"${count(f.points.len())} bodov","",raw.file == i,.Chart(.File(i)))
+            }
+        }
+    }
+    for f in raw.files {
+        if f.error != "" { warning(mut v,p,"${f.label} · ${f.error}") }
+        if f.skipped > 0 { note(mut v,p,"${f.label} · ${count(f.skipped)} riadkov bez polohy") }
+    }
+    if raw.networks.len() > 0 {
+        v.col("networks",ui.Box.col(4.0)) { mut v =>
+            tab(mut v,p,"all","Všetky siete",raw.carrier == ALL,.Chart(.Network(ALL)),true)
+            for net in raw.networks {
+                if raw.file < raw.files.len() && !raw.files[raw.file].networks.contains(net) { continue }
+                tab(mut v,p,"net-$net",operator_label(net),raw.carrier == net,.Chart(.Network(net)),true)
+            }
+        }
+    }
+}
+fn hue_keys(s:Desk) -> Vec<u8> {
+    let layout = s.active.viewer.setup
+    let keys = Vec.new<u8>()
+    if layout.stage != .Raw { keys = outcomes(s.active.foot()) }
+    if layout.stage != .Results { keys.append_cloned(raw_hues(layout)) }
+    if s.active.viewer.reference.enabled() { keys.push(11) }
+    if layout.tunnels { keys.push(12) }
+    if layout.axes { keys.push(13) }
+    keys
+}
+fn map_legend(mut v:ui.View<Msg>,s:Desk,p:Palette,editing:bool) {
+    let viewer = s.active.viewer
+    let style = viewer.setup.style
+    let freq = s.active.foot().mode == workflow.FREQUENCIES
+    v.col("legend",ui.Box.col(3.0)) { mut v =>
+        for i in hue_keys(s) {
+            let on = editing && viewer.color == .Some(i)
+            let st = v.style(ui.Style { bg:if on { .Some(p.tint) } else { .None },
+                hover_bg:if editing { .Some(p.faint) } else { .None },radius:5.0 })
+            v.row("hue-$i",ui.Box { style:st,gap:7.0,align:.Center,min_h:if editing { 34.0 } else { 23.0 },pad:ui.Insets.xy(6.0,2.0) }) { mut v =>
+                let ink = style.rgb(i,p.dark)
+                swatch(mut v,"color",ink)
+                v.col("name",ui.Box.col(0.0)) { mut v => label(mut v,category_name(i,freq),if on { p.accent } else { p.ink },13.0,on) }
+                if editing { label(mut v,hex_color(ink),p.sub,12.0) }
+            }
+            if editing { v.on_click(.Chart(.Ink(i))) }
+        }
+    }
+}
+fn map_panel(mut v:ui.View<Msg>,s:Desk,p:Palette) {
+    if s.error != "" { banner(mut v,p,s.error,true) }
+    else if s.notice != "" { banner(mut v,p,s.notice,false) }
+    let m = s.active.viewer
+    warning(mut v,p,m.issue)
+    note(mut v,p,m.hint)
+    if m.editing { appearance(mut v,s,p)
+        return }
+    if s.busy is .Some(b) && b.stage == .Tracks { note(mut v,p,"Čítam pôvodné riadky vrátane meraní mimo filtrov.")
+        return }
+    if s.time_pick { selection_panel(mut v,s,p)
+        return }
+    let d = m.setup.stage
+    if d != .Raw && s.active.result is .Some(r) {
+        heading(mut v,p,if r.task == workflow.FREQUENCIES { "Technológia" } else { "Sieť na mape" })
+        result_layers(mut v,p,r)
+    }
+    if d == .Both {
+        v.row("inspect",ui.Box.row(5.0)) { mut v =>
+            tab(mut v,p,"outcome","Zóna",!m.inspect_raw,if m.inspect_raw { .Chart(.Toggle(.Inspect)) } else { .Tick },true)
+            tab(mut v,p,"fix","Meranie",m.inspect_raw,if !m.inspect_raw { .Chart(.Toggle(.Inspect)) } else { .Tick },true)
+        }
+    }
+    reference_panel(mut v,s,p)
+    if m.reference.selected is .None {
+        if m.inspect_raw && m.raw is .Some(t) { raw_data(mut v,s,p,t) }
+        else if !m.inspect_raw && s.active.result is .Some(r) { result_data(mut v,s,p,r)
+            route_actions(mut v,s,p,r) }
+    }
+    if s.active.e.sources.len() > 0 { button(mut v,p,"cut","Vybrať časový výrez",.Button,.TimeMap(.None),true) }
+    if d != .Results && m.raw is .Some(t) { raw_filters(mut v,p,t) }
+    line(mut v,"below",p)
+    heading(mut v,p,"Legenda")
+    map_legend(mut v,s,p,false)
+    note(mut v,p,"Kliknutím vyberiete bod. Pri prekrytí kliknite znova. Potiahnutím posuniete mapu. Šípkami ← → prechádzate po bodoch.")
+}

@@ -172,6 +172,27 @@ fn load_reference(path:str,code:str) -> ReferenceGrid needs { Files,GeoMath } fa
     ReferenceGrid { path:path.clone(),code:code.clone(),grid,info:GridInfo { count:bounds.count,corners:four_corners(xy) } }
 }
 
+pub fn ReferenceGrid.at(g:ReferenceGrid,x:f64,y:f64) -> Option<GridHit> needs { GeoMath } {
+    let (lon,lat) = wgs84(krovak(),x,y)
+    let points = [GridSample { lon,lat,row:0,index:0,reject:0 }]
+    let last = NO_COLUMN
+    grid_match_samples(g.grid.cells,g.grid.slots,g.grid.members,mut points,mut last)
+    if points[0].index == 0 { return .None }
+    let cell = g.grid.cells[points[0].index.to_u64()-1]
+    let xy = [0.0f64;8]
+    grid_outline(cell.east,cell.north,mut xy)
+    return .Some(GridHit { id:cell.id,code:g.grid.labels[cell.metadata.to_u64()][1].clone(),center:[cell.east,cell.north],
+        residents:cell.residents,outline:four_corners(xy) })
+}
+
+pub fn ReferenceGrid.visible(g:ReferenceGrid,bounds:[f64]) -> Vec<f64> needs { GeoMath } {
+    let hits = Vec.filled(std.num.min(g.info.count,25000u64),0u32)
+    let n = grid_visible(g.grid.cells,g.grid.slots,g.grid.members,bounds,mut hits)
+    let values = Vec.filled(n*10,0.0f64)
+    grid_pack(g.grid.cells,hits[..n],mut values)
+    values
+}
+
 fn grid_request(mut s:Session, q:std.json.Cursor, path:str) -> str needs { Files,GeoMath } fails { Problem } {
     require(path.len() != 0,"Chýba mriežka.")?
     let code = q.str_or("code","") ?? ""
@@ -181,24 +202,12 @@ fn grid_request(mut s:Session, q:std.json.Cursor, path:str) -> str needs { Files
     if (q.get_field("point") ?? .None) is .Some(_) {
         let p = request_field<Vec<f64>>(q,"point")?
         require(p.len() == 2,"Neplatný bod.")?
-        let (lon,lat) = wgs84(krovak(),p[0],p[1])
-        let points = [GridSample { lon,lat,row:0,index:0,reject:0 }]
-        let last = NO_COLUMN
-        grid_match_samples(g.grid.cells,g.grid.slots,g.grid.members,mut points,mut last)
-        if points[0].index == 0 { return "null" }
-        let cell = g.grid.cells[points[0].index.to_u64()-1]
-        let xy = [0.0f64;8]
-        grid_outline(cell.east,cell.north,mut xy)
-        return std.json.encode(GridHit { id:cell.id,code:g.grid.labels[cell.metadata.to_u64()][1].clone(),center:[cell.east,cell.north],
-            residents:cell.residents,outline:four_corners(xy) })
+        return std.json.encode(g.at(p[0],p[1]))
     }
     if (q.get_field("area") ?? .None) is .Some(_) {
         let v = request_field<Vec<Vec<f64>>>(q,"area")?
         require(v.len() == 2 && v[0].len() == 2 && v[1].len() == 2,"Neplatné hranice mriežky.")?
-        let hits = Vec.filled(std.num.min(g.info.count,25000u64),0u32)
-        let n = grid_visible(g.grid.cells,g.grid.slots,g.grid.members,[v[0][0],v[0][1],v[1][0],v[1][1]],mut hits)
-        let values = Vec.filled(n*10,0.0f64)
-        grid_pack(g.grid.cells,hits[..n],mut values)
+        let values = g.visible([v[0][0],v[0][1],v[1][0],v[1][1]])
         Files.points(values)
     }
     std.json.encode(g.info)

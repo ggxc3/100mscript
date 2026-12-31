@@ -21,7 +21,7 @@ struct Repair {
 }
 struct Workspace {
     e:Editor = Editor {}, checked:Option<Verified> = .None, result:Option<Finished> = .None,
-    repair:Option<Repair> = .None, expanded:Option<Role> = .None
+    viewer:Viewer = Viewer {}, repair:Option<Repair> = .None, expanded:Option<Role> = .None
 }
 
 fn Editor.flow(e:Editor) -> u8 { if e.protocol() { e.task } else { workflow.COVERAGE } }
@@ -47,11 +47,12 @@ fn Workspace.reusable(w:Workspace) -> Editor {
     e
 }
 @derive(Copy,Eq)
-enum Stage { Headers, Filter, Inspect, Compute, Save }
+enum Stage { Headers, Filter, Inspect, Compute, Save, Tracks, Grid }
 struct Busy {
     phases:Vec<Phase> = [], stage:Stage,id:u64,phase:str,start:u64,percent:u8 = 0, path:str = "",automatic:bool = false
 }
 enum Intent {
+    PdfPath
     Pick(Role)
     Replace(u64)
     Output(u64)
@@ -64,8 +65,10 @@ enum Intent {
 }
 
 struct Desk {
+    surface:MapSurface = MapSurface {}, projection:Option<MapRequest> = .None,
     chooser:Option<Chooser> = .None,calendar:Option<CalendarPage> = .None,
     today:std.time.Date = std.time.civil_from_days(0),
+    picker:Picker = Picker {},return_map:Option<ReturnView> = .None,
     locate:Option<measure.Unassigned> = .None, time_edit:Option<u64> = .None,time_pick:bool = false,
     active:Workspace = Workspace {}, parked:Map<u8,Workspace> = Map.new<u8,Workspace>(),
     page:u8 = 0, parents:Vec<u8> = [], dark:bool = false, compact:bool = false,
@@ -118,12 +121,16 @@ fn Desk.step(s:Desk) -> u8 {
 fn Desk.changed(mut s:Desk) {
     s.error = ""
     s.collisions.clear()
+    if s.active.viewer.range_start is .Some(_) && s.active.result is .Some(r) && !s.active.route_matches(r) { s.active.viewer.range_start = .None }
     s.current = false
     s.checked = false
     s.accepted = false
     let .Some(v) = s.active.checked else { return }
     let c = s.active.e.configure() ?? return
     if v.key != measure.review_key(c) { return }
+    for f in s.active.e.sources {
+        if f.version != "" && f.version != version_for(v.inputs,v.versions,f.path) { return }
+    }
     s.checked = true
     s.accepted = v.accepted
     if s.active.result is .Some(r) {
@@ -133,6 +140,7 @@ fn Desk.changed(mut s:Desk) {
 
 fn Desk.navigate(mut s:Desk,to:u8) {
     if to > ABOUT { return }
+    let from_results = s.step() == RESULTS
     let n = measure.editor_history(s.page,to,s.parents)
     if n < 0 { return }
     if n.to_u64() > s.parents.len() { s.parents.push(s.page) } else { s.parents.truncate(n.to_u64()) }
@@ -140,6 +148,9 @@ fn Desk.navigate(mut s:Desk,to:u8) {
     s.collisions.clear()
     if s.page == RULES || s.page == REVIEW { s.rule = .None
         s.rule_path = "" }
+    if s.page == MAP && to != MAP && !s.time_pick {
+        s.active.snapshot(s.surface.w,s.surface.h,s.dark,from_results || to == PDF)
+    }
     if to == OUTPUT && s.active.result is .Some(_) {
         let .Some(r) = s.active.result.take() else { return }
         r.prepare_export()
@@ -147,9 +158,14 @@ fn Desk.navigate(mut s:Desk,to:u8) {
     }
     s.calendar = .None
     if to != MAP { s.time_pick = false
+        s.picker = Picker {}
+        s.return_map = .None
         s.time_edit = .None
         s.locate = .None }
+    let from = s.page
     s.page = to
+    if to == PDF { s.prepare_pdf() }
+    if to == MAP && from != MAP { s.open_map(from) }
 }
 fn Desk.back(mut s:Desk) {
     if s.parents.len() > 0 { let target = s.parents[s.parents.len()-1]

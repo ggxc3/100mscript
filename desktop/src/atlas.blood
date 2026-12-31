@@ -1,0 +1,232 @@
+namespace desktop
+
+const SK:measure.MapBox = measure.MapBox { x0:-605000.0,y0:-1353000.0,x1:-145000.0,y1:-1132000.0 }
+const SIDES:[f64;9] = [131072.0,16384.0,4096.0,2048.0,4096.0,32768.0,32768.0,32768.0,131072.0]
+
+fn blank_extent() -> measure.MapBox {
+    measure.MapBox { x0:std.f64.INFINITY,y0:std.f64.INFINITY,x1:-std.f64.INFINITY,y1:-std.f64.INFINITY }
+}
+fn extent(v:measure.MapView) -> measure.MapBox {
+    let a = measure.MapBox.default()
+    measure.map_world(v,v.left,v.bottom,mut a.x0,mut a.y0)
+    measure.map_world(v,v.right,v.top,mut a.x1,mut a.y1)
+    a
+}
+fn screen(v:measure.MapView,p:measure.MapXY) -> (f64,f64) {
+    (v.ox.to_f64()+(p.x-v.x)*v.scale,v.oy.to_f64()-(p.y-v.y)*v.scale)
+}
+fn world(v:measure.MapView,x:f32,y:f32) -> measure.MapXY {
+    let pt = measure.MapXY.default()
+    measure.map_world(v,x,y,mut pt.x,mut pt.y)
+    pt
+}
+fn transform(x:f64,y:f64,scale:f64,w:u64,h:u64) -> measure.MapView {
+    measure.MapView { x,y,scale,ox:w.to_f32()*0.5,oy:h.to_f32()*0.5,left:0.0,top:0.0,right:w.to_f32(),bottom:h.to_f32() }
+}
+
+struct Feature { area:measure.MapBox,from:u64,to:u64,name:str }
+struct Tile {
+    key:str, vertices:Vec<measure.MapXY> = [], layers:Vec<Vec<Feature>> = Vec.filled(KIND_COUNT,Vec.new<Feature>())
+}
+struct Texture { key:str,level:u8,corner:measure.MapXY,size:u64,pixels:Vec<u8>,dark:bool }
+struct FrameTiles {
+    shapes:Vec<Tile> = [], textures:Vec<Texture> = [], missed:u64 = 0
+}
+
+fn vector_tile(data:[u8],key:str,z:u8,x:i32,y:i32) -> Tile fails { measure.Problem } {
+    let t = Tile { key:key.clone() }
+    let units = if z == 4 { 4096i32 } else { 8192i32 }
+    let record = measure.MapFeature.default()
+    let path = Vec.filled(128,measure.MapXY.default())
+    while record.offset < data.len() {
+        let status = measure.map_decode(data,x,y,SIDES[z],units,KIND_COUNT,mut record,mut path)
+        if status == 6 { path = Vec.filled(record.count,measure.MapXY.default())
+            continue }
+        pack_check(status == 0)?
+        let from = t.vertices.len()
+        let to = from+record.count
+        for i in 0..record.count { t.vertices.push(path[i]) }
+        let name = measure.utf(data[record.label..record.label+record.size.to_u64()])
+        let area = measure.MapBox { x0:record.x0,y0:record.y0,x1:record.x1,y1:record.y1 }
+        t.layers[record.kind].push(Feature { area,from,to,name })
+    }
+    t
+}
+
+fn texture_tile(samples:[u8],key:str,z:u8,x:i32,y:i32,dark:bool) -> Texture fails { measure.Problem } {
+    let n = match z { 5 => 64u64, 6 => 256u64, 7 => 1024u64, _ => 512u64 }
+    pack_check(samples.len() == n*n)?
+    let colors = Vec.new<u32>()
+    if z == 8 {
+        for k in [K_URBAN,K_WOOD,K_LAKE] { colors.push(land_rgb(k,dark)) }
+    }
+    let pixels = Vec.filled(samples.len()*4,0u8)
+    pack_check(cartography.texture(samples,colors,true,mut pixels) != 0)?
+    let corner = measure.MapXY { x:x.to_f64()*SIDES[z],y:(y.to_f64()+1.0)*SIDES[z] }
+    Texture { key:key.clone(),level:z,corner,size:n,pixels,dark }
+}
+
+// Keep only the recently used shapes and the current set of elevation
+// samples. An unavailable tile never prevents opening the measurements.
+struct Atlas {
+    res:Resources, fonts:Typefaces, tunnels:Vec<Tunnel>,
+    shapes:Map<str,Tile> = Map.new<str,Tile>(), textures:Map<str,Texture> = Map.new<str,Texture>()
+}
+fn Atlas.open(path:str) -> Atlas needs { std.sys.Fs } fails { measure.Problem } {
+    let res = Resources.open(path)?
+    let fonts = res.fonts()?
+    let routes = tunnels(res)?
+    Atlas { res,fonts,tunnels:routes }
+}
+fn Atlas.fetch(mut a:Atlas,mut frame:FrameTiles,z:u8,x:i32,y:i32,dark:bool)
+        needs { std.sys.Fs } fails { measure.Problem } {
+    let key = "$z/$x/$y"
+    if !a.res.index.contains(key) { return }
+    if z < 5 {
+        let t = a.shapes.remove(key) ?? vector_tile(a.res.read(key)?,key,z,x,y)?
+        frame.shapes.push(move t)
+        return
+    }
+    if a.textures.remove(key) is .Some(old) {
+        if z != 8 || old.dark == dark { frame.textures.push(move old)
+            return }
+    }
+    let t = texture_tile(a.res.read(key)?,key,z,x,y,dark)?
+    frame.textures.push(move t)
+}
+fn Atlas.visible(mut a:Atlas,area:measure.MapBox,scale:f64,dark:bool) -> FrameTiles needs { std.sys.Fs } {
+    let frame = FrameTiles {}
+    let levels = [0u8;5]
+    let n = measure.map_levels(scale,mut levels)
+    let national = 0u8
+    let relief = measure.map_relief_level(scale,mut national)
+    if national != 0 { levels[n] = 8
+        n += 1 }
+    levels[n] = relief+5
+    for i in 0..(n+1) {
+        let z = levels[i]
+        let ranges = [0i32;4]
+        if measure.map_tiles(area,SK,SIDES[z],mut ranges) == 0 { continue }
+        let x = ranges[0]
+        while x <= ranges[1] {
+            let y = ranges[2]
+            while y <= ranges[3] {
+                a.fetch(mut frame,z,x,y,dark) catch { _ => frame.missed += 1 }
+                y += 1
+            }
+            x += 1
+        }
+    }
+    frame
+}
+fn Atlas.keep(mut a:Atlas,move frame:FrameTiles) {
+    if a.shapes.len()+frame.shapes.len() > 48 { a.shapes.clear() }
+    a.textures.clear()
+    for tile in move frame.shapes { let key = tile.key.clone()
+        a.shapes.insert(move key,move tile) }
+    for tile in move frame.textures { let key = tile.key.clone()
+        a.textures.insert(move key,move tile) }
+}
+
+fn clamp_pixel(x:f64,edge:u64) -> u64 { std.f64.clamp(x+0.5,0.0,edge.to_f64()).to_u64() }
+
+@derive(Copy)
+struct Sample { a:u64,b:u64,f:u32 }
+fn sample(pos:f64,n:u64) -> Sample {
+    let c = std.f64.clamp(pos-0.5,0.0,(n-1).to_f64())
+    let a = c.to_u64()
+    Sample { a,b:std.num.min(n-1,a+1),f:((c-a.to_f64())*256.0).to_u32() }
+}
+
+fn mix(u:u8,v:u8,f:u32) -> u32 { u.to_u32()*(256-f)+v.to_u32()*f }
+fn interpolate(row:[u8],u:u64,v:u64,x:u32,y:u32,d:u64) -> u32 {
+    let a = mix(row[u],row[v],x)
+    let b = mix(row[u+d],row[v+d],x)
+    (a*(256-y)+b*y+32768) >> 16
+}
+fn relief(mut p:Pen,t:Texture,v:measure.MapView) {
+    let (left,top) = screen(v,t.corner)
+    let span = SIDES[t.level]*v.scale
+    if span <= 0.0 { return }
+    let x0 = clamp_pixel(left,p.page.width)
+    let x1 = clamp_pixel(left+span,p.page.width)
+    let y0 = clamp_pixel(top,p.page.height)
+    let y1 = clamp_pixel(top+span,p.page.height)
+    if x0 >= x1 || y0 >= y1 { return }
+    let scale = t.size.to_f64()/span
+    let xs = Vec.with_capacity<Sample>(x1-x0)
+    for x in x0..x1 { xs.push(sample((x.to_f64()+0.5-left)*scale,t.size)) }
+    let bytes = t.pixels.view_of()
+    for y in y0..y1 {
+        let sy = sample((y.to_f64()+0.5-top)*scale,t.size)
+        let d = (sy.b-sy.a)*t.size*4
+        let r = sy.a*t.size*4
+        let dst = (y*p.page.width+x0)*4
+        for i in 0..xs.len() {
+            let sx = xs[i]
+            let a = r+4*sx.a
+            let b = r+4*sx.b
+            let alpha = interpolate(bytes,a+3,b+3,sx.f,sy.f,d)
+            if alpha == 0 { continue }
+            for k in 0..3 {
+                let ink = interpolate(bytes,a+k,b+k,sx.f,sy.f,d)
+                let at = dst+4*i+k
+                let base = p.page.pixels[at].to_u32()
+                p.page.pixels[at] = ((ink*alpha+base*(255-alpha)+127)/255).to_u8()
+            }
+        }
+    }
+}
+
+fn land(mut p:Pen,tiles:[Tile],v:measure.MapView,clip:measure.MapBox,dark:bool) {
+    for k in LAND {
+        let color = pigment(land_rgb(k,dark))
+        let outline = k == K_BUILDING && v.scale >= 0.65
+        for t in tiles {
+            for f in t.layers[k] {
+                if !measure.map_overlap(f.area,clip) || measure.map_span(f.area)*v.scale < 1.0 { continue }
+                let (x,y) = screen(v,t.vertices[f.from])
+                p.path.move_to(x,y)
+                for i in (f.from+1)..f.to {
+                    let (u,w) = screen(v,t.vertices[i])
+                    p.path.line_to(u,w)
+                }
+                p.path.close()
+            }
+        }
+        if p.path.is_empty() { continue }
+        p.fill(color,!outline)
+        if outline { p.trace(0.85,shade(dark,0xbfb5aa,0x607079),true,false) }
+    }
+}
+fn trails(mut p:Pen,tiles:[Tile],v:measure.MapView,clip:measure.MapBox,style:Ink,width:f64,color:u32) {
+    for t in tiles {
+        for f in t.layers[style.kind] {
+            if !measure.map_overlap(f.area,clip) { continue }
+            let (x,y) = screen(v,t.vertices[f.from])
+            let dash = style.dash != 0.0
+            if !dash { p.path.move_to(x,y) }
+            for i in (f.from+1)..f.to {
+                let (u,w) = screen(v,t.vertices[i])
+                if dash { p.segment(x,y,u,w,style.dash,style.gap) } else { p.path.line_to(u,w) }
+                x = u
+                y = w
+            }
+            if p.path.cmds.len() > 7000 { p.trace(width,color,true,width > 1.5) }
+        }
+    }
+    if !p.path.is_empty() { p.trace(width,color,true,width > 1.5) }
+}
+fn paths(mut p:Pen,tiles:[Tile],v:measure.MapView,clip:measure.MapBox,dark:bool) {
+    for style in line_inks(v.scale,dark) {
+        if style.kind == K_RAIL && v.scale < 0.003 { continue }
+        if style.edge != 0 {
+            let w = style.width+(if v.scale < 0.08 { 0.8 } else { 1.8 })
+            trails(mut p,tiles,v,clip,style,w,style.edge)
+        }
+        trails(mut p,tiles,v,clip,style,style.width,style.face)
+        if style.kind == K_RAIL && v.scale >= 0.15 {
+            trails(mut p,tiles,v,clip,Ink { dash:6.0,gap:4.0,..style },style.width*0.55,shade(dark,0xfffefa,0x433e51))
+        }
+    }
+}

@@ -1,0 +1,94 @@
+namespace desktop
+
+struct PrintJob {
+    result:Option<Finished>, capture:Capture,info:measure.ProtocolInfo,resources:str,path:str,
+    inputs:Vec<str>, approved:Vec<disk.Approved>,dark:bool
+}
+struct Printed {
+    result:Option<Finished>, path:str, replace:Vec<disk.Approved> = [],error:str = ""
+}
+
+fn print_document(mut job:PrintJob,id:u64,active:std.sync.Atomic<u64>)
+        -> Vec<u8> needs { std.sys.Fs,measure.Files,measure.GeoMath,measure.MapMath } fails { measure.Problem } {
+    let .Some(r) = job.result else { fail measure.Problem { message:"Chýba vyhodnotenie pre PDF." } }
+    let scene = r.appearance(job.dark)
+    let atlas = Atlas.open(job.resources)?
+    let pages = r.pages()
+    let maps = Vec.new<measure.Snapshot>()
+    let jpgs = Vec.new<Vec<u8>>()
+    let selected:Option<PointRef> = .None
+    if job.capture.raw is .Some(t) && t.selected < t.visible.rows.len() { selected = .Some(t.visible.rows[t.selected]) }
+    for i in 0..pages.len() {
+        running(id,active)?
+        measure.Files.progress("Pripravujem mapu ${i+1} z ${pages.len()}",(5+i*65/pages.len()).to_u8())
+        let (info,pixels) = print_map(mut atlas,scene,pages[i],job.result,mut job.capture.raw,job.capture.reference,selected)?
+        maps.push(move info)
+        jpgs.push(move pixels)
+    }
+    running(id,active)?
+    measure.report_assets(r.data,job.info,maps,atlas.fonts.regular,atlas.fonts.bold,jpgs)?
+}
+fn publish_pdf(mut job:PrintJob,id:u64,active:std.sync.Atomic<u64>)
+        -> Vec<disk.Approved> needs { std.sys.Fs,measure.Files,measure.GeoMath,measure.MapMath } fails { measure.Problem } {
+    running(id,active)?
+    measure.require(measure.has_extension(job.path,"pdf"),"Pre protokol zvoľte súbor s príponou .pdf.")?
+    let dest = [job.path.clone()]
+    let targets = disk.check_paths(dest,job.inputs,"",true)?
+    if request_replace(targets,job.approved) { return targets }
+    let data = print_document(mut job,id,active)?
+    measure.Files.progress("Ukladám protokol PDF",97)
+    let docs = [move data]
+    disk.publish_guarded(dest,docs,job.inputs,"",targets,true,|| -> bool {
+        let (_,begun) = active.compare_exchange(id,std.u64.MAX,.AcqRel,.Acquire)
+        begun
+    })?
+    []
+}
+fn save_pdf(move job:PrintJob,id:u64,active:std.sync.Atomic<u64>) -> Printed
+        needs { std.sys.Fs,measure.Files,measure.GeoMath,measure.MapMath } {
+    // Layer-specific network filters only belong to the printed page.
+    // Always restore the original selection, even on cancellation or error.
+    let selected = if job.capture.raw is .Some(t) { t.selected } else { 0u64 }
+    let error = ""
+    let replace = publish_pdf(mut job,id,active) catch { measure.Problem { message } => {
+        error = message
+        Vec.new<disk.Approved>()
+    } }
+    if job.result.take() is .Some(r) {
+        if job.capture.raw.take() is .Some(t) && r.view is .Some(scene) {
+            t.filter(scene.file,scene.carrier)
+            t.selected = selected
+            job.capture.raw = .Some(move t)
+        }
+        r.capture = job.capture
+        job.result = .Some(move r)
+    }
+    Printed { result:job.result,path:job.path,replace,error }
+}
+fn Desk.save_pdf(mut s:Desk,replace:bool) fails { measure.Problem } {
+    if s.page != PDF || s.locked() { return }
+    let .Some(r) = s.active.result else { return }
+    let path = r.pdf.fields.value("path")
+    measure.require(path != "","Vyberte umiestnenie protokolu PDF.")?
+    let info = r.pdf.info(as_date(s.today))?
+    let inputs = s.protected()
+    inputs.append_cloned(r.saved)
+    inputs.append_cloned(r.paths(s.active.e.fields))
+    let approved = if replace { std.mem.take(mut s.collisions) } else { Vec.new<disk.Approved>() }
+    let .Some(done) = s.active.result.take() else { return }
+    let capture = std.mem.replace(mut done.capture,Capture {})
+    let job = PrintJob { result:.Some(move done),capture,info,resources:s.resources.clone(),path,inputs,approved,dark:s.dark }
+    s.begin(.Save,"Pripravujem protokol PDF",.Print(move job))
+}
+fn Desk.pdf_done(mut s:Desk,move printed:Printed) {
+    s.active.result = printed.result
+    if printed.error != "" { s.problem(printed.error)
+        return }
+    if printed.replace.len() > 0 { s.collisions = printed.replace
+        return }
+    s.log("Uložené PDF · ${printed.path}")
+    if s.active.result.take() is .Some(r) { r.pdf.saved = printed.path
+        s.active.result = .Some(move r) }
+    s.navigate(RESULTS)
+    s.flash("Protokol PDF je uložený.")
+}

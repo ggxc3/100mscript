@@ -1,0 +1,95 @@
+namespace desktop
+
+@derive(Copy,Eq)
+enum Maps { Tables,Current,Off }
+struct PdfForm { fields:Fields = Fields {}, saved:str = "",maps:Maps = .Tables,sources:bool = false,scope:u8 = 2 }
+
+fn protocol_field(kind:u8,value:str) -> str fails { measure.Problem } {
+    let dst = Vec.filled(value.len()+160,0u8)
+    let len = measure.pdf_form(kind,value,mut dst)
+    if len < 0 { fail measure.Problem { message:measure.utf(dst[..(-len).to_u64()]) } }
+    measure.utf(dst[..len.to_u64()])
+}
+fn PdfForm.prepare(mut form:PdfForm,c:measure.Config) {
+    if form.fields.values.contains("path") { return }
+    let path = measure.destinations(c,measure.DIRECT)[0]
+    let file = std.path.with_extension(base(path),"") ?? base(path)
+    let name = measure.pdf_target(file)
+    let parent = std.path.parent(path) ?? ""
+    form.fields.set("path",if parent == "" { name.clone() } else { std.path.join(parent,name) })
+    form.fields.set("place",c.coverage.municipality)
+}
+fn PdfForm.info(form:PdfForm,issued:str) -> measure.ProtocolInfo fails { measure.Problem } {
+    let f = form.fields
+    measure.ProtocolInfo { organization:protocol_field(0,f.value("organization"))?,author:protocol_field(1,f.value("author"))?,
+        reference:protocol_field(2,f.value("reference"))?,location:protocol_field(3,f.value("place"))?,
+        measured:protocol_field(4,f.value("measured"))?,issued:issued.clone(),sources:form.sources,scope:SCOPES[form.scope].clone() }
+}
+fn Finished.default_layer(mut r:Finished) {
+    if r.view is .Some(_) || r.pdf.maps != .Tables || !workflow.coverage(r.task) { return }
+    let main = measure.tech_label(measure.tech_code(r.data.config.coverage.technology))
+    for i in 0..r.data.map.layers.len() {
+        let l = r.data.map.layers[i]
+        if l.points.len() == 0 || l.technology != main { continue }
+        let combined = l.points[0].reading is .Combined { .. }
+        if combined == (r.pdf.scope != 0) { r.layer = i
+            r.selected = 0
+            return }
+    }
+}
+fn Finished.appearance(r:Finished,dark:bool) -> SceneSetup {
+    if r.view is .Some(v) { return v }
+    let a = r.foot.extent
+    measure.map_fit(mut a,blank_extent(),std.f64.NAN,0)
+    let layout = MapSetup { stage:.Results,camera:fitted(a),style:MapStyle { highlight:false } }
+    SceneSetup { layout,dark }
+}
+
+// ALL denotes the unmodified current view, including its selected layer
+// and carrier. The order of the other pages follows the statistics tables.
+fn Finished.pages(r:Finished) -> Vec<u64> {
+    let pages = Vec.new<u64>()
+    if r.pdf.maps == .Off || !measure.map_valid(r.foot.extent) { return pages }
+    if r.pdf.maps == .Current { return [ALL] }
+    if workflow.coverage(r.task) {
+        for total in r.data.summary.overall_coverage {
+            if r.pdf.scope != 1 {
+                for o in r.data.summary.coverage_stats {
+                    if total.technology != o.totals.technology { continue }
+                    if r.layer_for("${o.mcc}","${o.mnc}",total.technology) is .Some(i) &&
+                        r.data.map.layers[i].points.len() > 0 { pages.push(i) }
+                }
+            }
+            if r.pdf.scope != 0 && r.layer_for("","",total.technology) is .Some(i) &&
+                r.data.map.layers[i].points.len() > 0 { pages.push(i) }
+        }
+    } else {
+        for i in 0..r.data.map.layers.len() { if r.data.map.layers[i].points.len() != 0 { pages.push(i) } }
+    }
+    if r.view is .Some(view) && view.layout.stage == .Raw { pages.push(ALL) }
+    pages
+}
+fn Finished.maps_caption(r:Finished) -> str {
+    let pages = r.pages()
+    let n = pages.len()
+    let unit = if n == 1 { "mapa" } else if n >= 2 && n <= 4 { "mapy" } else { "máp" }
+    let text = "$n $unit"
+    let raw = if r.view is .Some(view) { view.layout.stage == .Raw } else { false }
+    if n == 0 { return text }
+    if n == 1 && pages[0] == ALL {
+        if raw { return "$text · Pôvodné merania" }
+        if r.layer < r.data.map.layers.len() { text.push(" · ${layer_title(r.data.map.layers[r.layer])}") }
+    } else {
+        let prev = ""
+        for i in pages {
+            if i == ALL { continue }
+            let t = r.data.map.layers[i].technology
+            if t != "" && t != prev { text.push(if prev == "" { " · " } else { ", " })
+                text.push(t)
+                prev = t.clone() }
+        }
+    }
+    if workflow.coverage(r.task) { text.push(if r.indoor { " · interiér" } else { " · exteriér" }) }
+    if raw { text.push(" · vrátane mapy meraní") }
+    text
+}

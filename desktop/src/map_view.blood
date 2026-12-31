@@ -1,0 +1,132 @@
+namespace desktop
+
+const MAP_HEADER:f32 = 63.0
+const MAP_STRIP:f32 = 49.0
+fn drawer_width(width:f32,show:bool) -> f32 { if !show { 0.0 } else if width < 1120.0 { 322.0 } else { 360.0 } }
+fn map_dimensions(width:f32,height:f32,show:bool) -> (u64,u64) {
+    (std.f32.max(1.0,width-drawer_width(width,show)).to_u64(),std.f32.max(1.0,height-MAP_HEADER-MAP_STRIP).to_u64())
+}
+fn map_header(mut v:ui.View<Msg>,s:Desk,p:Palette) {
+    let m = s.active.viewer
+    let d = m.setup.stage
+    let both = s.active.has_plot() && s.active.e.sources.len() > 0
+    v.row("top",ui.Box { h:fixed(MAP_HEADER-1.0),gap:8.0,pad:ui.Insets.xy(15.0,0.0),align:.Center }) { mut v =>
+        button(mut v,p,"close","‹  Späť",.Plain,.Back)
+        if s.time_pick { heading(mut v,p,"Výber času z mapy") }
+        else if both {
+            tab(mut v,p,"measurements","Merania",d == .Raw,.Chart(.Stage(.Raw)))
+            tab(mut v,p,"results","Výsledky",d == .Results,.Chart(.Stage(.Results)))
+            tab(mut v,p,"both","Spolu",d == .Both,.Chart(.Stage(.Both)))
+        } else { heading(mut v,p,if d == .Results { "Mapa výsledkov" } else { "Mapa meraní" }) }
+        v.space()
+        if s.busy is .Some(b) {
+            label(mut v,"${b.phase} · ${b.percent} %",p.accent,13.0,true)
+            btn(mut v,p,"stop","Zrušiť",.Cancel)
+        } else {
+            btn(mut v,p,"minus","−",.Chart(.Zoom(1.0/1.6)))
+            btn(mut v,p,"plus","+",.Chart(.Zoom(1.6)))
+            btn(mut v,p,"fit","Celý výrez",.Chart(.Fit))
+            if !s.time_pick { tab(mut v,p,"style","Vzhľad",m.editing,.Chart(.Toggle(.Style))) }
+            button(mut v,p,"theme",if s.dark { "☀" } else { "☾" },.Plain,.Theme)
+            button(mut v,p,"drawer",if m.sidebar { "Skryť panel" } else { "Ukázať panel" },.Link,.Chart(.Toggle(.Sidebar)))
+        }
+    }
+    line(mut v,"edge",p)
+}
+fn map_strip(mut v:ui.View<Msg>,s:Desk,p:Palette) {
+    let m = s.active.viewer
+    v.row("layers",ui.Box { h:fixed(MAP_STRIP),gap:10.0,pad:ui.Insets.xy(11.0,0.0),align:.Center }) { mut v =>
+        tick(mut v,p,"names","Názvy",m.setup.names,.Chart(.Toggle(.Names)),false)
+        tick(mut v,p,"tunnels","Tunely",m.setup.tunnels,.Chart(.Toggle(.Tunnels)),false)
+        if !s.time_pick {
+            if s.can_reference() { tick(mut v,p,"ref",if s.active.e.mode() == workflow.AREA { "Mriežka" } else { "Štvorce" },
+                m.reference.enabled(),.Chart(.Reference),false) }
+            if m.setup.stage != .Raw && !s.active.foot().segments {
+                tick(mut v,p,"shapes",if s.active.foot().stations() { "Okolie" } else { "Hranice" },m.setup.shapes,.Chart(.Toggle(.Shapes)),false) }
+            if m.setup.stage == .Raw { tick(mut v,p,"signal","Podľa výkonu",m.setup.signal,.Chart(.Toggle(.Signal)),false) }
+            tick(mut v,p,"axes","Mierka",m.setup.axes,.Chart(.Toggle(.Grid)),false)
+        }
+        if s.active.has_plot() && s.step() == RESULTS && !s.time_pick {
+            v.space()
+            button(mut v,p,"pdf","PDF",.Link,.Go(PDF))
+            if s.active.viewer.setup.stage != .Raw { button(mut v,p,"save","Uložiť",.Link,.Go(OUTPUT)) }
+        } else { v.space() }
+        button(mut v,p,"credit","O mape",.Plain,.Request(.Attribution))
+    }
+}
+fn map_view(mut v:ui.View<Msg>,s:Desk,p:Palette) {
+    let show = s.active.viewer.sidebar
+    let bar = drawer_width(v.width(),show)
+    let (w,h) = map_dimensions(v.width(),v.height(),show)
+    let frame = v.style(ui.Style { bg:.Some(p.bg) })
+    v.col("map",ui.Box { h:.Fill,style:frame }) { mut v =>
+        v.key(.Char { ch:'q' },ui.Mods { cmd:true },.Close)
+        v.key(.Escape,ui.Mods {},if s.busy is .Some(_) { .Cancel } else { .Back })
+        v.key(.Char { ch:'+' },ui.Mods {},.Chart(.Zoom(1.5)))
+        v.key(.Char { ch:'-' },ui.Mods {},.Chart(.Zoom(1.0/1.5)))
+        v.key(.Left,ui.Mods {},.Chart(.Step(-1)))
+        v.key(.Right,ui.Mods {},.Chart(.Step(1)))
+        map_header(mut v,s,p)
+        v.row("content",ui.Box { h:.Fill }) { mut v =>
+            v.col("canvas",ui.Box { h:.Fill }) { mut v =>
+                let style = v.style(ui.Style { bg:.Some(p.panel) })
+                v.col("surface",ui.Box { h:fixed(h.to_f32()),style,justify:.Center,align:.Center }) { mut v =>
+                    if s.surface.id is .Some(img) {
+                        v.image("image",ui.Size { w:w.to_f32(),h:h.to_f32() },img)
+                        v.describe_image("Mapa meraní a pokrytia. Šípkami vyberiete body.")
+                    } else { note(mut v,p,"Pripravujem mapu…") }
+                }
+                v.on_input(|move e| pointer(move e,s.active.viewer.drag is .Some(_)))
+                map_strip(mut v,s,p)
+            }
+            if show {
+                let name = if s.active.viewer.editing { "appearance" } else if s.time_pick { "selection" } else { "info" }
+                let bg = v.style(ui.Style { bg:.Some(p.panel) })
+                v.scroll(name,ui.Box { style:bg,w:fixed(bar),h:.Fill,pad:ui.Insets.all(15.0),gap:12.0 }) { mut v =>
+                    map_panel(mut v,s,p)
+                }
+            }
+        }
+    }
+}
+
+fn Desk.sync_surface(mut s:Desk,mut r:ui.app.Runner<u8,Msg>,mut cached:Option<Atlas>)
+        needs { std.sys.Fs,ui.WindowHost,measure.GeoMath,measure.MapMath } fails { measure.Problem } {
+    if s.page != MAP { return }
+    let .Some(win) = r.window(0) else { return }
+    let (w,h) = map_dimensions(win.w,win.h,s.active.viewer.sidebar)
+    if s.surface.w != w || s.surface.h != h {
+        s.surface.w = w
+        s.surface.h = h
+        s.active.viewer.dirty = true
+    }
+    if !s.active.viewer.dirty { return }
+    s.active.viewer.dirty = false
+    if w < 32 || h < 32 || s.busy is .Some(b) && b.stage == .Tracks {
+        if s.surface.id.take() is .Some(id) { let _ = r.with_window(0) { mut sh => sh.release_image(id) } }
+        return
+    }
+    if cached is .None { cached = .Some(Atlas.open(s.resources)?) }
+    let .Some(a) = cached.take() else { return }
+    let req = s.render_request()
+    let made = try render_map(mut a,req,s.active.viewer.raw,s.active.result,s.active.viewer.reference)
+    cached = .Some(move a)
+    let frame = match move made { .Ok(value) => move value, .Err(err) => fail err }
+    if !frame.complete { s.active.viewer.issue = "Časť mapového podkladu sa nepodarilo načítať." }
+    s.surface.signs = frame.signs
+    s.surface.zone = ""
+    if s.active.location() is .Some(xy) {
+        if s.active.viewer.reference.grid is .Some(g) {
+            s.surface.zone = if g.at(xy.x,xy.y) is .Some(hit) { grid_description(hit) } else { "Mimo vybranej mriežky" }
+        }
+        let (lon,lat) = measure.wgs84(measure.krovak(),xy.x,xy.y)
+        s.surface.location = "${std.text.fmt_f64_fixed_ties_even(lat,7)}, ${std.text.fmt_f64_fixed_ties_even(lon,7)}"
+    } else { s.surface.location = "" }
+    let _ = r.with_window(0) { mut sh =>
+        let id = if s.surface.id is .Some(existing) { sh.replace_image(existing,frame.image.pixels,w,h) }
+            else { sh.upload_image(frame.image.pixels,w,h) }
+        s.surface.id = .Some(id)
+    }
+    r.invalidate_all()
+    r.wake_now()
+}

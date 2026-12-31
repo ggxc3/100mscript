@@ -7,8 +7,8 @@ fn test_on(mut s:Desk,move msg:Msg,move cmds:ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     update(mut s,move msg,mut cmds)
     cmds
 }
-fn activate(mut s:Desk,id:ui.Id) {
-    let w = ui.Scene.open<Msg>(2048,990.0,640.0)
+fn activate(mut s:Desk,id:ui.Id,height:f32 = 640.0) {
+    let w = ui.Scene.open<Msg>(2048,990.0,height)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s,mut sh,ui.OutlineText {},test_draw)
     w.input_with(mut s,.Activate { id },test_draw,test_on)
@@ -73,11 +73,11 @@ test "output column descriptions and empty choices are specific to each file" {
 
 // Feed a worker response through the same token checks and progress queue
 // used by the window. One synchronous round trip keeps the tests deterministic.
-fn drain(mut s:Desk) needs { std.sys.Fs,measure.GeoMath } {
+fn drain(mut s:Desk,cancel:bool = false) needs { std.sys.Fs,measure.GeoMath,measure.MapMath } {
     let events = std.sync.Channel.unbounded<Progress>()
     let active = std.sync.Atomic.new<u64>(0)
     while s.next.take() is .Some(job) {
-        active.store(job.id,.Release)
+        active.store(if cancel { 0u64 } else { job.id },.Release)
         let id = job.id
         let reply = execute(move job,active,events)
         loop {
@@ -90,26 +90,32 @@ fn drain(mut s:Desk) needs { std.sys.Fs,measure.GeoMath } {
     std.sync.Channel.release(move events)
 }
 
-fn checkpoint(mut s:Desk,dir:str,key:str) needs { std.sys.Fs,ui.WindowHost } {
+fn checkpoint(mut s:Desk,dir:str,key:str) needs { std.sys.Fs,ui.WindowHost,measure.GeoMath,measure.MapMath } {
     if dir == "" { return }
     let r = ui.app.Runner.open_headless<u8,Msg>(.Scale1x)
     defer r.close()
     s.art.clear()
+    let cached:Option<Atlas> = .None
+    s.surface.id = .None
+    s.active.viewer.dirty = true
     for i in 0..4 {
         r.wake_now()
         r.invalidate_all()
         let ok = r.next(mut s,shell,draw,update)
         assert ok
         if i == 0 { artwork(mut r,mut s) }
+        s.sync_surface(mut r,mut cached) catch { _ => assert false }
     }
     let success = false
     let _ = r.with_window(0) { mut sh => success = sh.screenshot(std.path.join(dir,"$key.png")) }
     assert success
+    if s.page == MAP { assert s.surface.id is .Some(_) }
+    s.surface.id = .None
     s.art.clear()
 }
 
 fn run_wizard(task:u8,files:str,dir:str,shots:str)
-        needs { std.sys.Fs,std.sys.Env,measure.GeoMath,ui.WindowHost,std.sys.Stdio } fails { measure.Problem,std.sys.IoError } {
+        needs { std.sys.Fs,std.sys.Env,measure.GeoMath,measure.MapMath,ui.WindowHost,std.sys.Stdio } fails { measure.Problem,std.sys.IoError } {
     let s = Desk { resources:std.os.env("MEASURE_RESOURCES") ?? "",compact:task%2 == 0,dark:task == 4 }
     select_task(mut s,task)
     let protocol = workflow.protocol(task)
@@ -157,11 +163,55 @@ fn run_wizard(task:u8,files:str,dir:str,shots:str)
         if protocol { assert r.data.map.workbook_rows.len() > 0 }
         if task == 1 { assert r.data.summary.frequency_stats.len() == 2 }
     }
+    if task == 3 { independent_exports(mut s)? }
     checkpoint(mut s,shots,"result-$task")
     if task >= 2 {
         activate(mut s,page_key(RESULTS).child("environment").child("inside"))
         assert if s.active.result is .Some(r) { r.indoor } else { false }
     }
+    activate(mut s,page_key(RESULTS).child("intro").child("map"))
+    assert s.page == MAP && s.active.viewer.setup.stage == .Results
+    let top = ui.key("map").child("top")
+    checkpoint(mut s,shots,"map-$task")
+    activate(mut s,top.child("both"))
+    drain(mut s)
+    if s.active.viewer.issue != "" { std.sys.Stdio.eprintln("Overlay $task · ${s.active.viewer.issue}") }
+    assert s.active.viewer.setup.stage == .Both && s.active.same()
+    assert if s.active.viewer.raw is .Some(t) { t.visible.rows.len() > 0 } else { false }
+    if task == 3 || task == 5 {
+        activate(mut s,ui.key("map").child("content").child("canvas").child("layers").child("ref"))
+        drain(mut s)
+        assert s.active.viewer.reference.grid is .Some(_)
+    }
+    checkpoint(mut s,shots,"both-$task")
+    if task == 3 || task == 2 {
+        activate(mut s,top.child("style"))
+        let editor = ui.key("map").child("content").child("appearance")
+        assert s.active.viewer.editing
+        activate(mut s,editor.child("edit").child("drive"))
+        activate(mut s,editor.child("shape-0").child("sym-2"))
+        activate(mut s,editor.child("turn").child("across"))
+        activate(mut s,editor.child("size-0").child("inc"))
+        activate(mut s,editor.child("legend").child("hue-5"),1600.0)
+        activate(mut s,editor.child("swatches").child("ink-12791364"),1600.0)
+        let sym = s.active.viewer.setup.style.raw
+        assert sym.shape == 2 && sym.turn == 2 && sym.width == .Some(13)
+        assert s.active.viewer.color == .Some(5)
+        assert s.active.viewer.setup.style.colors[5] == .Some(0xc32e44)
+        checkpoint(mut s,shots,"shapes-$task")
+        activate(mut s,editor.child("heading").child("done"))
+        assert !s.active.viewer.editing
+    }
+    activate(mut s,top.child("measurements"))
+    drain(mut s)
+    assert s.active.viewer.setup.stage == .Raw
+    activate(mut s,top.child("plus"))
+    assert s.active.viewer.setup.camera.zoom > 1.0
+    activate(mut s,top.child("fit"))
+    assert s.active.viewer.setup.camera.zoom == 1.0
+    activate(mut s,top.child("results"))
+    activate(mut s,top.child("close"))
+    assert s.page == RESULTS && s.current
     activate(mut s,footer_key("output"))
     assert s.page == OUTPUT
     if task == 2 {
@@ -196,6 +246,7 @@ fn run_wizard(task:u8,files:str,dir:str,shots:str)
     activate(mut s,page_key(OUTPUT).child("replace").child("actions").child("yes"))
     drain(mut s)
     assert s.page == RESULTS && s.collisions.len() == 0
+    if s.resources != "" { wizard_pdf(mut s,task,dir,shots)? }
     if protocol {
         s.navigate(FILES)
         activate(mut s,page_key(FILES).child("technology").child("tech-1"))
@@ -205,7 +256,7 @@ fn run_wizard(task:u8,files:str,dir:str,shots:str)
 }
 
 test "all seven native workflows through review, calculation, save and confirmed overwrite" {
-    provide { std.sys.Host, measure.GeoMath, ui.WindowHost } {
+    provide { std.sys.Host, measure.GeoMath, measure.MapMath, ui.WindowHost } {
         let files = std.os.env("MEASURE_FIXTURES") ?? ""
         if files != "" {
             let shots = std.os.env("MEASURE_UI_SHOTS") ?? ""
@@ -220,5 +271,27 @@ test "all seven native workflows through review, calculation, save and confirmed
                 for i in 0..7 { run_wizard(i.to_u8(),files,output,shots)? }
             }
         }
+    }
+}
+
+test "changed headings prompt for a fresh review without an automatic retry loop" {
+    provide { std.sys.Host, measure.GeoMath, measure.MapMath } {
+        let _ = std.r#test.with_temp_dir("review") { dir => {
+            let path = std.path.join(dir,"drive.csv")
+            std.sys.Fs.write_atomic(path,demo_trip())?
+            let s = Desk {}
+            select_task(mut s,workflow.COVERAGE)
+            s.attach(.Main,[path.clone()])
+            drain(mut s)
+            let previous = s.active.e.sources[0].version.clone()
+            std.sys.Fs.write_atomic(path,"${demo_trip()}\n")?
+            s.inspect(true)?
+            drain(mut s)
+            assert s.page == FILES && s.error.contains("zmenili")
+            assert !s.checked && !s.current && s.next is .None && s.active.e.sources[0].version != previous
+            s.inspect(false)?
+            drain(mut s)
+            assert s.page == REVIEW && s.checked && s.error == ""
+        } }?
     }
 }

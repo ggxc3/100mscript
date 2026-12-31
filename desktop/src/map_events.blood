@@ -1,0 +1,257 @@
+namespace desktop
+
+@derive(Copy)
+enum MapToggle { Names,Tunnels,Grid,Shapes,Signal,Sidebar,Style,Highlight,Marks,Inspect }
+
+@derive(Copy)
+enum MapEvent {
+    Stage(Display)
+    Toggle(MapToggle)
+    Reference
+    ClearReference
+    FitGrid
+    Fit
+    Focus
+    Zoom(f64)
+    Wheel { x:f32,y:f32,dx:f32,dy:f32,precise:bool,zoom:bool }
+    Down { x:f32,y:f32 }
+    Motion { x:f32,y:f32 }
+    Up { x:f32,y:f32 }
+    Cancel
+    VisitStep { k:u64,delta:i64 }
+    VisitFocus(u64)
+    Endpoint(u64)
+    ResetPick
+    ConfirmPick
+    Refresh
+    Range(bool)
+    RangeCut(u64)
+    ClearRange
+    Step(i64)
+    File(u64)
+    Network(u64)
+    Indoor(bool)
+    Edit(bool)
+    Shape(u8)
+    Turn(u8)
+    Adjust { key:u8,plus:bool }
+    Restore(u8)
+    Ink(u8)
+    Color(Option<u32>)
+    AllDefaults
+}
+
+fn pointer(move e:ui.InputEvent,dragging:bool) -> ui.Reply<Msg> {
+    let x = e.x
+    let y = e.y
+    match e.kind {
+        .Down { button:.Left,.. } => .Send(.Chart(.Down { x,y })),
+        .Up { button:.Left } => .Send(.Chart(.Up { x,y })),
+        .Move => if dragging { .Send(.Chart(.Motion { x,y })) } else { .Pass },
+        .Cancel => .Send(.Chart(.Cancel)),
+        .Wheel { dx,dy,precise } => .Send(.Chart(.Wheel { x,y,dx,dy,precise,zoom:e.mods.ctrl || e.mods.cmd })),
+        .Key { key:.Left,.. } => .Send(.Chart(.Step(-1))),
+        .Key { key:.Right,.. } => .Send(.Chart(.Step(1))),
+        .Key { key:.Home,.. } => .Send(.Chart(.Fit)),
+        .Key { key:.Up,.. } => .Send(.Chart(.Zoom(1.35))),
+        .Key { key:.Down,.. } => .Send(.Chart(.Zoom(1.0/1.35))),
+        _ => .Pass
+    }
+}
+fn Viewer.pan(mut m:Viewer,v:measure.MapView,x:f32,y:f32,release:bool) -> bool {
+    let .Some(d) = m.drag.take() else { return false }
+    if !d.moved && (std.f32.abs(x-d.start_x) > 3.0 || std.f32.abs(y-d.start_y) > 3.0) { d.moved = true }
+    if d.moved {
+        m.setup.camera.pan(v,x-d.x,y-d.y)
+        d.x = x
+        d.y = y
+        m.dirty = true
+    }
+    if !release { m.drag = .Some(d) }
+    release && !d.moved
+}
+fn Desk.map_toggle(mut s:Desk,k:MapToggle) {
+    match k {
+        .Names => s.active.viewer.setup.names = !s.active.viewer.setup.names,
+        .Grid => s.active.viewer.setup.axes = !s.active.viewer.setup.axes,
+        .Tunnels => s.active.viewer.setup.tunnels = !s.active.viewer.setup.tunnels,
+        .Shapes => s.active.viewer.setup.shapes = !s.active.viewer.setup.shapes,
+        .Signal => s.active.viewer.setup.signal = !s.active.viewer.setup.signal,
+        .Sidebar => s.active.viewer.sidebar = !s.active.viewer.sidebar,
+        .Inspect => {
+            s.active.viewer.inspect_raw = !s.active.viewer.inspect_raw
+            s.active.viewer.reference.selected = .None
+            s.active.reveal()
+        },
+        .Style => {
+            s.active.viewer.editing = !s.active.viewer.editing
+            s.active.viewer.edit_raw = s.active.viewer.inspect_raw
+            s.active.viewer.color = .None
+            s.active.viewer.sidebar = true
+        },
+        .Highlight => s.active.viewer.setup.style.highlight = !s.active.viewer.setup.style.highlight,
+        .Marks => s.active.viewer.setup.style.marks = !s.active.viewer.setup.style.marks
+    }
+}
+
+fn MapSetup.setting(layout:MapSetup,fp:Footprint,scale:f64,raw:bool,key:u8) -> u8 {
+    let sym = if raw { layout.style.raw } else { layout.style.results }
+    match key {
+        0 => {
+            let disk = if raw { layout.raw_stamp() } else { layout.result_stamp(fp,scale) }
+            std.f32.floor(disk.rx*2.0+0.5).to_u8()
+        },
+        1 => sym.height,
+        2 => sym.border,
+        3 => layout.style.line,
+        _ => layout.opacity(fp,scale,false)
+    }
+}
+fn hex_color(rgb:u32) -> str {
+    let digits = "0123456789ABCDEF"
+    let text = "#"
+    for i in 0..6 {
+        let n = ((rgb >> ((5-i)*4).to_u32()) & 15).to_u64()
+        text.push(digits[n..n+1])
+    }
+    text
+}
+fn Viewer.apply_style(mut m:Viewer,e:MapEvent,fp:Footprint,scale:f64,dark:bool) {
+    let st = m.setup.style
+    let sym = if m.edit_raw { st.raw } else { st.results }
+    match e {
+        .Edit(raw) => { m.edit_raw = raw
+            m.color = .None },
+        .Shape(n) => sym.shape = n,
+        .Turn(n) => sym.turn = n,
+        .Adjust { key,plus } => {
+            if key > 4 { return }
+            let shown = m.setup.setting(fp,scale,m.edit_raw,key)
+            let next = measure.map_style_step(key,shown,measure.yes(plus))
+            match key {
+                0 => sym.width = .Some(next), 1 => sym.height = next, 2 => sym.border = next,
+                3 => st.line = next, _ => st.opacity = .Some(next)
+            }
+        },
+        .Restore(k) => { if k == 0 { sym.width = .None } else { st.opacity = .None } },
+        .Ink(key) => { m.color = .Some(key)
+            m.hex = hex_color(st.rgb(key,dark)) },
+        .Color(rgb) => {
+            if m.color is .Some(k) { st.colors[k] = rgb
+                m.hex = hex_color(st.rgb(k,dark)) }
+        },
+        .AllDefaults => { m.setup.style = MapStyle {}
+            m.color = .None
+            return },
+        _ => {}
+    }
+    if m.edit_raw { st.raw = sym } else { st.results = sym }
+    m.setup.style = st
+}
+fn Workspace.foot(w:Workspace) -> Footprint {
+    if w.result is .Some(r) { r.foot } else { Footprint {} }
+}
+fn Desk.chart(mut s:Desk,event:MapEvent) fails { measure.Problem } {
+    if s.page != MAP { return }
+    let v = s.viewport()
+    match event {
+        .Down { x,y } => { s.active.viewer.drag = .Some(Drag { x,y,start_x:x,start_y:y })
+            return },
+        .Motion { x,y } => { let _ = s.active.viewer.pan(v,x,y,false)
+            return },
+        .Up { x,y } => {
+            if s.active.viewer.pan(v,x,y,true) { s.projection = .Some(.Hit { x,y }) }
+            return
+        },
+        .Cancel => { s.active.viewer.drag = .None
+            return },
+        .Stage(d) => {
+            if d == s.active.viewer.setup.stage { return }
+            if d != .Raw && !s.active.has_plot() { return }
+            s.active.viewer.editing = false
+            s.display(d)
+        },
+        .Toggle(t) => s.map_toggle(t),
+        .Reference => s.reference()?,
+        .ClearReference => s.active.viewer.reference.selected = .None,
+        .FitGrid => {
+            let area = s.active.viewer.reference.extent()
+            if measure.map_valid(area) { s.active.viewer.setup.camera = fitted(area)
+                s.active.viewer.setup.camera.moved = true }
+        },
+        .Fit => s.active.fit(),
+        .Focus => { if s.focus_point() is .Some(xy) { s.active.viewer.setup.camera.focus(xy) } },
+        .Zoom(factor) => {
+            if factor > 1.0 && s.focus_point() is .Some(point) { s.active.viewer.setup.camera.focus(point) }
+            s.active.viewer.setup.camera.magnify(v,v.ox,v.oy,factor)
+        },
+        .Wheel { x,y,dx,dy,precise,zoom } => {
+            if precise && !zoom { s.active.viewer.setup.camera.pan(v,-dx,-dy) }
+            else {
+                let t = 1.0+std.f64.clamp(std.f32.abs(dy).to_f64()*0.008,0.015,2.0)
+                if dy != 0.0 { s.active.viewer.setup.camera.magnify(v,x,y,if dy > 0.0 { 1.0/t } else { t }) }
+            }
+        },
+        .Range(first) => s.range(first),
+        .RangeCut(file) => s.range_cut(file)?,
+        .ClearRange => s.active.viewer.range_start = .None,
+        .Step(delta) => {
+            if s.time_pick {
+                if s.active.viewer.raw is .Some(t) { s.picker.step(t,delta) }
+            } else { s.active.step_point(delta) }
+        },
+        .VisitStep { k,delta } => {
+            if s.active.viewer.raw is .Some(t) {
+                s.picker.next = if s.picker.last.list.len() == 0 { 1 } else { k }
+                s.picker.step(t,delta)
+            }
+        },
+        .VisitFocus(k) => {
+            if s.active.viewer.raw is .Some(t) && s.picker.boundary(k) is .Some(h) && h.row < t.visible.rows.len() {
+                let pt = fix_xy(t.visible_at(h.row))
+                s.active.viewer.setup.camera.focus(pt)
+            }
+        },
+        .Endpoint(k) => { if k < 2 {
+            s.picker.manual()
+            s.picker.next = k
+            s.picker.problem = "" } },
+        .ResetPick => s.picker = Picker {},
+        .ConfirmPick => s.projection = .Some(.Apply),
+        .Refresh => {
+            s.picker = Picker {}
+            if s.return_map.take() is .Some(prior) {
+                let before = prior
+                before.scene.file = ALL
+                before.scene.carrier = ALL
+                before.selected = 0
+                if before.scene.layout.stage == .Both {
+                    before.scene.layout.stage = .Results
+                    before.inspect_raw = false
+                }
+                s.return_map = .Some(before)
+            }
+            s.active.viewer.raw = .None
+            s.active.viewer.reference = Reference {}
+            s.active.viewer.setup.stage = .Raw
+            s.reload(true)
+        },
+        .File(k) => { if s.time_pick { s.picker = Picker {} }
+            if s.active.viewer.raw is .Some(t) {
+            let carrier = if k < t.files.len() && !t.files[k].networks.contains(t.carrier) { ALL } else { t.carrier }
+            s.active.filter_raw(k,carrier)
+        } },
+        .Network(k) => { if s.time_pick { s.picker = Picker {} }
+            if s.active.viewer.raw is .Some(t) { let index = t.file
+            s.active.filter_raw(index,k) } },
+        .Indoor(inside) => { s.active.viewer.inspect_raw = false
+            s.active.viewer.reference.selected = .None
+            if s.active.result.take() is .Some(r) { r.indoor = inside
+            s.active.result = .Some(move r) } },
+        e => {
+            let fp = s.active.foot()
+            s.active.viewer.apply_style(e,fp,v.scale,s.dark)
+        }
+    }
+    s.active.viewer.dirty = true
+}

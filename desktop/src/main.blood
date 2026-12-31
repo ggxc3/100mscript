@@ -8,7 +8,7 @@ fn shell(s:Desk,mut sh:ui.app.Shell<u8,Msg>) {
     sh.window_with(0,"100mscript",spec)
     sh.on_close(.Close)
     sh.on_quit(.Close)
-    if s.art.len() == 0 || s.requested is .Some(_) || s.busy is .Some(_) { sh.every("events",std.time.millis(25),.Tick) }
+    if s.art.len() == 0 || s.projection is .Some(_) || s.requested is .Some(_) || s.busy is .Some(_) { sh.every("events",std.time.millis(25),.Tick) }
     else if s.notice != "" { sh.every("dismiss",std.time.millis(250),.Tick) }
 }
 
@@ -39,13 +39,14 @@ fn artwork(mut r:ui.app.Runner<u8,Msg>,mut s:Desk) needs { std.sys.Fs,ui.WindowH
 
 fn run(mut s:Desk,shot:str,jobs:std.sync.Channel<Job>,out:std.sync.Channel<Completed>,
        events:std.sync.Channel<Progress>,active:std.sync.Atomic<u64>) -> u8
-        needs { std.sys.Fs,std.sys.Clock,std.sys.Stdio,ui.WindowHost,ui.desktop.DesktopSys } {
+        needs { std.sys.Fs,std.sys.Clock,std.sys.Stdio,ui.WindowHost,ui.desktop.DesktopSys,measure.GeoMath,measure.MapMath } {
     let headless = shot != ""
     let r = if headless { ui.app.Runner.open_headless<u8,Msg>(.Scale1x) } else { ui.app.Runner.open<u8,Msg>() }
     defer r.close()
     r.set_quit_policy(.Ask)
     let opened = false
     let frames = 0u64
+    let atlas:Option<Atlas> = .None
     while r.next(mut s,shell,draw,update) {
         if r.has_open_error(0) { return 2 }
         if !opened {
@@ -59,6 +60,8 @@ fn run(mut s:Desk,shot:str,jobs:std.sync.Channel<Job>,out:std.sync.Channel<Compl
         }
         if s.notice_until == s.clock+3500000000 { s.notice_until = now+3500000000 }
         s.clock = now
+        if s.map_requests(atlas) { r.invalidate_all()
+            r.wake_now() }
         if s.requested.take() is .Some(req) {
             provide { ui.desktop.Host.Live } {
                 s.intent(move req,mut r) catch { e => s.problem(e.message) }
@@ -69,6 +72,12 @@ fn run(mut s:Desk,shot:str,jobs:std.sync.Channel<Job>,out:std.sync.Channel<Compl
         if s.pump(jobs,out,events,active) { r.invalidate_all()
             r.wake_now()
             frames = 0 }
+        s.sync_surface(mut r,mut atlas) catch { e => {
+            s.problem(e.message)
+            s.active.viewer.sidebar = true
+            r.invalidate_all()
+            r.wake_now()
+        } }
         if headless && s.busy is .None {
             if frames >= 3 {
                 let success = false
@@ -87,7 +96,7 @@ fn run(mut s:Desk,shot:str,jobs:std.sync.Channel<Job>,out:std.sync.Channel<Compl
 }
 
 fn desktop_app(args:[str]) -> u8
-        needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Stdio,std.sys.Clock,std.tasks.Tasks,ui.WindowHost,measure.GeoMath,ui.desktop.DesktopSys } {
+        needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Stdio,std.sys.Clock,std.tasks.Tasks,ui.WindowHost,measure.GeoMath,measure.MapMath,ui.desktop.DesktopSys } {
     let shot = ""
     let s = Desk {}
     s.clock = std.sys.Clock.now()
@@ -139,7 +148,7 @@ fn desktop_app(args:[str]) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, measure.GeoMath, std.tasks.PoolTasks, ui.WindowHost,ui.desktop.DesktopSys } {
+    provide { std.sys.Host, measure.GeoMath, measure.MapMath, std.tasks.PoolTasks, ui.WindowHost,ui.desktop.DesktopSys } {
         desktop_app(std.os.args())
     }
 }
