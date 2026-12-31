@@ -63,14 +63,17 @@ def output(case, local):
     if "referenceRounding" not in case:
         return
     info = case["referenceRounding"]
-    assert case["name"] == "CSV NSA" and info["changes"]
+    assert case["name"] in ("CSV NSA", "CSV LTE + NR") and info["changes"]
+    frequencies = case["name"] == "CSV LTE + NR"
     assert info["webFiles"][0] != result["files"][0]
     assert info["webFiles"][1:] == result["files"][1:]
-    digits = {"Longitude": 8, "Latitude": 8, "X_SJTSK": 3, "Y_SJTSK": 3}
+    digits = ({"Usek_longitude": 6, "Usek_latitude": 6} if frequencies
+              else {"Longitude": 8, "Latitude": 8, "X_SJTSK": 3, "Y_SJTSK": 3})
+    header = 2 if frequencies else 1
     seen = set()
     for change in info["changes"]:
         key = change["row"], change["field"]
-        assert key not in seen and 2 <= key[0] <= result["rows"] + 1
+        assert key not in seen and header < key[0] <= result["rows"] + header
         seen.add(key)
         pattern = r"-?\d+\.\d{%d}" % digits[key[1]]
         a, b = change["desktop"], change["web"]
