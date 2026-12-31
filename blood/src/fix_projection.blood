@@ -1,0 +1,102 @@
+namespace measure
+
+// Only equal GPS fixes can share a projection. Rounding for the key could
+// move an observation across the boundary of a cell. Data lives no longer
+// than one reader and is never part of the browser's offline map cache.
+const RECENT_FIXES: u64 = 16384
+
+struct RecentFixes<V> {
+    entries: cache.Lru<(u64,u64),V>
+    probe: u64
+    bypass: u64
+}
+
+fn RecentFixes.new<V>() -> RecentFixes<V> fails { Problem } {
+    let entries = cache.Lru.new<(u64,u64),V>(RECENT_FIXES) ?? fail Problem { message:"Chyba pri príprave mapy." }
+    RecentFixes<V> { entries,probe:RECENT_FIXES,bypass:0 }
+}
+
+// Scanners often record several cells at a single GPS fix. On routes with
+// a new fix every row, stop paying the lookup cost and periodically probe
+// again, e.g. after entering a tunnel or stopping at a measurement site.
+fn RecentFixes.get<V:Clone>(mut f:RecentFixes<V>,key:(u64,u64)) -> Option<V> {
+    if f.bypass > 0 { f.bypass -= 1 }
+    if f.bypass > 0 { return .None }
+    if f.probe == 0 {
+        f.probe = RECENT_FIXES
+        let hits = f.entries.stats().hits
+        f.entries.reset_stats()
+        if hits < RECENT_FIXES/16 {
+            f.bypass = RECENT_FIXES*4
+            return .None
+        }
+    }
+    f.probe -= 1
+    f.entries.get(key)
+}
+
+fn RecentFixes.put<V>(mut f:RecentFixes<V>,key:(u64,u64),move value:V) {
+    if f.bypass == 0 { let _ = f.entries.put(key,move value) }
+}
+
+struct FixProjection {
+    params: Krovak
+    recent: RecentFixes<(f64,f64)>
+}
+
+fn FixProjection.new() -> FixProjection needs { GeoMath } fails { Problem } {
+    FixProjection { params:krovak(),recent:RecentFixes.new<(f64,f64)>()? }
+}
+
+fn FixProjection.at(mut p:FixProjection,x:f64,y:f64) -> (f64,f64) needs { GeoMath } {
+    let key = (x.to_bits(),y.to_bits())
+    if p.recent.get(key) is .Some(xy) { return xy }
+    let xy = sjtsk(p.params,x,y)
+    p.recent.put(key,xy)
+    xy
+}
+
+// During an export each immutable cell has just one output position.
+// Its stable slot works for any ordering of networks, channels and gaps.
+struct CellProjection {
+    params: Krovak
+    gps: Vec<Option<(f64,f64)>>
+}
+
+fn CellProjection.new(ds:Dataset) -> CellProjection needs { GeoMath } {
+    let empty:Option<(f64,f64)> = .None
+    CellProjection { params:krovak(),gps:Vec.filled(ds.points.len(),empty) }
+}
+
+fn CellProjection.at(mut p:CellProjection,slot:u64,x:f64,y:f64) -> (f64,f64) needs { GeoMath } {
+    if p.gps[slot] is .Some(gps) { return gps }
+    let gps = wgs84(p.params,x,y)
+    p.gps[slot] = .Some(gps)
+    gps
+}
+
+test "nearby fixes keep distinct entries and revisiting a fix retains exact coordinates" {
+    provide { GeoMath } {
+        let proj = FixProjection.new()?
+        let xy = proj.at(17.1,48.14)
+        let next = proj.at(17.100000001,48.14)
+        assert xy != next
+        assert proj.recent.entries.len() == 2 && proj.at(17.1,48.14) == xy
+        assert proj.recent.entries.stats().hits == 1
+        assert next == sjtsk(proj.params,17.100000001,48.14)
+    }
+}
+
+test "unique fixes bypass the index temporarily and then resume detecting duplicates" {
+    let recent = RecentFixes.new<u32>()?
+    for i in 0..RECENT_FIXES {
+        assert recent.get((i,1)) is .None
+        recent.put((i,1),i.to_u32())
+    }
+    assert recent.get((1,1)) is .None
+    recent.put((1,1),99)
+    assert recent.bypass > 0
+    for _ in 1..recent.bypass { assert recent.get((1,1)) is .None }
+    assert recent.get((1,1)) == .Some(1)
+    assert recent.bypass == 0
+}

@@ -9,6 +9,15 @@ struct Grid {
     cells:Vec<GridCell>, slots:Vec<u32>, labels:Vec<Vec<str>>, members:Vec<u8>
 }
 
+fn Grid.slot(g:Grid,lon:f64,lat:f64) -> u32 needs { GeoMath } {
+    let (e,n) = grid_quantize(lon,lat)
+    grid_match(g.cells,g.slots,e,n)
+}
+
+fn Grid.accepts(g:Grid,slot:u32) -> bool {
+    slot != 0 && g.members[g.cells[slot.to_u64()-1].metadata.to_u64()] != 0
+}
+
 struct GridHeader {
     names:Vec<str>, fields:[u64;4], labels:[u64;5]
 }
@@ -174,11 +183,9 @@ fn load_reference(path:str,code:str) -> ReferenceGrid needs { Files,GeoMath } fa
 
 pub fn ReferenceGrid.at(g:ReferenceGrid,x:f64,y:f64) -> Option<GridHit> needs { GeoMath } {
     let (lon,lat) = wgs84(krovak(),x,y)
-    let points = [GridSample { lon,lat,row:0,index:0,reject:0 }]
-    let last = NO_COLUMN
-    grid_match_samples(g.grid.cells,g.grid.slots,g.grid.members,mut points,mut last)
-    if points[0].index == 0 { return .None }
-    let cell = g.grid.cells[points[0].index.to_u64()-1]
+    let slot = g.grid.slot(lon,lat)
+    if !g.grid.accepts(slot) { return .None }
+    let cell = g.grid.cells[slot.to_u64()-1]
     let xy = [0.0f64;8]
     grid_outline(cell.east,cell.north,mut xy)
     return .Some(GridHit { id:cell.id,code:g.grid.labels[cell.metadata.to_u64()][1].clone(),center:[cell.east,cell.north],

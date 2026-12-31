@@ -202,7 +202,7 @@ pub struct LegacyMarker {
 }
 // "Original" refers only to the winning measurement. Generated square
 // cells have no observation of their own and always use their center.
-pub fn legacy_marker(map: Krovak, report: LegacyReport, area: LegacyArea, size: f64,
+fn legacy_marker(mut map: CellProjection, slot: u64, report: LegacyReport, area: LegacyArea, size: f64,
                      gap: u8, mut point: LegacyMarker) needs { GeoMath } {
     point.raw = 0
     if gap == 0 && report.original != 0 {
@@ -216,7 +216,7 @@ pub fn legacy_marker(map: Krovak, report: LegacyReport, area: LegacyArea, size: 
         point.x = point.cell_x
         point.y = point.cell_y
     }
-    let (lon,lat) = wgs84(map,point.x,point.y)
+    let (lon,lat) = map.at(slot,point.x,point.y)
     point.lon = lon
     point.lat = lat
 }

@@ -96,7 +96,7 @@ fn Dataset.cut(mut ds: Dataset, c: Config, cuts: [Interval], mut out: Summary) {
     out.excluded_measurements = before-ds.samples.len()
 }
 
-fn Dataset.orient_map(mut ds: Dataset, c: Config, cuts: [Interval]) needs { GeoMath } {
+fn Dataset.orient_map(mut ds: Dataset, c: Config, cuts: [Interval]) needs { GeoMath } fails { Problem } {
     let task = task_of(c)
     if task == JOB_POINTS { return }
     let tracks = Vec.filled(ds.table.schemas.len(),Vec.new<u64>())
@@ -107,13 +107,16 @@ fn Dataset.orient_map(mut ds: Dataset, c: Config, cuts: [Interval]) needs { GeoM
         let n = tracks[file].len()
         if n == 0 || ds.samples[tracks[file][n-1]].index != idx { tracks[file].push(i) }
     }
-    let params = krovak()
+    let params = FixProjection.new()?
     ds.headings = Vec.filled(ds.table.rows.len(),Heading.default())
     for track in tracks {
         let fixes = Vec.with_capacity<Fix>(track.len())
         for j in track {
             let s = ds.samples[j]
-            let point = if task == JOB_AREA { projected(params,s.xy) } else { s.xy }
+            let point = if task == JOB_AREA {
+                let (x,y) = params.at(s.xy.x,s.xy.y)
+                MapXY { x,y }
+            } else { s.xy }
             fixes.push(Fix { x:point.x,y:point.y,time:ds.table.rows[s.index].time,east:0.0f32,north:0.0f32 })
         }
         orient(mut fixes,cuts)
@@ -133,14 +136,14 @@ struct Legacy {
 
 fn legacy_samples(table: Table, paths: [str], c: Config, mut check: Inspection) -> Vec<Sample>
     needs { GeoMath } fails { Problem } {
-    let params = krovak()
+    let params = FixProjection.new()?
     let samples = Vec.with_capacity<Sample>(table.rows.len())
     for i in 0..table.rows.len() {
         let .Some(r) = table.rows.get_view(i) else { continue }
         let m = table.maps[r.source]
         let cols = [m[6],m[0],m[1],m[7]]
         let p = LegacyFix.default()
-        let status = legacy_sample(r.text,r.ends,r.wide,cols,params,c.zone_size_m,mut p)
+        let status = legacy_sample(r.text,r.ends,r.wide,cols,mut params,c.zone_size_m,mut p)
         if status == 0 {
             samples.push(Sample { index:i, datum:i, xy:MapXY { x:p.x,y:p.y }, cell:CellKey { x:p.a,y:p.b },
                 power:p.power,quality:p.quality })

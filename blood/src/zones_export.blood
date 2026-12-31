@@ -2,7 +2,7 @@ namespace measure
 
 struct ZoneExport {
     names:Labels, rows:Vec<LegacyRow>, order:Vec<LegacyChoice>, areas:Vec<LegacyArea>,
-    operators:Vec<LegacyOperator>, totals:LegacyReport, projection:Krovak
+    operators:Vec<LegacyOperator>, totals:LegacyReport
 }
 
 fn zone_export(ds:Dataset,c:Config,nr:u64) -> ZoneExport needs { Files,GeoMath } {
@@ -68,18 +68,19 @@ fn zone_export(ds:Dataset,c:Config,nr:u64) -> ZoneExport needs { Files,GeoMath }
     legacy_plan(rows,labels,text,mut order,mut areas,mut operators,mut totals)
     areas.truncate(totals.sites)
     operators.truncate(totals.networks+totals.extra)
-    ZoneExport { names,rows,order,areas,operators,totals,projection:krovak() }
+    ZoneExport { names,rows,order,areas,operators,totals }
 }
 
-fn ZoneExport.marker(d:ZoneExport, ds:Dataset, size:f64, area:LegacyArea, original:Option<MapXY>) -> LegacyMarker
+fn ZoneExport.marker(d:ZoneExport,mut inverse:CellProjection,ds:Dataset, size:f64, area:LegacyArea, original:Option<MapXY>) -> LegacyMarker
     needs { GeoMath } fails { Problem } {
-    let cell = ds.points.get(CellKey { x:area.x,y:area.y }) ?? fail Problem { message:"Chýba poloha zóny." }
+    let slot = ds.points.index_of(CellKey { x:area.x,y:area.y }) ?? fail Problem { message:"Chýba poloha zóny." }
+    let cell = ds.points.values_view()[slot]
     let p = LegacyMarker.default()
     p.cell_x = cell.x
     p.cell_y = cell.y
     if original is .Some(xy) { p.x = xy.x
         p.y = xy.y }
-    legacy_marker(d.projection,d.totals,area,size,yes(original is .None),mut p)
+    legacy_marker(mut inverse,slot,d.totals,area,size,yes(original is .None),mut p)
     p
 }
 
@@ -152,7 +153,7 @@ fn zone_columns(t:Table,nr:u64) -> (Vec<str>,Vec<LegacyColumn>) {
     (header,cols)
 }
 
-fn ZoneExport.measured(d:ZoneExport, ds:Dataset, c:Config, nr:u64, columns:[LegacyColumn],
+fn ZoneExport.measured(d:ZoneExport,mut inverse:CellProjection,ds:Dataset, c:Config, nr:u64, columns:[LegacyColumn],
         mut writer:CsvWriter,mut map:Collector) needs { Files,GeoMath } fails { Problem } {
     let m = ds.table.maps[0]
     for i in 0..d.order.len() {
@@ -162,7 +163,7 @@ fn ZoneExport.measured(d:ZoneExport, ds:Dataset, c:Config, nr:u64, columns:[Lega
         let .Some(r) = ds.table.rows.get_view(s.index) else { continue }
         let v = d.rows[first]
         let area = LegacyArea { x:v.x,y:v.y,head:0 }
-        let point = d.marker(ds,c.zone_size_m,area,.Some(s.xy))?
+        let point = d.marker(mut inverse,ds,c.zone_size_m,area,.Some(s.xy))?
         let mcc = integer_text(r.raw(m[4]))
         let mnc = integer_text(r.raw(m[5]))
         let pci = integer_text(r.raw(m[3]))
@@ -195,7 +196,7 @@ fn ZoneExport.measured(d:ZoneExport, ds:Dataset, c:Config, nr:u64, columns:[Lega
 
 struct GapTemplate { row:u64, mcc:str, mnc:str, pci:str }
 
-fn ZoneExport.gaps(d:ZoneExport, ds:Dataset, c:Config, columns:[LegacyColumn],
+fn ZoneExport.gaps(d:ZoneExport,mut inverse:CellProjection,ds:Dataset, c:Config, columns:[LegacyColumn],
         mut writer:CsvWriter,mut map:Collector) needs { GeoMath } fails { Problem } {
     let totals = d.totals
     if totals.generated == 0 { return }
@@ -223,7 +224,7 @@ fn ZoneExport.gaps(d:ZoneExport, ds:Dataset, c:Config, columns:[LegacyColumn],
             legacy_gaps(d.areas[i..i+1],d.order,templates.len(),yes(manual),mut mask)
             if std.bytes.find_byte_opt(mask,1) is .None { continue }
             let site = d.areas[i]
-            let point = d.marker(ds,c.zone_size_m,site,.None)?
+            let point = d.marker(mut inverse,ds,c.zone_size_m,site,.None)?
             let lat = coord_text(point.lat)
             let lon = coord_text(point.lon)
             for k in 0..templates.len() {
@@ -251,9 +252,10 @@ fn save_zones(ds:Dataset,c:Config,synced:u64,mut out:Summary,mut map:Collector) 
     Files.progress("Export zón",90)
     let w = csv_writer()
     w.line(header,true)
-    d.measured(ds,c,nr,columns,mut w,mut map)?
+    let inverse = CellProjection.new(ds)
+    d.measured(mut inverse,ds,c,nr,columns,mut w,mut map)?
     if d.totals.fill != 0 { Files.progress("Export zón",94) }
-    d.gaps(ds,c,columns,mut w,mut map)?
+    d.gaps(mut inverse,ds,c,columns,mut w,mut map)?
     d.summarize(c,mut out)
     Files.progress("Export štatistík",97)
     let stats = d.stats(c,mut out)

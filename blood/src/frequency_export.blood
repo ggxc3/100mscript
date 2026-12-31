@@ -85,7 +85,7 @@ fn save_frequencies(ds:Dataset,c:Config,rules:[Rule],mut out:Summary,mut map:Col
         sources.push(if map.active && path.starts_with("in/") { std.path.file_name(path) ?? path.clone() } else { path.clone() })
     }
     let spectrum = frequencies(ds,c,mut out)
-    let projection = krovak()
+    let projection = CellProjection.new(ds)
     let files = Vec.new<Vec<u8>>()
     let j = 0u64
     for tech in [0u32,1u32] {
@@ -109,8 +109,9 @@ fn save_frequencies(ds:Dataset,c:Config,rules:[Rule],mut out:Summary,mut map:Col
             let .Some(r) = ds.table.rows.get_view(s.index) else { continue }
             if current != .Some(s.cell) {
                 current = .Some(s.cell)
-                xy = ds.points.get(s.cell) ?? fail Problem { message:"Chýba poloha zóny." }
-                let (x,y) = wgs84(projection,xy.x,xy.y)
+                let slot = ds.points.index_of(s.cell) ?? fail Problem { message:"Chýba poloha zóny." }
+                xy = ds.points.values_view()[slot]
+                let (x,y) = projection.at(slot,xy.x,xy.y)
                 label = s.cell.label(c)
                 lat = coord_text(y)
                 lon = coord_text(x)
@@ -141,7 +142,7 @@ fn save_frequencies(ds:Dataset,c:Config,rules:[Rule],mut out:Summary,mut map:Col
 
 fn finish_legacy(move data:Legacy,p:Plan,mut map:Collector) -> (Summary,Vec<Vec<u8>>)
         needs { Files,GeoMath } fails { Problem } {
-    if map.active { data.ds.orient_map(p.config,p.cuts) }
+    if map.active { data.ds.orient_map(p.config,p.cuts)? }
     if p.flow.frequency != 0 {
         let files = save_frequencies(data.ds,p.config,data.rules,mut data.summary,mut map)?
         data.summary.frequency_5g_file = p.dest[0].clone()

@@ -307,21 +307,13 @@ impl RowSink for TrackReader {
     }
 }
 
-// This cache lives only for one scan. Use the exact bits as keys so a
-// nearby coordinate is never rounded onto another measurement or grid cell.
 fn TrackReader.project(mut t:TrackReader) needs { GeoMath } fails { Problem } {
-    let cacheXY = cache.Lru.new<(u64,u64),(f64,f64)>(16384) ?? fail Problem { message:"Chyba pri príprave mapy." }
-    let proj = krovak()
+    let proj = FixProjection.new()?
     let fixes = Vec.with_capacity<Fix>(t.points.len())
     let count = 0u64
     for i in 0..t.points.len() {
         let pt = t.points[i]
-        let key = (pt.data.lon.to_bits(),pt.data.lat.to_bits())
-        let (x,y) = cacheXY.get(key) ?? {
-            let at = sjtsk(proj,pt.data.lon,pt.data.lat)
-            let _ = cacheXY.put(key,at)
-            at
-        }
+        let (x,y) = proj.at(pt.data.lon,pt.data.lat)
         if !std.f64.is_finite(x) || !std.f64.is_finite(y) {
             t.skipped += 1
             continue

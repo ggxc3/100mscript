@@ -163,8 +163,8 @@ pub struct LegacyFix {
     x: f64, y: f64, a: i64, b: i64, power: f64, quality: f64
 }
 
-pub fn legacy_sample(data: [u8], ends: [u16], wide: [u32], columns: [u64],
-                     map: Krovak, size: f64, mut out: LegacyFix) -> u8 needs { GeoMath } {
+fn legacy_sample(data: [u8], ends: [u16], wide: [u32], columns: [u64],
+                     mut map: FixProjection, size: f64, mut out: LegacyFix) -> u8 needs { GeoMath } {
     out.power = value(field(data,ends,wide,columns[0]))
     if !std.f64.is_finite(out.power) { return 1 }
     let lat = input_trim(field(data,ends,wide,columns[1]))
@@ -175,7 +175,7 @@ pub fn legacy_sample(data: [u8], ends: [u16], wide: [u32], columns: [u64],
     let y = value(lat)
     if !std.f64.is_finite(x) || !std.f64.is_finite(y) { return 4 }
     if std.f64.abs(x) > 180.0 || std.f64.abs(y) > 90.0 { return 5 }
-    let (e,n) = sjtsk(map,x,y)
+    let (e,n) = map.at(x,y)
     if !std.f64.is_finite(e) || !std.f64.is_finite(n) { return 6 }
     out.x = e
     out.y = n

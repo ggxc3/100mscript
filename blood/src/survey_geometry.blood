@@ -96,41 +96,43 @@ fn segment_sites(mut ds:Dataset,p:Plan,mut out:Summary,mut diag:Diagnostics,
     if cursor.empty > 0 { diag.longest_empty_range = .Some([cursor.best_begin,cursor.best_end]) }
 }
 
-fn area_sites(mut ds:Dataset,paths:[str],grid:Grid,mut diag:Diagnostics,mut sites:Map<CellKey,Site>) needs { GeoMath } {
+fn area_sites(mut ds:Dataset,paths:[str],grid:Grid,mut diag:Diagnostics,mut sites:Map<CellKey,Site>) needs { GeoMath } fails { Problem } {
     let last = NO_COLUMN
     let keep = 0u64
     let proj = krovak()
-    let fixes = Vec.with_capacity<GridSample>(4096)
-    let base = 0u64
-    while base < ds.samples.len() {
-        let end = std.num.min(ds.samples.len(),base+4096)
-        fixes.clear()
-        for s in ds.samples[base..end] { fixes.push(GridSample { lon:s.xy.x,lat:s.xy.y,row:s.index,index:0,reject:0 }) }
-        grid_match_samples(grid.cells,grid.slots,grid.members,mut fixes,mut last)
-        for i in 0..fixes.len() {
-            let fix = fixes[i]
-            if fix.index == 0 {
-                if fix.reject == 1 {
-                    let r = ds.table.rows[fix.row]
+    let recent = RecentFixes.new<u32>()?
+    for i in 0..ds.samples.len() {
+        let item = ds.samples[i]
+        let fix = (item.xy.x.to_bits(),item.xy.y.to_bits())
+        let slot = recent.get(fix) ?? {
+            let at = grid.slot(item.xy.x,item.xy.y)
+            recent.put(fix,at)
+            at
+        }
+        // A single scanner row can feed multiple operators. Count each
+        // rejected row once, even when two rows have identical coordinates.
+        if !grid.accepts(slot) {
+            if item.index != last {
+                last = item.index
+                if slot == 0 {
+                    let r = ds.table.rows[item.index]
                     diag.outside_grid += 1
                     diag.note(paths[r.source],r.original,"mimo mriežky UTM 34N")
-                } else if fix.reject == 2 { diag.outside_municipality += 1 }
-                continue
+                } else { diag.outside_municipality += 1 }
             }
-            let cell = grid.cells[fix.index.to_u64()-1]
-            let key = CellKey { x:cell.id.to_i64(),y:0 }
-            if !sites.contains(key) {
-                let (lon,lat) = utm_inverse(cell.east.to_f64(),cell.north.to_f64())
-                let site = gps_site(proj,lon,lat)
-                site.cell = .Some(cell)
-                sites.insert(key,move site)
-            }
-            let item = ds.samples[base+i]
-            item.cell = key
-            ds.samples[keep] = item
-            keep += 1
+            continue
         }
-        base = end
+        let cell = grid.cells[slot.to_u64()-1]
+        let key = CellKey { x:cell.id.to_i64(),y:0 }
+        if !sites.contains(key) {
+            let (lon,lat) = utm_inverse(cell.east.to_f64(),cell.north.to_f64())
+            let site = gps_site(proj,lon,lat)
+            site.cell = .Some(cell)
+            sites.insert(key,move site)
+        }
+        item.cell = key
+        ds.samples[keep] = item
+        keep += 1
     }
     ds.samples.truncate(keep)
 }
@@ -193,29 +195,21 @@ fn station_sites(mut ds:Dataset,paths:[str],radius_m:f64,mut diag:Diagnostics,mu
 }
 
 fn project_survey(mut ds:Dataset,c:Config,line:bool,mut sites:Map<CellKey,Site>) needs { GeoMath } fails { Problem } {
-    let fixes = Vec.with_capacity<SurveyPosition>(2048)
-    let base = 0u64
-    let proj = krovak()
-    while base < ds.samples.len() {
-        let end = std.num.min(base+2048,ds.samples.len())
-        fixes.clear()
-        for s in ds.samples[base..end] { fixes.push(SurveyPosition { x:s.xy.x,y:s.xy.y,a:0,b:0 }) }
-        require(survey_project(mut fixes,c.zone_size_m,yes(line)) != 0,"Chyba transformácie GPS.")?
-        for i in 0..fixes.len() {
-            let p = fixes[i]
-            ds.samples[base+i].xy = MapXY { x:p.x,y:p.y }
-            if line { continue }
-            let k = CellKey { x:p.a,y:p.b }
-            ds.samples[base+i].cell = k
-            if sites.contains(k) { continue }
-            let site = Site.default()
-            site.xy = MapXY { x:p.x,y:p.y }
-            survey_marker(p.a,p.b,c.zone_size_m,yes(c.zone_mode == "original"),mut site.xy.x,mut site.xy.y)
-            let (lon,lat) = wgs84(proj,site.xy.x,site.xy.y)
-            site.gps = MapXY { x:lon,y:lat }
-            sites.insert(k,move site)
-        }
-        base = end
+    let projection = FixProjection.new()?
+    for sample in mut ds.samples {
+        let (x,y) = projection.at(sample.xy.x,sample.xy.y)
+        require(std.f64.is_finite(x) && std.f64.is_finite(y),"Chyba transformácie GPS.")?
+        sample.xy = MapXY { x,y }
+        if line { continue }
+        let k = CellKey { x:survey_cell(x,c.zone_size_m),y:survey_cell(y,c.zone_size_m) }
+        sample.cell = k
+        if sites.contains(k) { continue }
+        let site = Site.default()
+        site.xy = sample.xy
+        survey_marker(k.x,k.y,c.zone_size_m,yes(c.zone_mode == "original"),mut site.xy.x,mut site.xy.y)
+        let (lon,lat) = wgs84(projection.params,site.xy.x,site.xy.y)
+        site.gps = MapXY { x:lon,y:lat }
+        sites.insert(k,move site)
     }
 }
 
@@ -240,13 +234,13 @@ fn locate(mut b:Batch,p:Plan,paths:[str],grid:Grid,mut out:Summary,mut diag:Diag
             b.ds.samples.truncate(keep)
         }
     }
-    if task == JOB_AREA { area_sites(mut b.ds,paths,grid,mut diag,mut sites) }
+    if task == JOB_AREA { area_sites(mut b.ds,paths,grid,mut diag,mut sites)? }
     else if task == JOB_POINTS { station_sites(mut b.ds,paths,p.config.coverage.radius_m,mut diag,mut sites) }
     else {
         project_survey(mut b.ds,p.config,line,mut sites)?
         if line { segment_sites(mut b.ds,p,mut out,mut diag,mut map,mut sites)? }
     }
-    if with_map { b.ds.orient_map(p.config,p.cuts) }
+    if with_map { b.ds.orient_map(p.config,p.cuts)? }
     let cal = calendar()
     for s in b.ds.samples {
         let index = sites.index_of(s.cell) ?? fail Problem { message:"Chýba zóna merania." }

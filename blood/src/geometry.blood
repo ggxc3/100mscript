@@ -105,29 +105,6 @@ fn grid_quantize(lon: f64, lat: f64) -> (i32,i32) needs { GeoMath } {
     (snap(a), snap(b))
 }
 
-@derive(Copy, std.Default)
-pub struct GridSample {
-    lon: f64, lat: f64, row: u64, index: u32, reject: u8
-}
-
-// The same scanner row can feed several operators. Include every accepted
-// measurement, but count a rejected input row only once across batch edges.
-pub fn grid_match_samples(cells: [GridCell], slots: [u32], members: [u8],
-                          mut points: [GridSample], mut last_rejected: u64) needs { GeoMath } {
-    for p in mut points {
-        let (e,n) = grid_quantize(p.lon,p.lat)
-        let slot = grid_match(cells,slots,e,n)
-        p.index = 0
-        p.reject = 0
-        if slot != 0 && members[cells[slot.to_u64()-1].metadata.to_u64()] != 0 {
-            p.index = slot
-        } else if p.row != last_rejected {
-            p.reject = if slot == 0 { 1 } else { 2 }
-            last_rejected = p.row
-        }
-    }
-}
-
 // Transform each UTM corner individually. A 100 m square need not be
 // axis-aligned after projection onto the map's S-JTSK coordinate system.
 fn grid_project(map: Krovak, east: f64, north: f64) -> (f64,f64) needs { GeoMath } {
@@ -297,31 +274,12 @@ pub fn station_zones(mut fixes: [StationSample], mut stations: [Station], radius
     }
 }
 
-@derive(Copy, std.Default)
-pub struct SurveyPosition {
-    x: f64, y: f64, a: i64, b: i64
-}
+// Use floor also for negative S-JTSK coordinates.
 fn survey_cell(x: f64, size: f64) -> i64 {
     let v = std.f64.floor(x/size)
     if v >= 9223372036854775808.0 { return std.i64.MAX }
     if v <= -9223372036854775808.0 { return std.i64.MIN }
     v.to_i64()
-}
-
-// The zone index always uses floor, also for negative S-JTSK coordinates.
-pub fn survey_project(mut points: [SurveyPosition], size: f64, line: u8) -> u8 needs { GeoMath } {
-    let map = krovak()
-    for p in mut points {
-        let (x,y) = sjtsk(map,p.x,p.y)
-        if !std.f64.is_finite(x) || !std.f64.is_finite(y) { return 0 }
-        p.x = x
-        p.y = y
-        if line == 0 {
-            p.a = survey_cell(x,size)
-            p.b = survey_cell(y,size)
-        }
-    }
-    1
 }
 
 // Called once per distinct cell, in acquisition order. Original mode
