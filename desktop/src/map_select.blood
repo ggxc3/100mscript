@@ -105,6 +105,11 @@ fn Desk.display(mut s:Desk,d:Display) {
         return
     }
     if s.busy is .Some(b) && b.stage == .Headers { return }
+    if d == .Raw && s.active.e.sources.len() == 0 {
+        s.active.viewer.raw = .None
+        s.active.fit()
+        return
+    }
     let inputs = s.active.e.tracks()
     let previous = s.active.viewer.raw.take()
     s.begin(.Tracks,"Načítavam polohy meraní",.Tracks { inputs,task:s.active.e.task,tech:s.active.e.tech,previous })

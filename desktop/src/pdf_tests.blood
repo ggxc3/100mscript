@@ -19,6 +19,17 @@ fn wizard_pdf(mut s:Desk,task:u8,dir:str,shots:str)
     let choices = controls.child("maps").child("modes")
     activate(mut s,choices.child("current"))
     assert if s.active.result is .Some(r) { r.pages().len() == 1 } else { false }
+    if task == workflow.COVERAGE {
+        activate(mut s,controls.child("maps").child("counts").child("edit"))
+        assert s.page == MAP
+        activate(mut s,ui.key("map").child("top").child("plus"))
+        activate(mut s,ui.key("map").child("content").child("info").child("accept-pdf"))
+        assert s.page == PDF && s.current
+        assert if s.active.result is .Some(r) {
+            r.pdf.fields.value("place") == "Skúšobná trasa" && r.pages().len() == 1
+                && r.view is .Some(scene) && scene.layout.camera.zoom > 1.0
+        } else { false }
+    }
     activate(mut s,choices.child("none"))
     assert if s.active.result is .Some(r) { r.pages().len() == 0 } else { false }
     activate(mut s,choices.child("tables"))

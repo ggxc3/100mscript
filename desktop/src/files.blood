@@ -147,9 +147,9 @@ fn source_panel(mut v:ui.View<Msg>,s:Desk,p:Palette,r:Role) {
                 if !expanded && loaded { note(mut v,p,base(paths[0])) }
             }
             if selected > 0 { btn(mut v,p,"selected","Odstrániť ($selected)",.Remove { role:r,all:false,one:"" }) }
-            if r == .Main && loaded {
-                button(mut v,p,"reload","Obnoviť",.Plain,.Refresh)
-                btn(mut v,p,"map","Ukázať na mape",.Go(MAP))
+            if r == .Main {
+                if loaded { button(mut v,p,"reload","Obnoviť",.Plain,.Refresh) }
+                btn(mut v,p,"map",if p.small { "Mapa" } else { "Ukázať na mape" },.Go(MAP))
             }
             if loaded && !single && selected == 0 {
                 button(mut v,p,"clear","Vyčistiť",.Plain,.Remove { role:r,all:true,one:"" })
@@ -224,6 +224,12 @@ fn file_page(mut v:ui.View<Msg>,s:Desk,p:Palette) {
     // The radius can be the reason no samples pass the first inspection.
     // Keep it editable before the user has a review or a result.
     if e.mode() == workflow.STATIONS { station_radius(mut v,p,e) }
+    if e.protocol() && s.parked.get_view(workflow.COVERAGE) is .Some(w) && e.accepts_measurements(w.e) {
+        v.row("existing",ui.Box { gap:12.0,align:.Center }) { mut v =>
+            button(mut v,p,"reuse","Prevziať hlavné merania zo zón",if s.locked() { .Off } else { .Button },.UseMeasurements)
+            note(mut v,p,"${w.e.name()} · počet súborov ${w.e.sources.len()}")
+        }
+    }
     for role in e.parts() {
         source_panel(mut v,s,p,role)
         if role == .Main && e.task == workflow.ZONES {

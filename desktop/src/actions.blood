@@ -20,6 +20,7 @@ enum Text {
 }
 enum Msg {
     Report(ReportAction)
+    UseMeasurements
     FocusSetting(ui.Id)
     LeaveInput
     Chart(MapEvent)
@@ -289,6 +290,13 @@ fn Desk.handle(mut s:Desk,move msg:Msg) fails { measure.Problem } {
         .Go(page) => { s.closing = false
             s.navigate(page) },
         .Choose(task) => s.choose(task),
+        .UseMeasurements => {
+            if s.page == FILES && s.parked.get_view(workflow.COVERAGE) is .Some(w)
+                    && s.active.e.accepts_measurements(w.e) {
+                let paths = w.e.main_files()
+                s.attach(.Main,paths)
+            }
+        },
         .Continue => { if s.busy is .None { s.shortcut()? } },
         .Review => { if s.busy is .None { s.inspect(false)? } },
         .Accept => s.accept()?,

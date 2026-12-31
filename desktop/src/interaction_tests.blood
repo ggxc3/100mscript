@@ -117,12 +117,38 @@ fn checkpoint(mut s:Desk,dir:str,key:str) needs { std.sys.Fs,ui.WindowHost,measu
 fn run_wizard(task:u8,files:str,dir:str,shots:str)
         needs { std.sys.Fs,std.sys.Env,measure.GeoMath,measure.MapMath,ui.WindowHost,std.sys.Stdio } fails { measure.Problem,std.sys.IoError } {
     let s = Desk { resources:std.os.env("MEASURE_RESOURCES") ?? "",compact:task%2 == 0,dark:task == 4 }
-    select_task(mut s,task)
     let protocol = workflow.protocol(task)
-    if protocol { activate(mut s,page_key(FILES).child("technology").child("tech-3"))
-        assert s.active.e.tech == measure.NSA }
-    let file = if protocol || task == 1 { "station.sqc" } else { "lte.csv" }
-    s.attach(.Main,[std.path.join(files,file)])
+    let file = std.path.join(files,if protocol || task == 1 { "station.sqc" } else { "lte.csv" })
+    if protocol {
+        select_task(mut s,workflow.COVERAGE)
+        activate(mut s,page_key(FILES).child("technology").child("tech-2"))
+        s.attach(.Main,[file.clone()])
+        drain(mut s)
+        assert s.active.e.tech == measure.SA && s.active.e.sources.len() == 1
+        activate(mut s,footer_key("back"))
+        assert s.page == HOME
+    }
+    select_task(mut s,task)
+    if protocol {
+        activate(mut s,page_key(FILES).child("technology").child("tech-3"))
+        assert s.active.e.tech == measure.NSA
+        checkpoint(mut s,shots,"reuse-$task")
+        activate(mut s,page_key(FILES).child("existing").child("reuse"))
+        assert s.active.e.main_files() == [file.clone()]
+    } else if task == workflow.COVERAGE {
+        let map = page_key(FILES).child("part-main").child("header").child("map")
+        activate(mut s,map)
+        assert s.busy is .None && s.page == MAP && s.active.viewer.issue == ""
+        checkpoint(mut s,shots,"empty-map")
+        activate(mut s,ui.key("map").child("content").child("info").child("add"))
+        assert s.requested is .Some(.Pick(.Main))
+        s.requested = .None
+        s.attach(.Main,[file.clone()])
+        drain(mut s)
+        assert s.page == MAP && s.active.viewer.raw is .Some(t) && t.visible.rows.len() > 0
+        activate(mut s,ui.key("map").child("top").child("close"))
+        assert s.page == FILES && s.active.e.main_files() == [file.clone()]
+    } else { s.attach(.Main,[file.clone()]) }
     if workflow.mode(task) == workflow.AREA { s.attach(.Grid,[std.path.join(files,"grid.csv")]) }
     if protocol {
         let template = if task == workflow.REPORT_AREA { "area.xlsx" } else { "points.xlsx" }
@@ -384,4 +410,39 @@ test "invalid numeric fields focus the right form, including hidden speed and ol
     assert s.active.e.invalid_setting() is .None
     s.edit(.Field("bw1"),"-2")
     assert if s.active.e.invalid_setting() is .Some(field) { field.key == "bw1" } else { false }
+}
+
+test "compatible protocol shortcut borrows ordered sources only, and leaves each job independent" {
+    let s = Desk {}
+    s.choose(workflow.AREA)
+    s.attach(.Main,["b.csv","a.sqc"])
+    s.attach(.Lte,["extra.csv"])
+    s.attach(.Grid,["grid.csv"])
+    s.attach(.Rules,["test.txt"])
+    s.abandon_preview()
+    s.choose(workflow.REPORT_AREA)
+    s.active.e.tech = measure.SA
+    s.handle(.UseMeasurements)?
+    assert s.active.e.sources.len() == 0
+    s.active.e.tech = measure.LTE
+    s.attach(.Template,["report.xlsx"])
+    activate(mut s,page_key(FILES).child("existing").child("reuse"))
+    assert s.active.e.main_files() == ["b.csv","a.sqc"]
+    assert s.active.e.lte.len() == 0 && s.active.e.fields.value("grid") == ""
+    assert s.active.e.fields.value("template") == "report.xlsx"
+    assert s.active.e.filters[workflow.AREA].enabled.len() == 0
+    assert s.busy is .Some(job) && job.stage == .Headers
+    s.abandon_preview()
+    s.handle(.Remove { role:.Main,all:false,one:"b.csv" })?
+    s.abandon_preview()
+    s.handle(.UseMeasurements)?
+    assert s.active.e.main_files() == ["a.sqc"]
+    s.choose(workflow.AREA)
+    assert s.active.e.main_files() == ["b.csv","a.sqc"]
+    assert s.active.e.fields.value("template") == "" && s.active.e.fields.value("grid") == "grid.csv"
+    s.abandon_preview()
+    s.choose(workflow.ZONES)
+    s.choose(workflow.REPORT_STATIONS)
+    s.handle(.UseMeasurements)?
+    assert s.active.e.sources.len() == 0
 }

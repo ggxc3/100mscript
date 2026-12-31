@@ -112,6 +112,15 @@ fn map_panel(mut v:ui.View<Msg>,s:Desk,p:Palette) {
     if s.time_pick { selection_panel(mut v,s,p)
         return }
     let d = m.setup.stage
+    if d == .Raw && s.active.e.sources.len() == 0 {
+        heading(mut v,p,"Mapa meraní")
+        note(mut v,p,"Presuňte na mapu CSV alebo SQC s polohou GPS. Súbor môžete vybrať aj z disku.")
+        button(mut v,p,"add","Vybrať meranie",.Main,.Request(.Pick(.Main)),true)
+        return
+    }
+    if s.parents.len() > 0 && s.parents[s.parents.len()-1] == PDF && s.active.has_plot() {
+        button(mut v,p,"accept-pdf","Použiť mapu v PDF",.Main,.Go(PDF),true)
+    }
     if d != .Raw && s.active.result is .Some(r) {
         heading(mut v,p,if r.task == workflow.FREQUENCIES { "Technológia" } else { "Sieť na mape" })
         result_layers(mut v,p,r)

@@ -26,6 +26,15 @@ fn Role.files(role:Role,e:Editor) -> Vec<str> {
         }
     }
 }
+// Protocols can import the main paths from the separate coverage workspace.
+// LTE companions, filters, templates, preparation and results stay there.
+// The two 5G modes use the same primary NR scanner.
+fn Editor.accepts_measurements(e:Editor,other:Editor) -> bool {
+    e.protocol() && e.sources.len() == 0 && other.coverage() && !other.protocol()
+        && other.sources.len() > 0 && e.tech != measure.GSM
+        && workflow.primary_scanner(TECHS[e.tech]) == workflow.primary_scanner(TECHS[other.tech])
+}
+
 fn Editor.add(mut e:Editor,role:Role,paths:[str]) -> (u64,u64) {
     if (role == .Grid || role == .Template) && paths.len() > 1 { return (0,paths.len()) }
     let old = role.files(e)
