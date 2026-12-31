@@ -92,7 +92,12 @@ fn krovak() -> Krovak needs { GeoMath } {
     let e = std.f64.sqrt(BES_E2)
     let alpha = std.f64.sqrt(1.0 + BES_E2 * sq(sq(GeoMath.cos(lat))) / (1.0 - BES_E2))
     let v = e * GeoMath.sin(lat)
-    let k = half(clipped_asin(GeoMath.sin(lat) / alpha)) / GeoMath.pow(half(lat), alpha) * GeoMath.pow((1.0 + v) / (1.0 - v), alpha * e / 2.0)
+    // The WebAssembly optimizer evaluates this constant with the build
+    // machine's libm. The Linux result is one ULP higher than the original
+    // web release. Preserve that release's binary64 coefficient on all hosts.
+    let k = if std.os.target() is .Wasm { 1.0034191639671803 } else {
+        half(clipped_asin(GeoMath.sin(lat) / alpha)) / GeoMath.pow(half(lat), alpha) * GeoMath.pow((1.0 + v) / (1.0 - v), alpha * e / 2.0)
+    }
     let n = GeoMath.sin(s)
     let r = 0.9999 * (BES_A * std.f64.sqrt(1.0 - BES_E2) / (1.0 - BES_E2 * sq(GeoMath.sin(lat)))) / GeoMath.tan(s) * GeoMath.pow(half(s), n)
     let ad = PI / 2.0 - 1.04216856380474

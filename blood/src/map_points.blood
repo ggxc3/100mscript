@@ -92,7 +92,7 @@ pub fn map_near(mut points: [MapMoment], v: MapView, x: f32, y: f32,
         let p = points[i]
         let (sx,sy) = map_pixel(v,p.x,p.y)
         if !map_on_screen(v,sx,sy) { continue }
-        let d = MapMath.hypotf(x-sx,y-sy)
+        let d = pixel_distance(x-sx,y-sy)
         if d < nearest {
             nearest = d
             found = true
@@ -151,7 +151,7 @@ pub fn map_pick(mut points: [MapProbe], v: MapView, stamp: MapStamp, raw: u8,
         if !map_on_screen(v,sx,sy) { continue }
         let dx = pick.sx-sx
         let dy = pick.sy-sy
-        let distance = MapMath.hypotf(dx,dy)
+        let distance = pixel_distance(dx,dy)
         if distance > pick.reach { continue }
         if distance > 15.0 {
             let st = stamp
@@ -211,8 +211,8 @@ pub fn map_badges(view: MapView, mut badges: [MapBadge]) needs { MapMath } {
                y < view.top+15.0 || y > view.bottom-38.0 ||
                (x >= view.right-56.0 && y <= view.top+46.0) { continue }
             if other.shown != 0 {
-                if i != 0 && MapMath.hypotf(x-other.cx,y-other.cy) <= 30.0 { continue }
-                if MapMath.hypotf(x-other.x,y-other.y) <= 22.0 { continue }
+                if i != 0 && pixel_distance(x-other.cx,y-other.cy) <= 30.0 { continue }
+                if pixel_distance(x-other.x,y-other.y) <= 22.0 { continue }
             }
             badges[i].cx = x
             badges[i].cy = y

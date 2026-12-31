@@ -16,6 +16,15 @@ pub shareable extern service MapMath {
     fn fmod(x: f64, y: f64) -> f64 = "fmod"
 }
 
+// The MSVC import library does not expose a symbol named hypotf.
+// Use Blood's single-precision hypot there. Keep the existing libm path
+// for the other targets so their pixel boundaries stay unchanged.
+@inline
+fn pixel_distance(x:f32,y:f32) -> f32 needs { MapMath } {
+    if std.os.target() is .Windows { return std.f32.hypot(x,y) }
+    MapMath.hypotf(x,y)
+}
+
 fn map_valid(a: MapBox) -> bool { a.x0 <= a.x1 && a.y0 <= a.y1 }
 fn map_in(a: MapBox, x: f64, y: f64) -> bool {
     x >= a.x0 && x <= a.x1 && y >= a.y0 && y <= a.y1
