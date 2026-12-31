@@ -142,7 +142,7 @@ REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 PACKAGE = "http://schemas.openxmlformats.org/package/2006/relationships"
 
 
-def template(points, prefixed=False, changes=None):
+def template(points, prefixed=False, changes=None, extra_merges=()):
     labels = []
     cells = {(40, 14): "=1+1"}
     if points:
@@ -176,7 +176,10 @@ def template(points, prefixed=False, changes=None):
             xml = f'<c t="s" r="{name}"><v>{labels.index(value)}</v></c>'
         rows.setdefault(row, []).append(xml)
     sheet = "".join(f'<row r="{n}">{"".join(row)}</row>' for n, row in rows.items())
-    merges = '' if points else '<mergeCells count="1"><mergeCell ref="C3:E3"/></mergeCells>'
+    ranges = ([] if points else ["C3:E3"]) + list(extra_merges)
+    merges = "".join(f'<mergeCell ref="{span}"/>' for span in ranges)
+    if ranges:
+        merges = f'<mergeCells count="{len(ranges)}">{merges}</mergeCells>'
     office = 'application/vnd.openxmlformats-officedocument.spreadsheetml.'
     types = {'workbook.xml': 'sheet.main', 'sharedStrings.xml': 'sharedStrings',
              'worksheets/sheet1.xml': 'worksheet', 'worksheets/sheet2.xml': 'worksheet'}

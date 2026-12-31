@@ -33,6 +33,7 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
+        python tests/replay.py
         python scripts/audit_coverage.py
         python scripts/audit_zone_outputs.py
         python scripts/audit_exports.py --generated 20 --tracks 15

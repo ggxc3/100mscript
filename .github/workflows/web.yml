@@ -37,6 +37,7 @@ jobs:
       - run: npm --prefix web run build
       - run: python scripts/build.py native
       - run: npm --prefix web test
+      - run: python tests/replay.py --web
       - name: Install system libraries for browser tests
         run: node web/node_modules/playwright-core/cli.js install-deps chromium firefox
       - name: Install Chromium headless shell and Firefox

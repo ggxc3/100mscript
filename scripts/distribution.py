@@ -75,6 +75,7 @@ def source_files(root=ROOT):
         "assets/freemap/freemap-[0-8].zip", "assets/tunely.json", *NOTICES,
         "assets/area.svg", "assets/route.svg", "assets/points.svg", "assets/hills.svg",
         "scripts/*.py", "scripts/package-macos.sh", "scripts/sign.sh", "tests/*.py",
+        "tests/cases/inputs.json", "tests/cases/requests.json", "tests/cases/expected.json",
         "tests/samples/lte.csv", "tests/samples/gsm.csv", "tests/samples/nr.csv", "tests/samples/grid.csv",
         *(f"web/src/**/*.{ext}" for ext in ("ts", "tsx", "css", "js", "mjs")),
         *(f"{folder}/{part}" for folder in PACKAGES for part in ("package.blood", "src/*.blood")),

@@ -27,6 +27,8 @@ class SourcePackage(unittest.TestCase):
                 *(f"scripts/freemap/src/{name}.blood" for name in
                   ("main", "features", "geometry", "mapsforge", "overview", "relief")),
                 "web/src/app.tsx", "web/src/map/map.css", "web/build/app.mjs", "tests/synthetic.py",
+                "tests/replay.py", "tests/variants.py", "tests/cases/inputs.json", "tests/cases/expected.json",
+                "tests/cases/requests.json", "web/tests/replay.mjs",
                 "examples/meranie_lte.csv", "examples/meranie_5g.csv",
                 "examples/pokrytie.json", "examples/zony.json", "examples/frekvencie.json",
                 "examples/AKO_ZACAT.txt",
@@ -36,7 +38,7 @@ class SourcePackage(unittest.TestCase):
                 "filters/old.txt", "filtre_5G/old.txt", "blood/src/example.txt", "web/dist/measure.wasm",
                 "target/benchmarks/none.json", "target/toolchain/local/bin/blood",
                 "examples/meranie_lte_zones.csv", "examples/own.csv", "examples/custom.json",
-                "examples/meranie_lte_zones.xlsx", "docs/private.docx",
+                "examples/meranie_lte_zones.xlsx", "docs/private.docx", "tests/cases/private.json",
                 "assets/freemap/own.zip", "assets/freemap/freemap-private.zip",
                 "assets/freemap/freemapV5-slovakia.osm.map",
                 "assets/other.zip", "assets/other.svg", "assets/icon.old", "docs/private.md", "docs/private.txt",
