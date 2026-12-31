@@ -90,17 +90,6 @@ fn map_hit(st: MapStamp, x: f32, y: f32) -> bool {
     std.f32.abs(u) <= 1.0 && std.f32.abs(v) <= 1.0
 }
 
-pub fn map_hit_symbol(st: MapStamp, x: f32, y: f32) -> u8 {
-    if map_hit(st,x,y) { 1 } else { 0 }
-}
-
-pub fn map_legend(mut st: MapStamp) {
-    let k = 6.5f32/std.f32.max(st.rx,st.ry)
-    st.rx = st.rx*k
-    st.ry = st.ry*k
-    st.border = 0.0
-}
-
 pub fn map_color(text: [u8]) -> u32 {
     let start = if text.len() != 0 && text[0] == 35 { 1u64 } else { 0u64 }
     if text.len() != 6+start { return std.u32.MAX }

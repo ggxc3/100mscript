@@ -271,7 +271,6 @@ test "TXT distinguishes syntax, field errors and malformed range endpoints" {
 fn txt_physical(k: str) -> bool {
     k == "frequency" || k == "freq" || k == "ssref" || k == "frekvenciahz"
 }
-pub fn physical_name(s: [u8]) -> u8 { if txt_physical(col_key(s)) { 1 } else { 0 } }
 
 fn txt_resolve(k: str, keys: [str], mapping: [u64], physical: bool) -> u64 {
     let logical = match k {

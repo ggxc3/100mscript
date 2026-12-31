@@ -153,9 +153,6 @@ fn report_display(tech: u8, combined: u8, indication: u8) -> ReportDisplay {
         combined: if combined == 0 { 0 } else { 1 + derived },
     }
 }
-pub fn report_map(tech: u8, combined: u8, indication: u8, mut display: ReportDisplay) {
-    display = report_display(tech,combined,indication)
-}
 
 fn report_empty() -> ReportCell { ReportCell { payload: 0, kind: 0 } }
 fn report_number(n: u64) -> ReportCell { ReportCell { payload: n, kind: 1 } }

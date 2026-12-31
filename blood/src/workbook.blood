@@ -14,10 +14,6 @@ pub struct SheetSlot {
 @derive(Copy, std.Default)
 pub struct SheetPlan { stations: u64, count: u64, points: u8, tech: u8, db: u8, review: u8 }
 
-const XL_TOWN: u8 = 0
-const XL_DATE: u8 = 1
-const XL_ANTENNA: u8 = 2
-const XL_BUILDING: u8 = 3
 const XL_TOTAL: u8 = 4
 const XL_AREA: u8 = 5
 const XL_FIX: u8 = 6
@@ -342,19 +338,6 @@ fn xl_layout(cells: [SheetCell], bytes: [u8], merged: [SheetMerge], plan: SheetP
     let slots = xl_area(fields,merged,plan.tech,plan.db != 0)?
     xl_validate_area(slots,cells,merged)?
     slots
-}
-pub fn workbook_layout(cells: [SheetCell], bytes: [u8], merged: [SheetMerge], mut plan: SheetPlan,
-                       mut slots: [SheetSlot], mut error: [u8]) -> u64 {
-    plan.count = 0
-    try {
-        let output = xl_layout(cells,bytes,merged,plan)?
-        if output.len() > slots.len() {
-            fail SheetIssue { message: "Príliš veľa zápisov do šablóny." }
-        }
-        for i in 0..output.len() { slots[i] = output[i] }
-        plan.count = output.len()
-        0
-    } catch { SheetIssue { message } => xl_error(message,mut error) }
 }
 
 test "three digit MNC, NSA width, exact Dátum and sparse overlap guards" {

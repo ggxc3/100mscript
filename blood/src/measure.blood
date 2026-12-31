@@ -52,7 +52,7 @@ fn copy_text(s: [u8], mut buf: [u8]) -> u64 {
     n
 }
 
-// Rust's str::trim and split_whitespace follow Unicode White_Space. Keep
+// Use the Unicode White_Space property for both trimming and splitting. Keep
 // interior text intact when trimming names and Excel cells. Collapse runs
 // only in the fields whose existing display format already does so.
 fn trimmed(text: str) -> str {

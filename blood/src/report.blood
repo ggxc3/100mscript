@@ -96,15 +96,6 @@ fn pdf_copy(text: str, mut bytes: [u8]) -> u64 {
     text.len()
 }
 
-// The desktop and the map legend share the same Slovak number formatting.
-pub fn pdf_label(kind: u8, a: u64, b: u64, value: f64, mut bytes: [u8]) -> u64 {
-    let text = if kind == 0 { pdf_count(a) } else if kind == 1 { pdf_decimal(value) } else {
-        let name = pdf_carrier(a,b)
-        if name.is_empty() { "$a/$b" } else { name }
-    }
-    pdf_copy(text,mut bytes)
-}
-
 test "Slovak number, percentage and operator labels" {
     assert pdf_decimal(-108.750) == "−108,75" && pdf_decimal(33.0) == "33"
     assert pdf_decimal(12.125) == "12,12" && pdf_decimal(12.375) == "12,38"

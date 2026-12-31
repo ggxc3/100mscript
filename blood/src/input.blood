@@ -163,19 +163,6 @@ pub fn csv_line(s: [u8], sep: u8, mut text: [u8], mut ends: [u32]) -> u64 {
     read_fields(s,sep,mut text,mut ends)
 }
 
-fn canonical_column(s: [u8], mut text: [u8]) -> u64 {
-    let n = 0u64
-    for c in s {
-        if alpha(c) || (c >= 48 && c <= 57) {
-            text[n] = if c >= 65 && c <= 90 { c + 32 } else { c }
-            n = n + 1
-        }
-    }
-    n
-}
-
-pub fn normalize(s: [u8], mut text: [u8]) -> u64 { canonical_column(s,mut text) }
-
 // Rank known header patterns. A PCI/SS measurement may lack an explicit
 // NR-ARFCN, so signal names are only used after checking channel names.
 fn input_technology(keys: [str]) -> u64 {

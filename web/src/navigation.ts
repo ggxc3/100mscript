@@ -1,5 +1,5 @@
 // Typed host adapter for the same workspace and review state machine used
-// in GPUI. Only numeric identifiers and the dialog stack enter this module.
+// on the desktop. Only numeric identifiers and the dialog stack enter this module.
 import { panel, scratch } from './panel'
 import type { Page, Scope, Task, Tech } from './types'
 

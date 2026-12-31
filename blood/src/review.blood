@@ -40,10 +40,6 @@ pub fn review_sites(sites: u64, count: u64, stations: [i64]) -> i64 {
     if next.to_u64() <= count { next } else { 0 }
 }
 
-pub fn review_sources(ids: [u64], mut counts: [u64]) {
-    for i in ids { counts[i] = counts[i]+1 }
-}
-
 pub fn review_thresholds(p: Thresholds, quality: u8) -> u8 {
     yes(std.f64.is_finite(p.outside) && std.f64.is_finite(p.inside) && (quality == 0 || std.f64.is_finite(p.quality)))
 }
@@ -66,8 +62,4 @@ test "block empty jobs before identifying the first missing station" {
     assert review_sites(2,3,[1i64,3i64]) == 2
     assert review_sites(1,3,[1i64]) == 2
     assert review_sites(8,0,[]) == 0
-    let counts = Vec.filled(3,0u64)
-    review_sources([1u64,0u64],mut counts)
-    review_sources([1u64,1u64],mut counts)
-    assert counts[0] == 1 && counts[1] == 3 && counts[2] == 0
 }

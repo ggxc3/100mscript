@@ -4,26 +4,12 @@ pub fn editor_history(source: u8, target: u8, parents: [u8]) -> i32 {
     workflow.history(source,target,parents,true,true,false)
 }
 
-pub fn editor_step(page: u8) -> u8 { workflow.step(page) }
-
 pub fn editor_back(page: u8, stale: u8) -> u8 {
     workflow.back(page,0,true,stale != 0)
 }
 
-pub fn editor_shortcut(page: u8, current: u8, accepted: u8, blocked: u8, confirmation: u8) -> u8 {
-    workflow.shortcut(page,current != 0,accepted != 0,blocked != 0,confirmation != 0)
-}
-
 pub fn editor_resume(auto: u8, blocked: u8, confirmation: u8) -> u8 {
     yes(workflow.after_check(auto != 0,blocked != 0,confirmation != 0) == 2)
-}
-
-pub fn editor_task(mode: u8, template: u8) -> u8 {
-    workflow.task(mode,template != 0)
-}
-
-pub fn editor_embedded(provided: u64, count: u64, equipped: u64) -> u8 {
-    yes(workflow.use_lte_scanner(true,provided,count,equipped))
 }
 
 pub fn editor_scope(current: u8, manual: u8, suggested: u8) -> u8 {

@@ -4,7 +4,7 @@ namespace measure
 pub struct SinCos { sine: f64, cosine: f64 }
 
 // Use identical platform libm functions when comparing coordinates on the
-// native and WASI targets. No host code implements either map projection.
+// native and WebAssembly targets. No host code implements either map projection.
 pub shareable extern service GeoMath {
     fn apple_pair(x: f64) -> SinCos = "__sincos_stret"
     fn sin(x: f64) -> f64 = "sin"
@@ -143,16 +143,6 @@ fn wgs84(p: Krovak, x: f64, y: f64) -> (f64, f64) needs { GeoMath } {
     (lon, lat)
 }
 
-pub fn projection(mut params: Krovak) needs { GeoMath } {
-    params = krovak()
-}
-
-pub fn project(params: Krovak, x: f64, y: f64, inverse: u8, mut a: f64, mut b: f64) needs { GeoMath } {
-    let p = if inverse == 0 { sjtsk(params, x, y) } else { wgs84(params, x, y) }
-    a = p.0
-    b = p.1
-}
-
 @target(os: "macos")
 test "Darwin projection preserves paired trigonometric rounding on long traces" {
     provide { GeoMath } {
@@ -236,12 +226,6 @@ fn utm_inverse(east: f64, north: f64) -> (f64, f64) needs { GeoMath } {
         phi = GeoMath.atan(GeoMath.sinh(q + e * GeoMath.atanh(e * GeoMath.sin(phi))))
     }
     (21.0 + lon * DEG, phi * DEG)
-}
-
-pub fn utm(x: f64, y: f64, inverse: u8, mut a: f64, mut b: f64) needs { GeoMath } {
-    let p = if inverse == 0 { utm_forward(x, y) } else { utm_inverse(x, y) }
-    a = p.0
-    b = p.1
 }
 
 fn snap(a: f64) -> i32 {

@@ -1,6 +1,6 @@
 namespace panel
 
-// Surface coordinates are CSS pixels. Desktop GPUI additionally rounds its
+// Surface coordinates are CSS pixels. The desktop renderer rounds its
 // view to f32; the canvas and browser hit testing stay in f64 throughout.
 const QUARTER: f64 = 1.5707963267948966
 const RAW: u64 = 12

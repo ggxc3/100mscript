@@ -24,16 +24,6 @@ pub fn map_block(area: MapBox, block: MapBox) -> u8 {
     if map_in(area,block.x0,block.y0) && map_in(area,block.x1,block.y1) { return 2 }
     1
 }
-pub fn map_inside(area: MapBox, points: [MapXY], mut hits: [u16]) -> u64 {
-    let n = 0u64
-    for i in 0..points.len() {
-        let p = points[i]
-        if !map_in(area,p.x,p.y) { continue }
-        hits[n] = i.to_u16()
-        n = n+1
-    }
-    n
-}
 
 pub fn map_print_stream(source: u64, file: u64, technology: [u8], stream: [u8]) -> u8 {
     if file != std.u64.MAX && file != source { return 0 }

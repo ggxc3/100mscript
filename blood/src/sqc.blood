@@ -49,10 +49,6 @@ struct Scanner {
     ready: bool = false
 }
 
-pub fn scanner_open(device: u16) -> u64 { std.hot.box_new(Scanner { device }) }
-
-pub fn scanner_close(handle: u64) { std.hot.box_drop<Scanner>(handle) }
-
 fn moment(ms: u32, pos: u64) -> u64 { (ms.to_u64() << 32) | pos }
 fn scanner_bucket(id: u32) -> u32 { (id%17)*11%17 }
 
@@ -113,13 +109,12 @@ fn read_network(mut s: Scanner, b: [u8], at: u64, hz: u64, nr: bool) fails { Rom
 }
 
 test "SQC state is private to the recording" {
-    let a = scanner_open(LTE_DEVICE)
-    let b = scanner_open(NR_DEVICE)
-    let first = std.hot.with_box<Scanner,u16>(a) { s => s.device }
-    let second = std.hot.with_box<Scanner,u16>(b) { s => s.device }
-    assert first == LTE_DEVICE && second == NR_DEVICE
-    scanner_close(a)
-    scanner_close(b)
+    let a = Scanner { device:LTE_DEVICE }
+    let b = Scanner { device:NR_DEVICE }
+    let id = CellId { hz:806000000,id:7,pci:11 }
+    a.networks.insert(id,OperatorInfo { mcc:231,mnc:1 })
+    assert a.device == LTE_DEVICE && b.device == NR_DEVICE
+    assert a.networks.get_view(id) is .Some(_) && b.networks.get_view(id) is .None
 }
 
 fn push_frame(mut state: Scanner, b: [u8], pos: u64, mut info: ScannerInfo) needs { GeoMath } fails { RomesError } {
@@ -153,16 +148,6 @@ fn push_frame(mut state: Scanner, b: [u8], pos: u64, mut info: ScannerInfo) need
     } else {
         read_lte(mut state,b,at,hz,kind)?
     }
-}
-
-pub fn scanner_push(handle: u64, b: [u8], pos: u64, mut info: ScannerInfo, mut err: [u8]) -> u64 needs { GeoMath } {
-    let s = std.hot.box_take<Scanner>(handle)
-    let n = try {
-        push_frame(mut s,b,pos,mut info)?
-        0u64
-    } catch { RomesError { message } => copy_text(message,mut err) }
-    std.hot.box_put(handle,move s)
-    n
 }
 
 fn prepare_scans(mut s: Scanner) fails { RomesError } {
@@ -291,13 +276,4 @@ fn read_scans(mut s: Scanner, mut rows: [ScannerRow], mut signal: [i16], mut bat
     }
     batch.done = if s.scan == s.scans.len() {1} else {0}
     batch.progress = if batch.done == 1 {1.0} else {s.scan.to_f64()/s.scans.len().to_f64()}
-}
-pub fn scanner_read(handle: u64, mut rows: [ScannerRow], mut signal: [i16], mut batch: ScannerBatch, mut err: [u8]) -> u64 {
-    let s = std.hot.box_take<Scanner>(handle)
-    let n = try {
-        read_scans(mut s,mut rows,mut signal,mut batch)?
-        0u64
-    } catch { RomesError { message } => copy_text(message,mut err) }
-    std.hot.box_put(handle,move s)
-    n
 }

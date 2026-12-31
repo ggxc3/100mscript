@@ -62,10 +62,6 @@ pub fn editor_operators(data: [u8], mut tokens: [OperatorToken]) -> i64 {
     if n == 0 { -1 } else { n.to_i64() }
 }
 
-pub fn editor_lte(task: u8, tech: u8, report: u8) -> u8 {
-    yes(workflow.needs_lte(workflow.task(task,report != 0),tech,false))
-}
-
 pub fn editor_scanner(task: u8, tech: u8, choice: [u8]) -> u8 {
     if task == JOB_FREQUENCIES {
         let selected = std.text.from_utf8_slice(choice) ?? ""

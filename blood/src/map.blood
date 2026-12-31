@@ -1,7 +1,7 @@
 namespace measure
 
 // Metric world coordinates stay double precision through clipping. Point
-// positions are rounded once into the same f32 pixels used by GPUI and PDF.
+// positions are rounded once into the same f32 pixels used by desktop and PDF.
 @derive(Copy, std.Default)
 pub struct MapXY { x: f64, y: f64 }
 @derive(Copy, std.Default)
@@ -73,10 +73,6 @@ fn map_min_zoom(bounds: MapBox, country: MapBox, width: f64, height: f64, zoom: 
     std.f64.min(1.0,base*zoom/map_view_scale(bounds,width,height,zoom))
 }
 
-pub fn map_can_zoom(bounds: MapBox, country: MapBox, width: f64, height: f64, zoom: f64) -> u8 {
-    if zoom > map_min_zoom(bounds,country,width,height,zoom)*(1.0+1e-10) { 1 } else { 0 }
-}
-
 pub fn map_zoom(bounds: MapBox, country: MapBox, width: f64, height: f64, dx: f64, dy: f64,
                 factor: f64, mut x: f64, mut y: f64, mut zoom: f64) {
     let before = map_view_scale(bounds,width,height,zoom)
@@ -100,11 +96,6 @@ fn map_on_screen(v: MapView, x: f32, y: f32) -> bool {
     x >= v.left && x < v.right && y >= v.top && y < v.bottom
 }
 
-pub fn map_screen(v: MapView, x: f64, y: f64, mut sx: f32, mut sy: f32) {
-    let (a,b) = map_pixel(v,x,y)
-    sx = a
-    sy = b
-}
 pub fn map_world(v: MapView, sx: f32, sy: f32, mut x: f64, mut y: f64) {
     x = v.x+(sx-v.ox).to_f64()/v.scale
     y = v.y-(sy-v.oy).to_f64()/v.scale

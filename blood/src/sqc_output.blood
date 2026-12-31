@@ -15,11 +15,6 @@ fn scanner_schema(nr: bool) -> str {
     }
     labels
 }
-pub fn scanner_schema_bytes(nr: u8, mut text: [u8]) -> u64 {
-    let labels = scanner_schema(nr != 0)
-    if labels.len() > text.len() { return 0 }
-    copy_text(labels,mut text)
-}
 
 test "ROMES output writer positions" {
     let tmp = Vec.filled(32,0u8)

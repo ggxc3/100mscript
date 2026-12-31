@@ -48,9 +48,6 @@ fn select_rule(text: [u8], ends: [u16], wide: [u32], tests: [Predicate], hz: f64
     }
     best
 }
-pub fn choose_rule(text: [u8], ends: [u16], wide: [u32], tests: [Predicate], hz: f64, source_hz: u64) -> u64 {
-    select_rule(text, ends, wide, tests, hz, source_hz)
-}
 
 @derive(Copy, std.Default)
 pub struct Assignment { rule: u64, column: u64, expected: f64 }

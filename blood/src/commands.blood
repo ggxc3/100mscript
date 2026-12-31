@@ -6,7 +6,7 @@ fn slug(t: u8) -> str {
 
 // The host handles platform-specific paths, extension replacement, following
 // symbolic links, file dialogs and atomic renames. Names are identical in
-// WASI, desktop preview, the eventual destination and the CLI.
+// the browser, desktop preview, the eventual destination and the CLI.
 @derive(Copy, std.Default)
 pub struct Filename {
     task: u8, tech: u8, mobile: u8, sqc: u8, db: u8
@@ -30,12 +30,6 @@ fn named_suffix(c: Filename, raw: str, index: u8) -> str {
         tail = if c.sqc == 1 { "${tail}_lte" } else { "${tail}_5g" }
     }
     "${tail}_${ext}.csv"
-}
-
-pub fn filename(c: Filename, raw: [u8], index: u8, mut out: [u8]) -> u64 {
-    let name = named_suffix(c,std.text.from_utf8_slice(raw) ?? "",index)
-    assert name.len() <= out.len()
-    copy_text(name,mut out)
 }
 
 pub fn confirmation(unassigned: u64, invalid: u64, outside: u64, warnings: u64) -> u8 {
@@ -98,8 +92,6 @@ fn editor_number(data: [u8]) -> f64 {
     let x = std.num.parse_f64_bytes(normalized) ?? std.f64.NAN
     if std.f64.is_finite(x) { x } else { std.f64.NAN }
 }
-
-pub fn parse_editor(data: [u8]) -> f64 { editor_number(data) }
 
 test "desktop edited thresholds accept an exponent and a Unicode minus" {
     assert editor_number("−12,45e+1") == -124.5
