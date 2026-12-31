@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { readFileSync } from 'node:fs'
-import { unzipSync } from 'fflate'
+import { unzipSync, zipSync } from 'fflate'
 import { makeRuntime } from '../src/runtime.mjs'
 import {
   root,
@@ -251,6 +251,34 @@ test('Prevent stale reuse after a changed rule, changed recording or multi-radio
     /Zmenil sa vstup/,
   )
   assert.equal(run({ cmd: 'inspect', config: protocol('area'), prepare: true }, inputs).result.prepared, false)
+})
+
+test('SQC headers share bounded reads and no page survives another scan', async () => {
+  const calls = []
+  class Traced extends Uint8Array {
+    subarray(from, to) {
+      calls.push([from, to])
+      return super.subarray(from, to)
+    }
+  }
+  const path = 'in/station.sqc'
+  const run = await makeRuntime(module)
+  const archive = new Traced(inputs[path])
+  const preview = (file) => run({ cmd: 'preview', path }, { [path]: file }).result
+  const scans = preview(archive)
+  assert.equal(scans.length, 2)
+  assert.deepEqual(calls, [[0, archive.length]])
+  calls.length = 0
+  assert.throws(() => preview(new Traced(archive.length)), /SQC/)
+  assert.deepEqual(calls, [[0, archive.length]])
+  // The RSCMD lives between unrelated members, well away from the end
+  // record. The preview should not read the entire archive into RAM.
+  calls.length = 0
+  const members = unzipSync(inputs[path])
+  const padding = new Uint8Array(2 * 1024 * 1024)
+  const large = new Traced(zipSync({ before: padding, ...members, after: padding }, { level: 0 }))
+  assert.deepEqual(preview(large), scans)
+  assert.ok(calls.length <= 4 && calls.every(([a, b]) => b - a <= 65557))
 })
 
 for (const mode of ['area', 'points']) {

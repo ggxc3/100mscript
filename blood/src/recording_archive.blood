@@ -13,11 +13,39 @@ struct RecordingEntry {
     at: u64, compressed: u64, length: u64, crc: u32, method: u16
 }
 
-fn directory(path: str) -> (u64,u64,u64) needs { Files } fails { Problem } {
-    let len = Files.size(path)?
+// A ZIP directory consists of many tiny adjacent fields. Every range
+// request can mean a separate FileReaderSync call in a browser. Reuse a
+// single bounded window for one scan, including the end record already
+// read for ZIP lookup. Large payload blocks still stream directly.
+const DIRECTORY_WINDOW: u64 = 65557
+struct RecordingReader { path:str, length:u64, origin:u64 = 0, page:Vec<u8> = [] }
+
+fn RecordingReader.part(mut file:RecordingReader,at:u64,n:u64) -> Vec<u8> needs { Files } fails { Problem } {
+    require(at <= file.length && n <= file.length-at,BAD_ARCHIVE)?
+    if n == 0 { return [] }
+    if n > DIRECTORY_WINDOW {
+        // The local header may have brought the start of the first frame
+        // into the window. Read only the non-overlapping suffix.
+        let end = file.origin+file.page.len()
+        if at < file.origin || at >= end { return read_part(file.path,at,n)? }
+        let block = Vec.filled(n,0u8)
+        let _ = std.slice.copy_bytes(mut block,file.page[at-file.origin..])
+        Files.read(file.path,end,mut block[end-at..])?
+        return block
+    }
+    if at < file.origin || at+n > file.origin+file.page.len() {
+        file.origin = at
+        file.page = read_part(file.path,at,std.num.min(file.length-at,DIRECTORY_WINDOW))?
+    }
+    let from = at-file.origin
+    file.page[from..from+n].to_vec()
+}
+
+fn directory(mut file:RecordingReader) -> (u64,u64,u64) needs { Files } fails { Problem } {
+    let len = file.length
     require(len >= 22,BAD_ARCHIVE)?
-    let start = len.saturating_sub(65557)
-    let tail = read_part(path,start,len-start)?
+    let start = len.saturating_sub(DIRECTORY_WINDOW)
+    let tail = file.part(start,len-start)?
     let i = tail.len()-22
     loop {
         if std.bytes.load_u32_le(tail,i) == 0x06054b50 && i+22+std.bytes.load_u16_le(tail,i+20).to_u64() == tail.len() { break }
@@ -31,12 +59,12 @@ fn directory(path: str) -> (u64,u64,u64) needs { Files } fails { Problem } {
     let end = start+i
     if count == 65535 || bytes == ZIP_MAX || at == ZIP_MAX {
         require(end >= 76,BAD_ARCHIVE)?
-        let locator = read_part(path,end-20,20)?
+        let locator = file.part(end-20,20)?
         require(std.bytes.load_u32_le(locator,0) == 0x07064b50 && std.bytes.load_u32_le(locator,4) == 0 &&
             std.bytes.load_u32_le(locator,16) == 1,BAD_ARCHIVE)?
         let p = std.bytes.load_u64_le(locator,8)
         require(p <= end-76,BAD_ARCHIVE)?
-        let h = read_part(path,p,56)?
+        let h = file.part(p,56)?
         require(std.bytes.load_u32_le(h,0) == 0x06064b50 && std.bytes.load_u64_le(h,16) == 0 &&
             std.bytes.load_u64_le(h,24) == std.bytes.load_u64_le(h,32),BAD_ARCHIVE)?
         count = std.bytes.load_u64_le(h,32)
@@ -80,21 +108,21 @@ fn large_sizes(extra: [u8], mut entry: RecordingEntry) fails { Problem } {
     fail Problem { message:BAD_ARCHIVE }
 }
 
-fn recording_entry(path: str) -> RecordingEntry needs { Files } fails { Problem } {
-    let (begin,size,count) = directory(path)?
+fn recording_entry(mut file:RecordingReader) -> RecordingEntry needs { Files } fails { Problem } {
+    let (begin,size,count) = directory(mut file)?
     let end = begin+size
     let at = begin
     let found = false
     let e = RecordingEntry.default()
     for _ in 0..count {
         require(46 <= end-at,BAD_ARCHIVE)?
-        let h = read_part(path,at,46)?
+        let h = file.part(at,46)?
         require(std.bytes.load_u32_le(h,0) == 0x02014b50,BAD_ARCHIVE)?
         let name_size = std.bytes.load_u16_le(h,28).to_u64()
         let extra = std.bytes.load_u16_le(h,30).to_u64()
         let step = 46+name_size+extra+std.bytes.load_u16_le(h,32).to_u64()
         require(step <= end-at,BAD_ARCHIVE)?
-        let name = read_part(path,at+46,name_size)?
+        let name = file.part(at+46,name_size)?
         at += step
         if name_size < 7 || !std.bytes.eq_ignore_ascii_case(name,name_size-6,name_size,".rscmd") { continue }
         require(!found,"SQC obsahuje viac záznamov .rscmd. Pre tento formát použite CSV.")?
@@ -106,14 +134,14 @@ fn recording_entry(path: str) -> RecordingEntry needs { Files } fails { Problem 
         e.compressed = std.bytes.load_u32_le(h,20).to_u64()
         e.length = std.bytes.load_u32_le(h,24).to_u64()
         e.crc = std.bytes.load_u32_le(h,16)
-        large_sizes(read_part(path,at-step+46+name_size,extra)?,mut e)?
+        large_sizes(file.part(at-step+46+name_size,extra)?,mut e)?
         require(e.length <= 4294967296,"Záznam v SQC presahuje 4 GiB. Rozdeľte meranie na kratšie časti.")?
         require(e.at <= begin && 30 <= begin-e.at && (e.method != 0 || e.compressed == e.length),BAD_RECORDING)?
-        let local = read_part(path,e.at,30)?
+        let local = file.part(e.at,30)?
         require(std.bytes.load_u32_le(local,0) == 0x04034b50 && std.bytes.load_u16_le(local,6) == flags &&
             std.bytes.load_u16_le(local,8) == e.method && std.bytes.load_u16_le(local,26).to_u64() == name_size,BAD_RECORDING)?
         let prefix = 30+name_size+std.bytes.load_u16_le(local,28).to_u64()
-        require(prefix <= begin-e.at && std.bytes.eq(name,read_part(path,e.at+30,name_size)?),BAD_RECORDING)?
+        require(prefix <= begin-e.at && std.bytes.eq(name,file.part(e.at+30,name_size)?),BAD_RECORDING)?
         e.at += prefix
         require(e.compressed <= begin-e.at,BAD_RECORDING)?
     }
@@ -163,7 +191,8 @@ fn FrameStream.drain(mut stream: FrameStream, mut s: Scanner,mut progress:FilePr
 }
 
 fn scan_frames(path: str, preview: bool, mut s: Scanner,mut progress:FileProgress) -> ScannerInfo needs { Files, GeoMath } fails { Problem } {
-    let entry = recording_entry(path)?
+    let file = RecordingReader { path:path.clone(),length:Files.size(path)? }
+    let entry = recording_entry(mut file)?
     require(entry.length > 0,"SQC neobsahuje záznam ROMES.")?
     let stream = FrameStream { entry, preview, info:ScannerInfo.default() }
     let step = if preview { 16384u64 } else { 262144u64 }
@@ -171,7 +200,7 @@ fn scan_frames(path: str, preview: bool, mut s: Scanner,mut progress:FileProgres
     if entry.method == 0 {
         while at < entry.length {
             let n = std.num.min(step,entry.length-at)
-            let block = read_part(path,entry.at+at,n)?
+            let block = file.part(entry.at+at,n)?
             stream.stored_crc = std.hash.crc32_from(stream.stored_crc,block)
             stream.data.push_bytes(block)
             if stream.drain(mut s,mut progress)? { return stream.info }
@@ -187,7 +216,7 @@ fn scan_frames(path: str, preview: bool, mut s: Scanner,mut progress:FileProgres
         let _ = d.push_bounded(header,step,mut stream.data) ?? fail Problem { message:BAD_RECORDING }
         while at < entry.compressed {
             let n = std.num.min(step,entry.compressed-at)
-            let block = read_part(path,entry.at+at,n)?
+            let block = file.part(entry.at+at,n)?
             let (_,n_out) = d.push_bounded(block,step,mut stream.data) catch { e => fail Problem { message:"$BAD_RECORDING ($e)" } }
             if stream.drain(mut s,mut progress)? { return stream.info }
             let written = n_out
