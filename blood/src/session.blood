@@ -35,10 +35,10 @@ fn dispatch(mut s: Session, q: std.json.Cursor) -> str needs { Files, GeoMath } 
             "null" },
         "inspect" => inspect_request(mut s,q)?,
         "calculate" => calculate_request(mut s,q)?,
-        "layer" | "detail" | "export" | "pdf" => {
+        "layer" | "detail" | "place" | "export" | "pdf" => {
             let .Some(d) = s.done else { fail Problem { message:"Najskôr spustite výpočet." } }
             if op == "pdf" { protocol_pdf(d,q)? }
-            else if op == "export" { d.export_files(q)? } else { d.map.show(d.config,q,op == "detail")? }
+            else if op == "export" { d.export_files(q)? } else { d.map.show(d.config,q,op)? }
         },
         "filter" => std.json.encode(inspect_filter(path)?),
         "interval" => {

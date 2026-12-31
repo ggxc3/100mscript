@@ -231,6 +231,11 @@ export class MapData {
   async detail(index: number) {
     return (await this.result!.engine.request<Marker>({ cmd: 'detail', index: this.index, point: index })).result
   }
+  async findPlace(place: string) {
+    // Keep the CSV identifier as text. It may exceed the exact integer
+    // precision of a JavaScript number. Only the array index comes back.
+    return (await this.result!.engine.request<number>({ cmd: 'place', index: this.index, place })).result
+  }
   async readRaw() {
     if (this.rawData) return this.rawData
     if (this.loadingRaw) return this.loadingRaw

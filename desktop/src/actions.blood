@@ -11,6 +11,7 @@ struct Chooser { title:str, which:Select, options:Vec<str>, current:str, query:s
 
 enum Text {
     Report(str)
+    Place
     Hex
     Field(str)
     Cut { i:u64,k:u8 }
@@ -19,6 +20,7 @@ enum Text {
 }
 enum Msg {
     Report(ReportAction)
+    LeaveInput
     Chart(MapEvent)
     Tick
     Close
@@ -118,6 +120,11 @@ fn Desk.edit(mut s:Desk,move target:Text,value:str) {
                 s.collisions.clear()
                 s.clear_error()
             }
+            return
+        },
+        .Place => {
+            s.active.viewer.place = value.clone()
+            s.active.viewer.place_error = ""
             return
         },
         .Hex => {
@@ -253,7 +260,7 @@ fn Desk.handle(mut s:Desk,move msg:Msg) fails { measure.Problem } {
         return
     }
     match move msg {
-        .Tick | .Cancel | .Pick(_) => {},
+        .Tick | .Cancel | .Pick(_) | .LeaveInput => {},
         .Dismiss => { s.clear_error()
             s.collisions.clear()
             s.notice = "" },
@@ -447,6 +454,9 @@ fn Desk.handle(mut s:Desk,move msg:Msg) fails { measure.Problem } {
 }
 
 fn update(mut s:Desk,move msg:Msg,mut cmds:ui.Cmds<Msg>) {
+    let find = msg is .Chart(.FindPlace)
+    let leave = msg is .LeaveInput
     s.handle(move msg) catch { e => s.problem(e.message) }
+    if leave || (find && s.active.viewer.place_error == "") { cmds.focus(ui.Id.none()) }
     if s.quit { cmds.quit() }
 }

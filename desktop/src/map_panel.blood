@@ -115,6 +115,16 @@ fn map_panel(mut v:ui.View<Msg>,s:Desk,p:Palette) {
     if d != .Raw && s.active.result is .Some(r) {
         heading(mut v,p,if r.task == workflow.FREQUENCIES { "Technológia" } else { "Sieť na mape" })
         result_layers(mut v,p,r)
+        if !r.foot.square() {
+            let title = if r.foot.segments { "Číslo úseku" } else if r.foot.stations() { "Stanovište" } else { "Číslo zóny" }
+            v.row("lookup",ui.Box { gap:8.0,align:.Center }) { mut v =>
+                input(mut v,p,"place",title,m.place,.Place,m.place_error != "")
+                v.on_key(.Enter,ui.Mods {},.Chart(.FindPlace))
+                v.on_key(.Escape,ui.Mods {},.LeaveInput)
+                btn(mut v,p,"find","Nájsť",.Chart(.FindPlace))
+            }
+            warning(mut v,p,m.place_error)
+        }
     }
     if d == .Both {
         v.row("inspect",ui.Box.row(5.0)) { mut v =>

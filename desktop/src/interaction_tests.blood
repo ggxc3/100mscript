@@ -193,6 +193,11 @@ fn run_wizard(task:u8,files:str,dir:str,shots:str)
     assert s.page == MAP && s.active.viewer.setup.stage == .Results
     let top = ui.key("map").child("top")
     checkpoint(mut s,shots,"map-$task")
+    if task == workflow.AREA {
+        lookup_controls(mut s,"42")
+        checkpoint(mut s,shots,"lookup-$task")
+        s.chart(.Step(-1))?
+    }
     activate(mut s,top.child("both"))
     drain(mut s)
     if s.active.viewer.issue != "" { std.sys.Stdio.eprintln("Overlay $task · ${s.active.viewer.issue}") }

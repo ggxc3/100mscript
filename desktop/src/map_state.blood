@@ -129,6 +129,7 @@ fn Reference.extent(ref:Reference) -> measure.MapBox {
     a
 }
 struct Viewer {
+    place:str = "", place_error:str = "",
     raw:Option<Recordings> = .None, reference:Reference = Reference {}, setup:MapSetup = MapSetup {},
     range_start:Option<(u64,i64,i64)> = .None,
     inspect_raw:bool = true, editing:bool = false, edit_raw:bool = true, color:Option<u8> = .None, hex:str = "",

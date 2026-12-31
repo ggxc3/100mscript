@@ -70,7 +70,14 @@ for (const [name, selected] of ['zony', 'pokrytie', 'frekvencie'].flatMap((n) =>
       const x = xy.filter((_, idx) => idx % 15 === 0),
         y = xy.filter((_, idx) => idx % 15 === 1)
       assert.deepEqual(l.extent, [Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y)])
-      assert.equal(run({ cmd: 'detail', index: l.id, point: 0 }).result.coordinates.length, 2)
+      const detail = run({ cmd: 'detail', index: l.id, point: 0 }).result
+      assert.equal(detail.coordinates.length, 2)
+      const locate = (place) => run({ cmd: 'place', index: l.id, place }).result
+      if ((c.zone_mode || 'segments') === 'segments') {
+        assert.equal(locate(String(detail.cell[0])), 0)
+        assert.throws(() => locate('1.5'), /celé číslo/)
+        assert.throws(() => locate('9223372036854775807'), /nenachádza/)
+      } else assert.throws(() => locate('0'), /priamo na mape/)
     }
     const { outputs } = run({ cmd: 'export' })
     assert.equal(outputs.length, 2)
@@ -98,6 +105,13 @@ for (const mode of ['points', 'area']) {
     assert.deepEqual(result.summary.coverage_stats, expected.coverage_stats)
     assert.deepEqual(result.summary.overall_coverage, expected.overall_coverage)
     assert.equal(result.layers.length, mode === 'area' ? 15 : 5)
+    for (const layer of result.layers) {
+      const index = layer.id
+      for (let point = 0; point < layer.size; point++) {
+        const detail = run({ cmd: 'detail', index, point }).result
+        assert.equal(run({ cmd: 'place', index, place: String(detail.cell[0]) }).result, point)
+      }
+    }
     assert.ok(result.rows.length)
     const [xlsx] = run({ cmd: 'export' }).outputs
     const native = unzipSync(readFileSync(sample('result-' + mode + '.xlsx')))

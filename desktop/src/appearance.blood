@@ -35,6 +35,7 @@ fn edit_colors(mut v:ui.View<Msg>,s:Desk,p:Palette) {
     let bad = measure.map_color(measure.trimmed(m.hex)) == std.u32.MAX
     v.row("custom",ui.Box.row(8.0)) { mut v =>
         input(mut v,p,"hex","#RRGGBB",m.hex,.Hex,bad)
+        v.on_key(.Escape,ui.Mods {},.LeaveInput)
         btn(mut v,p,"original","Pôvodná",.Chart(.Color(.None)))
     }
     if bad { warning(mut v,p,"Zadajte šesť znakov farby, napr. #008DA4.") }

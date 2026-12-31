@@ -64,6 +64,7 @@ fn Workspace.change_layer(mut w:Workspace,i:u64) -> bool needs { measure.GeoMath
     w.result = .Some(move r)
     if ok {
         w.viewer.inspect_raw = false
+        w.viewer.place_error = ""
         w.viewer.reference.selected = .None
         w.reveal()
     }
@@ -110,6 +111,8 @@ fn Desk.display(mut s:Desk,d:Display) {
 }
 fn Viewer.stage_defaults(mut v:Viewer,d:Display,keep:bool) {
     v.setup.stage = d
+    v.place = ""
+    v.place_error = ""
     v.drag = .None
     v.reference = Reference {}
     v.color = .None
@@ -177,6 +180,26 @@ fn Desk.reference(mut s:Desk) fails { measure.Problem } {
     }
     if !s.active.viewer.setup.camera.moved { s.active.fit() }
 }
+fn Desk.find_place(mut s:Desk) {
+    if s.time_pick || s.active.viewer.setup.stage == .Raw { return }
+    let .Some(r) = s.active.result.take() else { return }
+    if !r.foot.square() && r.data.map.layers.get_view(r.layer) is .Some(l) {
+        let m = s.active.viewer.place.clone()
+        try {
+            let index = l.find_place(m)?
+            let xy = l.points[index].xy
+            r.selected = index
+            s.active.viewer.inspect_raw = false
+            s.active.viewer.reference.selected = .None
+            s.active.viewer.place = ""
+            s.active.viewer.place_error = ""
+            s.active.viewer.setup.camera.focus(xy)
+            s.notice = ""
+        } catch { e => s.active.viewer.place_error = e.message }
+    }
+    s.active.result = .Some(move r)
+}
+
 fn Workspace.step_point(mut w:Workspace,delta:i64) {
     w.viewer.reference.selected = .None
     if w.viewer.inspect_raw {

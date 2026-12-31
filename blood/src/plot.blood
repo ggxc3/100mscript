@@ -217,10 +217,26 @@ struct PointInfo {
     intervals:Option<Map<str,Vec<i64>>>
 }
 
-fn Collector.show(map:Collector, c:Config, q:std.json.Cursor, detail:bool) -> str needs { Files, GeoMath } fails { Problem } {
+// The visible row number isn't a stable identifier. Areas may have gaps in
+// their IDs and different networks can have different sets of segments.
+pub fn MapLayer.find_place(l:MapLayer,term:str) -> u64 fails { Problem } {
+    let id = std.num.parse_i64(trimmed(term)) ??
+        fail Problem { message:"Zadajte celé číslo miesta podľa výsledného CSV." }
+    let cell = CellKey { x:id,y:0 }
+    std.slice.binary_search_by(l.points,{ m => m.cell.cmp(cell) }) ??
+        fail Problem { message:"Také číslo sa medzi výsledkami vybranej siete nenachádza." }
+}
+
+fn Collector.show(map:Collector, c:Config, q:std.json.Cursor, op:str) -> str needs { Files, GeoMath } fails { Problem } {
     let i = request_field<u64>(q,"index") ?? fail Problem { message:"Vyberte sieť." }
     let .Some(l) = map.layers.get_view(i) else { fail Problem { message:"Neznáma vrstva mapy." } }
-    if !detail { return l.send(c) }
+    if op == "layer" { return l.send(c) }
+    if op == "place" {
+        let mode = c.mode ?? ""
+        require(c.zone_mode == "segments" || mode == "area" || mode == "points",
+            "Štvorcové zóny vyberte priamo na mape.")?
+        return std.json.encode(l.find_place(request_field<str>(q,"place")?)?)
+    }
     let j = request_field<u64>(q,"point") ?? fail Problem { message:"Vyberte bod." }
     require(j < l.points.len(),"Bod sa nenašiel.")?
     let p = l.points[j]

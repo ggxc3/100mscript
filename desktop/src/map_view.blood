@@ -23,8 +23,8 @@ fn map_header(mut v:ui.View<Msg>,s:Desk,p:Palette) {
             label(mut v,"${b.phase} · ${b.percent} %",p.accent,13.0,true)
             btn(mut v,p,"stop","Zrušiť",.Cancel)
         } else {
-            btn(mut v,p,"minus","−",.Chart(.Zoom(1.0/1.6)))
-            btn(mut v,p,"plus","+",.Chart(.Zoom(1.6)))
+            btn(mut v,p,"minus","−",.Chart(.Zoom(0.5)))
+            btn(mut v,p,"plus","+",.Chart(.Zoom(2.0)))
             btn(mut v,p,"fit","Celý výrez",.Chart(.Fit))
             if !s.time_pick { tab(mut v,p,"style","Vzhľad",m.editing,.Chart(.Toggle(.Style))) }
             button(mut v,p,"theme",if s.dark { "☀" } else { "☾" },.Plain,.Theme)
@@ -62,8 +62,12 @@ fn map_view(mut v:ui.View<Msg>,s:Desk,p:Palette) {
     v.col("map",ui.Box { h:.Fill,style:frame }) { mut v =>
         v.key(.Char { ch:'q' },ui.Mods { cmd:true },.Close)
         v.key(.Escape,ui.Mods {},if s.busy is .Some(_) { .Cancel } else { .Back })
-        v.key(.Char { ch:'+' },ui.Mods {},.Chart(.Zoom(1.5)))
-        v.key(.Char { ch:'-' },ui.Mods {},.Chart(.Zoom(1.0/1.5)))
+        v.key(.Char { ch:'+' },ui.Mods {},.Chart(.Zoom(2.0)))
+        v.key(.Char { ch:'+' },ui.Mods { shift:true },.Chart(.Zoom(2.0)))
+        v.key(.Char { ch:'=' },ui.Mods {},.Chart(.Zoom(2.0)))
+        v.key(.Char { ch:'=' },ui.Mods { shift:true },.Chart(.Zoom(2.0)))
+        v.key(.Char { ch:'-' },ui.Mods {},.Chart(.Zoom(0.5)))
+        v.key(.Char { ch:'0' },ui.Mods {},.Chart(.Fit))
         v.key(.Left,ui.Mods {},.Chart(.Step(-1)))
         v.key(.Right,ui.Mods {},.Chart(.Step(1)))
         map_header(mut v,s,p)

@@ -173,6 +173,36 @@ test "native map controls, drag, scroll anchor, reference cells and duplicate po
     }
 }
 
+// Exercise the real key routes, including field focus. A '0' typed into a
+// query must never reset the viewport. Invalid IDs remain editable.
+fn lookup_controls(mut s:Desk,id:str) {
+    let scene = ui.Scene.open<Msg>(2048,990.0,640.0)
+    let sh = ui.FakeShell {}
+    let lookup = ui.key("map").child("content").child("info").child("lookup")
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},test_draw)
+    scene.input_with(mut s,.Key { key:.Char { ch:'=' },mods:ui.Mods {} },test_draw,test_on)
+    assert s.active.viewer.setup.camera.zoom > 1.0
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},test_draw)
+    scene.input_with(mut s,.Focus { id:lookup.child("place") },test_draw,test_on)
+    scene.input_with(mut s,.Key { key:.Char { ch:'0' },mods:ui.Mods {} },test_draw,test_on)
+    assert s.active.viewer.setup.camera.zoom > 1.0
+    s.edit(.Place,"99999999")
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},test_draw)
+    scene.input_with(mut s,.Activate { id:lookup.child("find") },test_draw,test_on)
+    assert s.active.viewer.place == "99999999" && s.active.viewer.place_error.contains("nenachádza")
+    s.edit(.Place,id)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},test_draw)
+    scene.input_with(mut s,.Focus { id:lookup.child("place") },test_draw,test_on)
+    scene.input_with(mut s,.Key { key:.Enter,mods:ui.Mods {} },test_draw,test_on)
+    assert s.active.viewer.place == "" && s.active.viewer.place_error == ""
+    assert if s.active.result is .Some(r) && r.current() is .Some(m) {
+        m.cell.x == (std.num.parse_i64(id) ?? -1) && s.active.viewer.setup.camera.x == m.xy.x
+    } else { false }
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},test_draw)
+    scene.input_with(mut s,.Key { key:.Char { ch:'0' },mods:ui.Mods {} },test_draw,test_on)
+    assert !s.active.viewer.setup.camera.moved
+}
+
 test "native map route anchors and draft times preserve the selected segment, reset on new geometry" {
     provide { std.sys.Host,measure.GeoMath,measure.MapMath } {
         let _ = std.r#test.with_temp_dir("segment-selection") { dir => {
@@ -190,7 +220,7 @@ test "native map route anchors and draft times preserve the selected segment, re
             drain(mut s)
             assert s.page == RESULTS && s.current
             s.navigate(MAP)
-            s.chart(.Step(1))?
+            lookup_controls(mut s,"1")
             s.chart(.Range(true))?
             s.chart(.Step(1))?
             s.chart(.Range(false))?

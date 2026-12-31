@@ -69,6 +69,13 @@
 .map-scroll > .note {
   margin-top: 12px;
 }
+.map-panel .find-place {
+  align-items: flex-end;
+  flex-wrap: nowrap;
+}
+.map-panel .find-place .field {
+  min-width: 0;
+}
 .map-controls,
 .map-status {
   position: absolute;

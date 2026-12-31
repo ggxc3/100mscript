@@ -53,10 +53,10 @@ def render(path, prefix):
 
 
 def verify(before, after, *, reports=False, legacy=False):
-    # The new per-tab update dialog has no counterpart in the old release.
-    # Its three states are validated in the browser integration test itself.
+    # New map search and per-tab update states have no old screen to compare.
+    # Browser tests verify their UI and retain separate captures for review.
     def comparable(folder):
-        return {p.name for p in folder.iterdir() if not (p.is_dir() and p.name == "updates")}
+        return {p.name for p in folder.iterdir() if not (p.is_dir() and p.name in ("updates", "lookup"))}
 
     names = comparable(before)
     if names != comparable(after):
@@ -66,7 +66,7 @@ def verify(before, after, *, reports=False, legacy=False):
         # input takes focus and includes the alert. Test those semantics in
         # Playwright, and keep both screenshots available for human review.
         names.remove("error.png")
-        print("Deliberately changed in the new UI: error.png (focused workbook), updates/ (new dialog)")
+        print("New screens: focused workbook error, update dialog, map lookup.")
     counts = Counter(Path(name).suffix for name in names)
     required = (".pdf",) if reports else (".pdf", ".csv", ".xlsx", ".png")
     if not all(counts[ext] for ext in required):
@@ -76,7 +76,17 @@ def verify(before, after, *, reports=False, legacy=False):
     maps = 0
     for name in sorted(names):
         a, b = before / name, after / name
-        if a.suffix == ".xlsx":
+        if legacy and name == "stations-dark.png":
+            # The search form moves the detail text down in the 350 px side
+            # panel. The map, heading, toolbar, tabs and controls must match.
+            with Image.open(a) as old, Image.open(b) as new:
+                if old.size != new.size:
+                    raise SystemExit("Different station screenshot dimensions")
+                box = ImageChops.difference(old.convert("RGB"), new.convert("RGB")).getbbox()
+                if not box or box[0] < old.width - 350 or box[1] < 180:
+                    raise SystemExit("Unexpected change outside the map detail panel in " + name)
+            print("Station screenshot matches outside the new lookup and shifted details.")
+        elif a.suffix == ".xlsx":
             if sheet(a) != sheet(b):
                 raise SystemExit("Different Excel data, formulas, merges or number formats in " + name)
         elif a.suffix == ".pdf":

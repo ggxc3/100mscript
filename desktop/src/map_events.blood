@@ -11,6 +11,7 @@ enum MapEvent {
     ClearReference
     FitGrid
     Fit
+    FindPlace
     Focus
     Zoom(f64)
     Wheel { x:f32,y:f32,dx:f32,dy:f32,precise:bool,zoom:bool }
@@ -180,6 +181,7 @@ fn Desk.chart(mut s:Desk,event:MapEvent) fails { measure.Problem } {
                 s.active.viewer.setup.camera.moved = true }
         },
         .Fit => s.active.fit(),
+        .FindPlace => s.find_place(),
         .Focus => { if s.focus_point() is .Some(xy) { s.active.viewer.setup.camera.focus(xy) } },
         .Zoom(factor) => {
             if factor > 1.0 && s.focus_point() is .Some(point) { s.active.viewer.setup.camera.focus(point) }

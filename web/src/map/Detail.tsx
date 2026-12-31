@@ -1,8 +1,9 @@
 import { ArrowLeft, ArrowRight, Copy, Crosshair, X } from 'lucide-preact'
+import { useState } from 'preact/hooks'
 import { ui } from '../state'
-import { networkLabel, number } from '../types'
+import { friendly, networkLabel, number } from '../types'
 import type { Marker } from '../types'
-import { Fold, IconButton, Note, Table } from '../components'
+import { Fold, IconButton, Note, Table, Text } from '../components'
 import { PL, RAW, netLabel, outcomes, samePick } from './data'
 import { localTime } from './controller'
 import type { MapController } from './controller'
@@ -212,6 +213,45 @@ function ResultDetails({ c, marker }: { c: MapController; marker: Marker }) {
     </>
   )
 }
+function PlaceSearch({ c }: { c: MapController }) {
+  const [term, setTerm] = useState('')
+  const [error, setError] = useState('')
+  const [waiting, setWaiting] = useState(false)
+  const job = c.m.origin
+  if (c.m.stage === 'raw' || !c.m.active || !(job.segmented || job.area || job.points)) return null
+  const label = job.area ? 'Číslo zóny' : job.points ? 'Stanovište' : 'Číslo úseku'
+  return (
+    <form class="stack" onSubmit={async (e) => {
+      e.preventDefault()
+      if (waiting || c.busy) return
+      const input = e.currentTarget.querySelector('input')
+      setWaiting(true)
+      setError('')
+      try {
+        if (await c.findPlace(term)) {
+          setTerm('')
+          input?.blur()
+        }
+      } catch (reason) {
+        setError(friendly(reason))
+      } finally {
+        setWaiting(false)
+      }
+    }} onKeyDown={(e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.currentTarget.querySelector('input')?.blur()
+      }
+    }}>
+      <div class="row find-place">
+        <Text class="grow" label={label} placeholder="Podľa CSV" value={term}
+          disabled={waiting} set={(v) => { setTerm(v); setError('') }} />
+        <button class="minor" type="submit" disabled={waiting || c.busy}>Nájsť</button>
+      </div>
+      {error && <Note kind="warn">{error}</Note>}
+    </form>
+  )
+}
 export function Detail({ c }: { c: MapController }) {
   const p = c.m.selected,
     g = c.gridCell
@@ -229,6 +269,7 @@ export function Detail({ c }: { c: MapController }) {
           <ArrowRight />
         </IconButton>
       </div>
+      <PlaceSearch c={c} key={c.m.index} />
       {g ? (
         <>
           <h3>Mriežka územia · ID {g.id}</h3>

@@ -296,6 +296,19 @@ export class MapController {
     void this.loadFocus(p)
     this.update()
   }
+  async findPlace(term: string) {
+    if (this.busy || this.cut || !this.scene?.layer || this.m.stage === 'raw') return false
+    const layer = this.m.index
+    const ticket = this.ticket
+    const previous = this.selection
+    const index = await this.m.findPlace(term)
+    if (!this.mounted || this.panel !== 'detail' || ticket !== this.ticket ||
+      previous !== this.selection || this.m.index !== layer || this.scene.layer.id !== layer) return false
+    this.options = []
+    this.choose({ index })
+    this.center()
+    return true
+  }
   center = () => {
     const p = this.m.selected
     if (this.scene && p && this.view) {
@@ -449,6 +462,7 @@ export class MapController {
       ArrowLeft: () => this.move(-1),
       ArrowRight: () => this.move(1),
       '+': () => this.zoom(1.45),
+      '=': () => this.zoom(1.45),
       '-': () => this.zoom(1 / 1.45),
       '0': this.fit,
     }
