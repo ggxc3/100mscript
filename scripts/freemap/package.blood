@@ -4,7 +4,7 @@ Package {
     caps: [.Env, .Stdio, .Fs]
     deps: [
         Dep { name: "measure", allow_ffi: true, caps: [.Fs] },
-        Dep { name: "disk", allow_ffi: true, caps: [.Fs] },
+        Dep { name: "disk", allow_ffi: true, caps: [.Fs, .Stdio] },
         Dep { name: "cartography" },
         Dep { name: "zip", source: .Blood }
     ]

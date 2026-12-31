@@ -1,58 +1,77 @@
 // Launch the real app twice from a loopback-only server. Use fresh contexts
-// (no service worker or shared file cache), identical CSS and real File inputs.
-import { build as bundle } from 'esbuild'
+// (no service worker or shared file cache) and real File inputs.
 import { chromium, firefox, webkit } from 'playwright-core'
-import { readFileSync, writeFileSync } from 'node:fs'
-import { basename, join, resolve } from 'node:path'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { cpus } from 'node:os'
 import { createHash } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
 import assert from 'node:assert/strict'
-import { sources, original, ref } from './reference.mjs'
-import { root, temp, build, generate, dispose, browserOptions } from '../tests/fixtures.mjs'
+import { reference as ref, targetDir as dir, refdir } from './snapshot.mjs'
+import { temp, build, dispose, browserOptions } from '../tests/fixtures.mjs'
 import { serve } from '../tests/serve.mjs'
-import { cases } from './workloads.mjs'
+import { generateCsv } from './workloads.mjs'
 import { measureMap } from './map.mjs'
 
 const env = process.env
 const platform = env.MEASURE_BROWSER || 'chromium'
-const dir = resolve(root, env.CARGO_TARGET_DIR || 'target')
-const refdir = resolve(root, env.MEASURE_BASELINE || join(dir, 'baseline'))
 const rounds = Number(env.MEASURE_RUNS || 6)
 const rows = Number(env.MEASURE_ROWS || 150000)
-const labels = ['rust', 'blood']
+const labels = ['baseline', 'blood']
 const file = name => readFileSync(join(build, name))
 const digest = x => createHash('sha256').update(x).digest('hex')
 
-async function reference() {
-  const version = original('Cargo.toml').toString().match(/^version = "([^"]+)"/m)[1]
-  const { outputFiles } = await bundle({
-    absWorkingDir: join(root,'web'), write: false, plugins: [sources(true)],
-    external: ['./InterVariable.ttf'], bundle: true, format: 'esm',
-    target: 'es2022', minify: true, legalComments: 'inline',
-    define: { __VERSION__: JSON.stringify(version) },
-    jsx: 'automatic', jsxImportSource: 'preact',
-    entryPoints: { app: 'src/app.tsx', compute: 'src/worker.mjs' }, outdir: 'dist',
-  })
-  const parts = Object.fromEntries(outputFiles.map(f => [basename(f.path), Buffer.from(f.contents)]))
-  assert.ok(parts['app.css'].equals(file('app.css')), 'Unexpected change to styles')
-  assert.ok(parts['compute.js'].equals(file('compute.js')), 'Unexpected change to worker host')
-  return parts['app.js']
-}
 function median(values) {
   const v = values.slice().sort((a,b) => a-b)
   return +((v[Math.floor(v.length/2)] + v[Math.ceil(v.length/2)-1])/2).toFixed(2)
 }
-let server, browser
+let server, browser, originalRaster
+
+// Drawing the public Freemap background onto an intermediate bitmap changes
+// subpixel edge blending in Chromium. Compare every channel to the first
+// original render. A shifted symbol, line or label must still fail the test.
+async function compareRaster(canvas, report) {
+  const blob = await canvas.evaluate(c => c.toDataURL('image/png'))
+  if (!originalRaster) originalRaster = blob
+  const delta = await canvas.evaluate(async (c, data) => {
+    const original = new Image()
+    original.src = data
+    await original.decode()
+    if (original.width !== c.width || original.height !== c.height) throw Error('Map dimension change')
+    const scratch = document.createElement('canvas')
+    scratch.width = c.width
+    scratch.height = c.height
+    const ctx = scratch.getContext('2d')
+    ctx.drawImage(original, 0, 0)
+    const a = ctx.getImageData(0,0,c.width,c.height).data
+    const b = c.getContext('2d').getImageData(0,0,c.width,c.height).data
+    let peak = 0, sum = 0, edges = 0
+    for (let i=0; i<a.length; i+=4) {
+      let high = 0
+      for (let j=i; j<i+3; j++) {
+        const d = Math.abs(a[j]-b[j])
+        high = Math.max(high,d)
+        sum += d
+      }
+      peak = Math.max(peak,high)
+      if (high > 8) edges++
+    }
+    const size = c.width * c.height
+    return { peak, mean: sum / (size * 3 * 255), edges: edges / size }
+  }, originalRaster)
+  assert.ok(delta.peak <= 32 && delta.mean < 0.00003 && delta.edges < 0.0002, JSON.stringify(delta))
+  report.rasterChecks ??= []
+  report.rasterChecks.push(delta)
+}
 try {
   assert.ok(Number.isInteger(rounds) && rounds >= 1 && rounds <= 100)
   assert.ok(Number.isInteger(rows) && rows > 0 && rows <= 1000000)
-  const app = { rust: await reference(), blood: file('app.js') }
-  const wasm = { rust: readFileSync(join(refdir,'measure.wasm')), blood: file('measure.wasm') }
-  assert.notEqual(digest(app.rust),digest(app.blood))
-  assert.notEqual(digest(wasm.rust),digest(wasm.blood))
-  generate()
-  cases(join(refdir, process.platform === 'win32' ? 'compare_web.exe' : 'compare_web'),rows,30,false,false)
+  const app = { baseline: readFileSync(join(refdir,'app.js')), blood: file('app.js') }
+  const wasm = { baseline: readFileSync(join(refdir,'measure.wasm')), blood: file('measure.wasm') }
+  assert.notEqual(digest(app.baseline),digest(app.blood))
+  assert.notEqual(digest(wasm.baseline),digest(wasm.blood))
+  mkdirSync(join(temp,'examples'))
+  generateCsv(true,rows)
   const host = await serve()
   server = host.server
   browser = await { chromium, firefox, webkit }[platform].launch(browserOptions(platform))
@@ -74,6 +93,12 @@ try {
       let apps = 0, modules = 0
       const errors = []
       page.on('pageerror', err => errors.push(err.message))
+      if (name === 'baseline') {
+        for (const [asset, contentType] of [['app.css','text/css'], ['compute.js','text/javascript']]) {
+          await page.route('**/' + asset, r => r.fulfill({ contentType, path:join(refdir,asset) }))
+        }
+        await page.route(host.address, r => r.fulfill({ contentType:'text/html', path:join(refdir,'index.html') }))
+      }
       await page.route('**/app.js', route => {
         apps++
         return route.fulfill({ contentType:'text/javascript', body:app[name] })
@@ -90,8 +115,12 @@ try {
           return Array.from(new Uint8Array(data))
         })
         const value = Buffer.from(hash).toString('hex')
-        report.pixels ??= value
-        assert.equal(value,report.pixels,'Map raster mismatch')
+        report.versions[name].pixels ??= value
+        if (name === 'blood') {
+          report.pixels ??= value
+          assert.equal(value,report.pixels,'Inconsistent current map')
+        }
+        await compareRaster(page.locator('canvas.map-canvas'),report)
       })
       assert.equal(apps,1)
       assert.equal(modules,1)

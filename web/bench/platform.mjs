@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { makeRuntime } from '../src/runtime.mjs'
+import { baselineRuntime } from './snapshot.mjs'
 
 const sha = data => createHash('sha256').update(data).digest('hex')
 
@@ -58,7 +58,7 @@ export async function compareReferenceHosts(work, temp, ref, ext, nativeFiles, w
   const mac = readFileSync(join(temp,config.output_zones_file_path))
   assert.equal(sha(mac),nativeFiles[0], 'Native CLI does not match the timed native engine')
 
-  const run = await makeRuntime(await WebAssembly.compile(readFileSync(join(ref,'measure.wasm'))))
+  const run = await baselineRuntime(await WebAssembly.compile(readFileSync(join(ref,'measure.wasm'))))
   const inputs = Object.fromEntries(work.all.map(path => [path,readFileSync(join(temp,path))]))
   const {result: review} = run({cmd:'inspect',config:work.config,prepare:true}, inputs)
   assert.equal(review.blocked,null)

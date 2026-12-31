@@ -1,0 +1,11 @@
+Package {
+    name: "timing"
+    entry: "timing.main"
+    caps: [.Fs, .Env, .Clock, .Stdio]
+    deps: [
+        Dep { name: "measure", allow_ffi: true, caps: [.Fs] },
+        Dep { name: "disk", allow_ffi: true, caps: [.Fs, .Stdio] },
+        Dep { name: "workflow" },
+        Dep { name: "zip", source: .Blood }
+    ]
+}

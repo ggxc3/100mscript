@@ -27,9 +27,8 @@ const rounds = Number(env.MEASURE_RUNS || 5)
 const target = env.MEASURE_BROWSER || 'chromium'
 const native = resolve(
   root,
-  env.CARGO_TARGET_DIR || 'target',
+  env.MEASURE_TARGET_DIR || 'target',
   'release',
-  'examples',
   process.platform === 'win32' ? 'compare_web.exe' : 'compare_web',
 )
 const file = (p) => join(temp, p)
@@ -43,12 +42,13 @@ try {
   assert.ok(Number.isInteger(csvSize) && csvSize > 0 && csvSize <= 280000)
   assert.ok(Number.isInteger(sqcSize) && sqcSize > 0 && sqcSize <= 250000)
   assert.ok(Number.isInteger(rounds) && rounds >= 1 && rounds <= 100)
-  execFileSync('cargo', ['build', '--locked', '--release', '--no-default-features', '--example', 'compare_web'], {
+  const python = env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3')
+  execFileSync(python, ['scripts/build.py', 'bench'], {
     cwd: root,
     stdio: 'inherit',
   })
   generate()
-  const workloads = cases(native, csvSize, sqcSize)
+  const workloads = cases(csvSize, sqcSize)
   assert.ok(workloads.length)
   const host = await serve()
   server = host.server

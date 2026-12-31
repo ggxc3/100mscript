@@ -2,13 +2,13 @@
 // through the same filter import endpoint as the browser's file picker.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { makeRuntime } from '../src/runtime.mjs'
 import { root } from './reference.mjs'
+import { refdir, baselineRuntime } from './snapshot.mjs'
 
-const baseline = resolve(root, process.env.MEASURE_BASELINE || join(process.env.CARGO_TARGET_DIR || 'target', 'baseline'))
-const runtimes = await Promise.all([baseline, join(root, 'web/dist')].map(async (dir) =>
-  makeRuntime(await WebAssembly.compile(readFileSync(join(dir, 'measure.wasm'))))))
+const runtimes = await Promise.all([refdir, join(root, 'web/dist')].map(async (dir, i) =>
+  (i ? makeRuntime : baselineRuntime)(await WebAssembly.compile(readFileSync(join(dir, 'measure.wasm'))))))
 const path = 'rules/1/Skúšobný.txt'
 let accepted = 0, rejected = 0
 

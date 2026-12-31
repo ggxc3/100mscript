@@ -51,7 +51,7 @@ def render(path, prefix):
     return sorted(prefix.parent.glob(prefix.name + "-*.ppm"))
 
 
-def verify(before, after):
+def verify(before, after, *, reports=False):
     # The new per-tab update dialog has no counterpart in the old release.
     # Its three states are validated in the browser integration test itself.
     def comparable(folder):
@@ -61,7 +61,8 @@ def verify(before, after):
     if names != comparable(after):
         raise SystemExit("Different screenshots or downloads")
     counts = Counter(Path(name).suffix for name in names)
-    if not all(counts[ext] for ext in (".pdf", ".csv", ".xlsx", ".png")):
+    required = (".pdf",) if reports else (".pdf", ".csv", ".xlsx", ".png")
+    if not all(counts[ext] for ext in required):
         raise SystemExit("Incomplete browser comparison")
     worst = 0.0
     pages = 0
@@ -102,9 +103,10 @@ def main():
     parser.add_argument("reference", type=Path)
     parser.add_argument("candidate", type=Path, nargs="?", default=ROOT / "web/dist")
     parser.add_argument("--captures", action="store_true", help="Compare existing capture directories")
+    parser.add_argument("--reports", action="store_true", help="Compare directories containing only synthetic PDFs")
     args = parser.parse_args()
-    if args.captures:
-        verify(args.reference, args.candidate)
+    if args.captures or args.reports:
+        verify(args.reference, args.candidate, reports=args.reports)
         return
     with TemporaryDirectory(prefix="screen-check-", dir=ROOT / "target") as tmp:
         before, after = Path(tmp) / "before", Path(tmp) / "after"

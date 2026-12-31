@@ -1,20 +1,5 @@
 namespace native
 
-layer Local(verbose:bool): measure.Files needs { std.sys.Fs, std.sys.Stdio } {
-    fn size(path: str) -> u64 fails { measure.Problem } { disk.metadata(path)?.len }
-    fn identity(path: str) -> str fails { measure.Problem } { disk.identity(path)? }
-    fn version(path: str) -> str fails { measure.Problem } { disk.version(path)? }
-    fn read(path: str, offset: u64, mut dst: [u8]) fails { measure.Problem } { disk.read(path,offset,mut dst)? }
-    fn progress(phase: str, percent: u8) {
-        if !verbose { return }
-        let spaces = if percent < 10 { "  " } else if percent < 100 { " " } else { "" }
-        std.sys.Stdio.eprintln("$spaces$percent%  $phase")
-    }
-    fn source(path: str) {}
-    fn points(data: [f64]) {}
-    fn output(path:str,bytes:[u8]) fails { measure.Problem } { fail measure.Problem { message:"Chýba okno na uloženie súboru." } }
-}
-
 fn output(text: str) needs { std.sys.Stdio } fails { measure.Problem } {
     std.sys.Stdio.write_out(text) catch { e => fail disk.io_error(e) }
 }
@@ -48,7 +33,7 @@ fn command(args: [str]) needs { std.sys.Fs, std.sys.Stdio, measure.GeoMath } fai
                 let reason = if std.text.lower(path).ends_with(".sqc") { "Vyberte súbor merania SQC." } else { "Vyber bežný súbor." }
                 fail measure.Problem { message:"$path\n\nCaused by:\n    $reason" }
             } }
-            let text = provide { Local(false) } { measure.preview_lines(path) catch { e => fail diagnostic(path,e) } }
+            let text = provide { disk.Local(false) } { measure.preview_lines(path) catch { e => fail diagnostic(path,e) } }
             output(text)?
         }
         return
@@ -58,12 +43,12 @@ fn command(args: [str]) needs { std.sys.Fs, std.sys.Stdio, measure.GeoMath } fai
     let bytes = if from_file { read_job(path)? }
         else { let buf = std.sys.Stdio.read_all_bytes(std.u64.MAX) catch { e => fail disk.io_error(e) }
             std.bytes.Bytes.into_vec(move buf) }
-    let job = provide { Local(false) } { measure.direct_job(bytes)? }
+    let job = provide { disk.Local(false) } { measure.direct_job(bytes)? }
     let inputs = job.inputs.clone()
     let dest = job.dest.clone()
     let initial = disk.check_paths(dest,inputs,path)?
     let progress = job.progress
-    let publication = provide { Local(progress) } {
+    let publication = provide { disk.Local(progress) } {
         measure.direct_run(move job) catch { e => {
             for source in inputs {
                 if e.message.starts_with("$source: ") { fail diagnostic(source,e) }

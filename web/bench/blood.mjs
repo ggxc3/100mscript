@@ -5,14 +5,15 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { cpus, release, totalmem } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { build as bundle } from 'esbuild'
 import { chromium, firefox, webkit } from 'playwright-core'
 import { build, browserOptions, dispose, generate, root, temp } from '../tests/fixtures.mjs'
 import { serve } from '../tests/serve.mjs'
 import { cases } from './workloads.mjs'
-import { ref as reference } from './reference.mjs'
+import { reference, refdir as ref, targetDir as dir } from './snapshot.mjs'
+import { verifyWorkbook } from './workbook.mjs'
 import { driveCases } from './drive.mjs'
 import { compareReferenceHosts } from './platform.mjs'
 
@@ -25,13 +26,11 @@ const rounds = Number(env.MEASURE_RUNS || 7)
 const rows = Number(env.MEASURE_ROWS || 250000)
 const fixes = Number(env.MEASURE_FIXES || 50000)
 const target = env.MEASURE_BROWSER || 'chromium'
-const dir = resolve(root, env.CARGO_TARGET_DIR || 'target')
 const save = env.MEASURE_BENCH_OUT || join(dir, local ? 'blood-drive.json' : 'blood-results.json')
-const ref = resolve(root, env.MEASURE_BASELINE || join(dir, 'baseline'))
 const extension = process.platform === 'win32' ? '.exe' : ''
-const exe = join(dir, 'release/examples/compare_web' + extension)
+const exe = join(dir, 'release/compare_web' + extension)
 const paths = {
-  rust: { cli: join(ref, 'compare_web' + extension), wasm: join(ref, 'measure.wasm') },
+  baseline: { cli: join(ref, 'compare_web' + extension), wasm: join(ref, 'measure.wasm') },
   blood: { cli: exe, wasm: join(build, 'measure.wasm') },
 }
 const runtime = {}
@@ -85,12 +84,12 @@ function quartiles(times) {
     return round(values[a] + (values[Math.ceil(n)] - values[a]) * (n - a))
   })
 }
-const versions = ['rust', 'blood']
+const versions = ['baseline', 'blood']
 const file = (p) => join(temp, p)
 let server, browser
 const data = {
   cpu: cpus()[0]?.model, arch: process.arch, platform: process.platform, os: release(), ram: totalmem(),
-  node: process.version, rust: execFileSync('rustc', ['--version'], {encoding: 'utf8'}).trim(),
+  node: process.version, reuse: !process.argv.includes('--reparse'),
   reference, compiler: 'Blood 0.0.28',
   rounds, ...(local ? { local: true } : { rows, fixes }), rules: ruleSet, binaries: {}, cases: [],
   columnsMs: ['preview', 'inspect', 'calculate', 'export', 'total'],
@@ -109,12 +108,12 @@ try {
   } else generate()
   // Use the same four tasks as the original desktop/web benchmark for
   // additional browsers. The default exercises all nine workflows.
-  const workloads = local ? driveCases() : cases(paths.rust.cli, rows, fixes, !process.argv.includes('--core'), withRules)
+  const workloads = local ? driveCases() : cases(rows, fixes, !process.argv.includes('--core'), withRules)
   assert.ok(workloads.length)
   for (const key of versions) data.binaries[key] = sizes(key)
-  assert.notEqual(data.binaries.rust.cliDigest, data.binaries.blood.cliDigest)
+  assert.notEqual(data.binaries.baseline.cliDigest, data.binaries.blood.cliDigest)
   if (!nativeOnly) {
-    assert.notEqual(data.binaries.rust.digest, data.binaries.blood.digest)
+    assert.notEqual(data.binaries.baseline.digest, data.binaries.blood.digest)
     const host = await serve()
     server = host.server
     const code = await bundle({
@@ -132,7 +131,7 @@ try {
       await page.route('**/__bench', (r) =>
         r.fulfill({ contentType: 'text/html', body: '<!doctype html><input type="file" multiple>' }))
       await page.route('**/compute.js', (r) => r.fulfill({
-        contentType: 'text/javascript', body: workerProbe + readFileSync(join(build, 'compute.js'), 'utf8'),
+        contentType: 'text/javascript', body: workerProbe + readFileSync(join(key === 'blood' ? build : ref, 'compute.js'), 'utf8'),
       }))
       let fetched = 0
       await page.route('**/measure.wasm', (r) => {
@@ -150,6 +149,7 @@ try {
   for (const work of workloads) {
     const name = work.name
     const checked = {}
+    work.reuse = data.reuse
     const ruleFiles = work.config.filter_paths.length
     assert.equal(ruleFiles, withRules ? 2 : 0)
     const entry = { name, ruleFiles }
@@ -158,34 +158,48 @@ try {
       if (host === 'web') {
         for (const page of Object.values(runtime)) await page.locator('input').setInputFiles(work.all.map(file))
       }
-      const timing = { rust: [], blood: [] }
-      const memory = { rust: [], blood: [] }
+      const timing = { baseline: [], blood: [] }
+      const memory = { baseline: [], blood: [] }
       for (let i = 0; i <= rounds; i++) {
-        for (const key of i % 2 ? ['blood', 'rust'] : versions) {
+        for (const key of i % 2 ? ['blood', 'baseline'] : versions) {
           const { times, memoryBytes, ...output } =
             host === 'native' ? native(key, work) : await runtime[key].evaluate((q) => window.bench.run(q), work)
           if (host === 'web' || process.platform === 'darwin') {
             assert.ok(memoryBytes > 0)
             if (i !== 0) memory[key].push(memoryBytes)
           }
-          checked[host] ??= output
-          assert.deepEqual(output, checked[host], [name, host, key, i, 'output mismatch'].join(' '))
+          checked[host] ??= {}
+          checked[host][key] ??= output
+          assert.deepEqual(output, checked[host][key], [name, host, key, i, 'unstable output'].join(' '))
           if (i !== 0) timing[key].push(times.map(round))
         }
       }
       const med = (k) => timing[k][0].map((_, i) => median(timing[k].map((v) => v[i])))
-      const rust = med('rust'), blood = med('blood')
-      const pct = round((blood[4] / rust[4] - 1) * 100)
-      const iqr = { rust: quartiles(timing.rust), blood: quartiles(timing.blood) }
-      const bytes = memory.rust.length ? { rust: median(memory.rust), blood: median(memory.blood) } : null
-      entry[host] = { rust, blood, pct, iqr, bytes, memory, timing }
-      console.log(name, host, rust[4], blood[4], pct + '%')
+      const baseline = med('baseline'), blood = med('blood')
+      const pct = round((blood[4] / baseline[4] - 1) * 100)
+      const iqr = { baseline: quartiles(timing.baseline), blood: quartiles(timing.blood) }
+      const bytes = memory.baseline.length ? { baseline: median(memory.baseline), blood: median(memory.blood) } : null
+      entry[host] = { baseline, blood, pct, iqr, bytes, memory, timing }
+      console.log(name, host, baseline[4], blood[4], pct + '%')
     }
-    const hashes = (record) => record.files.map((hash) => Buffer.from(hash).toString('hex'))
-    entry.result = { ...checked.native, files: hashes(checked.native) }
+    const report = record => ({ ...record, files: record.files.map(hash => Buffer.from(hash).toString('hex')) })
+    const before = report(checked.native.baseline)
+    entry.result = report(checked.native.blood)
+    if (work.protocol) {
+      assert.deepEqual({ ...entry.result, files: [] }, { ...before, files: [] })
+      entry.workbook = {
+        verifiedCells: await verifyWorkbook(work, {
+          baseline: { wasm: paths.baseline.wasm, hashes: before.files },
+          blood: { wasm: paths.blood.wasm, hashes: entry.result.files },
+        }),
+        baselineFiles: before.files,
+      }
+    } else assert.deepEqual(entry.result, before, name + ' native output mismatch')
     if (!nativeOnly) {
-      const actual = { ...checked.web, files: hashes(checked.web) }
-      if (process.argv.includes('--verify-rounding') && actual.files[0] !== entry.result.files[0]) {
+      const actual = report(checked.web.blood)
+      const webBefore = report(checked.web.baseline)
+      if (!work.protocol) assert.deepEqual(actual, webBefore, name + ' web output mismatch')
+      if (process.argv.includes('--verify-rounding') && !work.protocol && actual.files[0] !== entry.result.files[0]) {
         assert.deepEqual({ ...actual, files: [] }, { ...entry.result, files: [] })
         entry.referenceRounding = await compareReferenceHosts(
           work, temp, ref, extension, entry.result.files, actual.files,
@@ -193,6 +207,7 @@ try {
         console.log('Verified old Mac versus WASI rounding:', entry.referenceRounding.changes.length, 'values')
       } else {
         assert.deepEqual(actual, entry.result, name + ' cross-platform mismatch')
+        assert.deepEqual(webBefore, before, name + ' reference cross-platform mismatch')
       }
     }
     if (local) {

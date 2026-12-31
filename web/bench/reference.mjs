@@ -7,7 +7,9 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 
 export const root = fileURLToPath(new URL('../..', import.meta.url))
-export const ref = readFileSync(resolve(root, 'scripts/blood_reference.txt'), 'ascii').trim()
+// Last revision before the first port of the UI helpers. Only JavaScript
+// and TypeScript from the original front end are used in differential tests.
+export const ref = '23f5d1121903ea598480834ba9e13c6beea3ea83'
 export function original(path) {
   return execFileSync('git', ['show', ref + ':' + path], { cwd: root })
 }

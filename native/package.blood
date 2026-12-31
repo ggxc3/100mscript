@@ -2,5 +2,5 @@ Package {
     name: "native"
     entry: "native.main"
     caps: [.Fs, .Stdio, .Env]
-    deps: [Dep { name: "disk", allow_ffi: true, caps: [.Fs] }, Dep { name: "measure", allow_ffi: true, caps: [.Fs] }]
+    deps: [Dep { name: "disk", allow_ffi: true, caps: [.Fs, .Stdio] }, Dep { name: "measure", allow_ffi: true, caps: [.Fs] }]
 }

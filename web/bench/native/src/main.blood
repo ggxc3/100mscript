@@ -1,0 +1,115 @@
+namespace timing
+
+// Same session and publication calls as the desktop. Process startup,
+// workspace setup and output verification are outside the measured interval.
+@derive(std.Json)
+struct Request {
+    @std.Json(raw:true) config:str,
+    paths:Vec<str>, protocol:bool, reuse:bool = true
+}
+
+@derive(std.Json)
+struct Result {
+    times:Vec<f64>, read:u64, assignments:u64, zones:u64, rows:u64,
+    markers:u64, files:Vec<Vec<u8>>
+}
+
+fn digest_file(path:str,workbook:bool) -> Vec<u8> needs { std.sys.Fs } fails { measure.Problem } {
+    let bytes = std.sys.Fs.read(path) catch { e => fail disk.io_error(e) }
+    if !workbook { return std.crypto.sha256(bytes)[..].to_vec() }
+    // A ZIP may differ only by timestamps and compression. Include every
+    // sorted part name and its actual content, matching the browser driver.
+    let archive = zip.Archive.from_bytes(bytes) ?? fail measure.Problem { message:"Invalid workbook" }
+    let names = Vec.new<str>()
+    for part in archive.entries() { names.push(part.path.clone()) }
+    std.slice.sort(mut names)
+    let sha = std.crypto.Sha256.new()
+    for name in names {
+        sha.update(name)
+        let part = archive.bytes(name,zip.Options.default()) ?? fail measure.Problem { message:"Invalid workbook part" }
+        sha.update(part)
+    }
+    sha.finish()[..].to_vec()
+}
+
+fn run(q:Request,folder:str) -> Result
+        needs { std.sys.Clock,std.sys.Fs,measure.Files,measure.GeoMath } fails { measure.Problem } {
+    let c = measure.decode_config(q.config)?
+    c.output_zones_file_path = std.path.join(folder,"zones.csv")
+    c.output_stats_file_path = std.path.join(folder,"stats.csv")
+    c.frequency_5g_output_path = std.path.join(folder,"5g.csv")
+    c.frequency_lte_output_path = std.path.join(folder,"lte.csv")
+    c.coverage.workbook_path = if q.protocol { std.path.join(folder,"protocol.xlsx") } else { "" }
+
+    let start = std.sys.Clock.now()
+    for path in q.paths {
+        let v = measure.Files.version(path)?
+        let schemas = measure.preview_schemas(path,"auto")?
+        measure.require(schemas.len() != 0,"No measurement columns")?
+        measure.verify_versions([path.clone()],[v])?
+    }
+    let first = std.sys.Clock.now()
+    let check = measure.inspect_inputs(c,q.reuse && !q.protocol,[])?
+    if check.report.blocked is .Some(msg) { fail measure.Problem { message:msg.clone() } }
+    let second = std.sys.Clock.now()
+
+    measure.verify_versions(check.inputs,check.versions)?
+    let draft = measure.calculate(move c,q.protocol,check.cache.take())?
+    measure.verify_versions(check.inputs,check.versions)?
+    let _ = draft.headers()?
+    let third = std.sys.Clock.now()
+
+    // Only the fresh temporary folder is ever writable, regardless of the
+    // destinations the benchmark input may have supplied.
+    for path in draft.dest {
+        measure.require((std.path.parent(path) ?? "") == folder,"Unsafe output path")?
+    }
+    let initial = disk.check_paths(draft.dest,check.inputs,"",true)?
+    for item in initial { measure.require(item.id == "","File already exists")? }
+    let projected = Vec.new<Vec<u8>>()
+    let choices = draft.config.output_columns
+    let filter = !q.protocol && (measure.task_of(draft.config) >= workflow.COVERAGE ||
+        choices.zones is .Some(_) || choices.stats is .Some(_) ||
+        choices.frequencies_5g is .Some(_) || choices.frequencies_lte is .Some(_))
+    if filter {
+        for i in 0..draft.files.len() {
+            projected.push(measure.projected_csv(draft.files[i],draft.config,i,true)?)
+        }
+    }
+    let data = if filter { projected.view_of() } else { draft.files.view_of() }
+    disk.publish_guarded(draft.dest,data,check.inputs,"",initial,true,|| -> bool { true })?
+    let end = std.sys.Clock.now()
+
+    let files = Vec.new<Vec<u8>>()
+    for path in draft.dest { files.push(digest_file(path,q.protocol)?) }
+    let times = Vec.new<f64>()
+    for elapsed in [first-start,second-first,third-second,end-third,end-start] {
+        times.push(elapsed.to_f64()/1000000.0)
+    }
+    let markers = 0u64
+    for layer in draft.map.layers { markers += layer.points.len() }
+    Result { times,read:check.report.read,assignments:check.report.assignments,
+        zones:draft.summary.exported_zones,rows:draft.summary.exported_rows,markers,files }
+}
+
+fn benchmark() needs { std.sys.Clock,std.sys.Fs,std.sys.Env,std.sys.Stdio,measure.GeoMath } fails { measure.Problem } {
+    let input = std.sys.Stdio.read_all_bytes(16777216) catch { e => fail disk.io_error(e) }
+    let request = std.json.decode_bytes<Request>(std.bytes.Bytes.into_vec(move input)) ??
+        fail measure.Problem { message:"Invalid benchmark request" }
+    let folder = std.r#test.TempDir.new() catch { e => fail disk.io_error(e) }
+    defer std.r#test.TempDir.close_quiet(move folder)
+    let output = provide { disk.Local(false) } { run(request,folder.path())? }
+    std.sys.Stdio.write_out("${std.json.encode(output)}\n") catch { e => fail disk.io_error(e) }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, measure.GeoMath } {
+        try {
+            benchmark()?
+            0u8
+        } catch { measure.Problem { message } => {
+            std.sys.Stdio.eprintln("Error: $message")
+            1u8
+        } }
+    }
+}

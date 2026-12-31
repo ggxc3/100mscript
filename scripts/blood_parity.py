@@ -1,6 +1,6 @@
 """Differential checks against the unmodified measurement CLI.
 
-Run after scripts/blood_reference.py and a native release build. All config
+Use a trusted local snapshot and a native release build. All config
 paths are relative to two identical temporary directories. Test the actual
 stdin/file-argument protocol, byte output and ordered error diagnostics.
 """
@@ -15,11 +15,12 @@ import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-TARGET = ROOT / os.environ.get("CARGO_TARGET_DIR", "target")
+TARGET = ROOT / os.environ.get("MEASURE_TARGET_DIR", "target")
 WINE = os.environ.get("MEASURE_WINE")
 SUFFIX = ".exe" if os.name == "nt" or WINE else ""
 CANDIDATE = "x86_64-pc-windows-gnu/release" if WINE else "release"
-BINS = [TARGET / d / ("measure" + SUFFIX) for d in ("baseline", CANDIDATE)]
+BASELINE = ROOT / os.environ.get("MEASURE_BASELINE", TARGET / "baseline")
+BINS = [d / ("measure" + SUFFIX) for d in (BASELINE, TARGET / CANDIDATE)]
 INPUTS = {"examples/meranie_lte.csv", "examples/meranie_5g.csv"}
 
 
@@ -92,7 +93,7 @@ def check_drives(tmp, nr, lte):
     windows = [{"start": "10.9.2026 14:02:15.800", "end": "10.9.2026 14:02:19.200"}]
     for paths in ([], list(rules)[:1], sorted(rules, reverse=True)):
         for name in ("zony", "frekvencie"):
-            config = json.loads((ROOT / "examples" / (name + ".json")).read_text())
+            config = json.loads((ROOT / "examples" / (name + ".json")).read_text(encoding="utf-8"))
             for kind in ("center", "segments"):
                 yield check(tmp, ["-"], dict(config, filter_paths=paths, zone_mode=kind,
                                              time_windows=windows), valid=True)
@@ -145,7 +146,7 @@ def main():
     options = parser.parse_args()
     outcomes = []
     with TemporaryDirectory(prefix="measure-compare-") as directory:
-        tmp = [Path(directory, name) for name in ("rust", "blood")]
+        tmp = [Path(directory, name) for name in ("baseline", "blood")]
         for folder in tmp:
             folder.mkdir()
             (folder / "examples").mkdir()
@@ -174,7 +175,7 @@ def main():
         ):
             outcomes.append(check(tmp, args))
         for name in ("pokrytie", "zony", "frekvencie"):
-            config = json.loads((ROOT / "examples" / (name + ".json")).read_text())
+            config = json.loads((ROOT / "examples" / (name + ".json")).read_text(encoding="utf-8"))
             config.pop("filter_paths", None)
             for filters in ({}, {"filter_paths": None}, {"filter_paths": ["paired.txt"]}):
                 outcomes.append(check(tmp, ["-"], dict(config, **filters), valid=True))
@@ -196,7 +197,7 @@ def main():
                 outcomes.append(check(tmp, ["-"], settings, valid=True))
 
         for name in ("pokrytie", "zony", "frekvencie"):
-            config = json.loads((ROOT / "examples" / (name + ".json")).read_text())
+            config = json.loads((ROOT / "examples" / (name + ".json")).read_text(encoding="utf-8"))
             config["filter_paths"] = []
             for suffix in ("\u00a0žltý kôň\u2002", "\u2009_mobile\u3000", "\u0085", "\uFEFFtest"):
                 outcomes.append(check(tmp, ["-"], dict(config, output_suffix=suffix), valid=True))

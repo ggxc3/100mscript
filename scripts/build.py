@@ -70,6 +70,8 @@ def build(target):
                 from resources import pack
                 compile_package("desktop", RELEASE / "100mscript")
                 pack(RELEASE / "100mscript.pack")
+    if target == "bench":
+        compile_package("web/bench/native", RELEASE / ("compare_web" + SUFFIX))
     if target == "freemap":
         compile_package("scripts/freemap", RELEASE / ("build_freemap" + SUFFIX))
     if target in ("panel", "wasm", "all"):
@@ -89,5 +91,5 @@ def build(target):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("target", nargs="?", choices=("native", "desktop", "freemap", "panel", "wasm", "all"), default="all")
+    parser.add_argument("target", nargs="?", choices=("native", "desktop", "freemap", "bench", "panel", "wasm", "all"), default="all")
     build(parser.parse_args().target)

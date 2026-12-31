@@ -2,7 +2,7 @@
 """Independent 2100 frequency audit using Decimal, original CSVs and synthetic TXT files.
 
 Run scripts/audit_exports.py --bandwidth to generate and check all 21 scenarios.
-This module reads CSV and filter files independently of the Rust engine.
+This module reads CSV and filter files independently of the measurement engine.
 """
 import argparse
 import collections

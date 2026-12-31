@@ -58,7 +58,7 @@ def bump(kind, override="", root=ROOT):
 # Works in a source copy without Git as well. Never walk the data, output,
 # browser builds or arbitrary examples and documentation from the workspace.
 PACKAGES = ("blood", "blood/workflow", "blood/cartography", "disk", "desktop", "native",
-            "web/panel", "web/engine", "scripts/wasm_link", "scripts/freemap")
+            "web/panel", "web/engine", "scripts/wasm_link", "scripts/freemap", "web/bench/native")
 GUIDES = ("blood", "mapa", "pokrytie", "protokol-pdf", "spracovanie", "sqc",
           "web", "vykon-webu", "vykon-blood", "desktop", "zony-app-licencia")
 

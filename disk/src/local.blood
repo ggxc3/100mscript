@@ -1,0 +1,17 @@
+namespace disk
+
+// File service used by the command line and the native timing harness.
+layer Local(verbose:bool): measure.Files needs { std.sys.Fs, std.sys.Stdio } {
+    fn size(path: str) -> u64 fails { measure.Problem } { metadata(path)?.len }
+    fn identity(path: str) -> str fails { measure.Problem } { identity(path)? }
+    fn version(path: str) -> str fails { measure.Problem } { version(path)? }
+    fn read(path: str, offset: u64, mut dst: [u8]) fails { measure.Problem } { read(path,offset,mut dst)? }
+    fn progress(phase: str, percent: u8) {
+        if !verbose { return }
+        let spaces = if percent < 10 { "  " } else if percent < 100 { " " } else { "" }
+        std.sys.Stdio.eprintln("$spaces$percent%  $phase")
+    }
+    fn source(path: str) {}
+    fn points(data: [f64]) {}
+    fn output(path:str,bytes:[u8]) fails { measure.Problem } { fail measure.Problem { message:"Chýba okno na uloženie súboru." } }
+}

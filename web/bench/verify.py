@@ -12,7 +12,7 @@ import math
 import re
 
 DEFAULT = Path(__file__).resolve().parents[2] / "target/benchmarks"
-METHODS = ("rust", "blood")
+METHODS = ("baseline", "blood")
 DIGEST = re.compile(r"[a-f0-9]{64}")
 
 
@@ -44,7 +44,7 @@ def measurements(host, runs):
         else:
             assert len(memory) == runs and min(memory) > 0
             close(host["bytes"][key], median(memory))
-    close(host["pct"], 100 * (host["blood"][4] / host["rust"][4] - 1))
+    close(host["pct"], 100 * (host["blood"][4] / host["baseline"][4] - 1))
 
 
 def output(case, local):
@@ -56,6 +56,10 @@ def output(case, local):
     assert len(result["files"]) == (1 if case["name"].startswith("XLSX") else 2)
     assert all(DIGEST.fullmatch(v) for v in result["files"])
     assert result["read"] > 0 and case["bytes"] > 0
+    if case["name"].startswith("XLSX"):
+        workbook = case["workbook"]
+        assert workbook["verifiedCells"] > 0
+        assert len(workbook["baselineFiles"]) == 1 and DIGEST.fullmatch(workbook["baselineFiles"][0])
     if "referenceRounding" not in case:
         return
     info = case["referenceRounding"]
@@ -78,7 +82,11 @@ def verify(report):
     n = report["rounds"]
     assert n > 0 and re.fullmatch("[a-f0-9]{40}", report["reference"])
     if "versions" in report:
-        assert DIGEST.fullmatch(report["pixels"])
+        assert DIGEST.fullmatch(report["pixels"]) and report["versions"]["blood"]["pixels"] == report["pixels"]
+        assert len(report["rasterChecks"]) == (n + 1) * len(METHODS)
+        for check in report["rasterChecks"]:
+            assert 0 <= check["peak"] <= 32
+            assert 0 <= check["mean"] < 0.00003 and 0 <= check["edges"] < 0.0002
         for key in METHODS:
             version = report["versions"][key]
             assert DIGEST.fullmatch(version["js"]) and DIGEST.fullmatch(version["wasm"])
@@ -87,13 +95,6 @@ def verify(report):
                 close(value, median(t[field] for t in version["timing"]))
         return
     assert report["warmups"] == 1 and report["cases"]
-    if isinstance(report["cases"], dict):
-        for case in report["cases"].values():
-            assert set(case["time_ns"]) == {"rust", "blood_single", "blood_batch"}
-            for method, samples in case["time_ns"].items():
-                assert len(samples) == n and min(samples) > 0
-                close(case["ns_per_entry"][method], median(samples) / case["rows"])
-        return
     names = [c["name"] for c in report["cases"]]
     assert len(set(names)) == len(names)
     assert report["rules"] in ("none", "synthetic")
@@ -118,7 +119,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reports", nargs="*", type=Path)
     args = parser.parse_args()
-    saved = ("none", "rules", "million", "firefox", "webkit", "map", "kernels")
+    saved = ("none", "rules", "million", "firefox", "webkit", "map")
     paths = args.reports or [DEFAULT / (name + ".json") for name in saved]
     data = {}
     for path in paths:

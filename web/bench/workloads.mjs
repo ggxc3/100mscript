@@ -1,8 +1,8 @@
 // Reproducible fixtures for the desktop, browser and Blood comparisons.
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { root, temp, config, sample, protocol, syntheticRules } from '../tests/fixtures.mjs'
+import { root, temp, config, protocol, syntheticRules } from '../tests/fixtures.mjs'
 
 const file = (name) => join(temp, name)
 const env = process.env
@@ -35,7 +35,7 @@ export function generateCsv(nr, csvSize) {
   }
   writeFileSync(file('examples/' + name), rows.join('\r\n') + '\r\n')
 }
-export function cases(native, csvSize, sqcSize, extended = false, withRules = true) {
+export function cases(csvSize, sqcSize, extended = false, withRules = true) {
   const rules = withRules ? Object.keys(syntheticRules()) : []
   const csv = ['examples/meranie_5g.csv', 'examples/meranie_lte.csv']
   mkdirSync(file('examples'))
@@ -43,14 +43,12 @@ export function cases(native, csvSize, sqcSize, extended = false, withRules = tr
   generateCsv(false, csvSize)
   const sqc = 'in/drive.sqc'
   mkdirSync(file('in'))
-  writeFileSync(file(sqc), execFileSync(native, [String(sqcSize)], { cwd: temp, maxBuffer: 160 * 1024 * 1024 }))
-  for (const name of ['area.xlsx', 'station.sqc', 'gsm.csv', 'grid.csv'])
-    copyFileSync(sample(name), file('in/' + name))
+  const python = env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3')
+  execFileSync(python, [join(root, 'tests/synthetic.py'), file('in'), '--drive', String(sqcSize)], { cwd: temp })
   const nsa = config('pokrytie')
   const lane = structuredClone(nsa)
   lane.input_file_paths = [sqc]
   lane.coverage.lte.input_file_paths = [sqc]
-  if (extended) copyFileSync(sample('points.xlsx'), file('in/points.xlsx'))
   const tasks = [
     ['CSV NSA', nsa, csv],
     ['CSV LTE + NR', config('frekvencie'), csv],

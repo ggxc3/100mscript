@@ -378,7 +378,7 @@ def audit_bandwidth(dest):
 
 
 # (exported areas, exported rows) for private, unmodified recordings.
-# Recorded with the last Rust CLI (23f5d11) after bundled TXT removal.
+# Recorded with the reference CLI (23f5d11) after bundled TXT removal.
 # The opt-in differential suite also compares each entire CSV and summary.
 REAL_COUNTS = {
     "2100-segments": (769, 3072), "2100-center": (940, 3754), "2100-original": (940, 3754),
