@@ -119,12 +119,30 @@ pub fn inspect_inputs(c:Config,prepare:bool,inactive:[str]) -> InspectionResult 
     InspectionResult { report:report.report, inputs:p.inputs, versions:before, cache }
 }
 
+// The standard review key covers technology, radius, speed, SINR switches,
+// file and column choices, time windows and filters. Only thresholds and
+// corrections that influenced the secondary winners need a separate check.
+// An inactive SINR is represented by NaN and must compare equal to itself.
+fn Checked.same_anchors(check:Checked,c:Config) -> bool {
+    let .Radio(batch) = check.data else { return true }
+    let .Some(s) = batch.aux.get_view(0) else { return true }
+    let before = s.profile.limits
+    let after = profile(c,LTE).limits
+    before.power.to_bits() == after.power.to_bits() &&
+        before.quality.to_bits() == after.quality.to_bits() &&
+        before.antenna.to_bits() == after.antenna.to_bits() &&
+        before.building.to_bits() == after.building.to_bits()
+}
+
 fn solve(move p:Plan,move checked:Option<Checked>) -> Calculation needs { Files,GeoMath } fails { Problem } {
     let map = Collector.default()
     map.active = p.target != DIRECT
     let report = Inspection.default()
-    let prepared = if checked is .Some(previous) {
+    if checked is .Some(previous) {
         verify_versions(p.inputs,previous.versions)?
+        if !previous.same_anchors(p.config) { checked = .None }
+    }
+    let prepared = if checked is .Some(previous) {
         Files.progress("Používam skontrolované merania",68)
         previous.data
     } else if p.flow.coverage != 0 { Prepared.Radio(prepare_campaign(p,map.active,mut report,[])?) }

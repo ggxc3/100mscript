@@ -238,3 +238,61 @@ test('Prevent stale reuse after a changed rule, changed recording or multi-radio
   )
   assert.equal(run({ cmd: 'inspect', config: protocol('area'), prepare: true }, inputs).result.prepared, false)
 })
+
+for (const mode of ['area', 'points']) {
+  test('Reuse checked ' + mode + ' LTE anchors only for the same effective limits', async () => {
+    let reads = 0
+    class MeasuredFile extends Uint8Array {
+      subarray(...args) {
+        reads++
+        return super.subarray(...args)
+      }
+    }
+    const source = 'in/station.sqc'
+    const files = { ...inputs, [source]: new MeasuredFile(inputs[source]) }
+    const initial = {
+      mode,
+      input_file_paths: [source],
+      filter_paths: [],
+      coverage: {
+        technology: '5g_nsa',
+        radius_m: 100,
+        ...(mode === 'area' ? { grid_file_path: 'in/grid.csv' } : {}),
+        lte: { input_file_paths: [source] },
+      },
+    }
+    for (const [which, fresh] of [
+      ['unchanged', false], ['export', false], ['correction', true], ['threshold', true],
+      ['quality', true], ['ignored', false], ['primary', false],
+    ]) {
+      const job = structuredClone(initial)
+      if (which === 'primary') job.coverage.lte.power_threshold = -109
+      if (which === 'ignored') job.coverage.lte.use_sinr = false
+      const checked = await makeRuntime(module)
+      const review = checked({ cmd:'inspect', config:job, prepare:true }, files).result
+      assert.equal(review.blocked, null)
+      assert.ok(review.prepared && reads > 0)
+      reads = 0
+      if (which === 'threshold') job.coverage.lte.power_threshold = -40
+      if (which === 'primary') job.rsrp_threshold = -80
+      if (which === 'quality' || which === 'ignored') job.coverage.lte.sinr_threshold = 20
+      if (which === 'export') job.coverage_export = 'both'
+      if (which === 'correction') job.coverage.building_db = 25
+      const query = { cmd:'calculate', config:job }
+      const result = checked({ ...query, prepared:true }, files).result
+      assert.equal(reads > 0, fresh, which + ' should only read SQC again if anchors can change')
+      const separate = await makeRuntime(module)
+      assert.deepEqual(result, separate(query, inputs).result, which)
+      for (const layer of result.layers) {
+        const get = { cmd:'layer', index:layer.id }
+        assert.deepEqual(checked(get).chunks, separate(get).chunks, which)
+      }
+      const bytes = r => Promise.all(r({ cmd:'export' }).outputs.map(blobBytes))
+      assert.deepEqual(await bytes(checked), await bytes(separate), which)
+    }
+    const changed = await makeRuntime(module)
+    assert.ok(changed({ cmd:'inspect', config:initial, prepare:true }, files).result.prepared)
+    assert.throws(() => changed({ cmd:'calculate', config:initial, prepared:true },
+      { ...files, [source]: inputs[source].subarray(1) }), /Zmenil sa vstup/)
+  })
+}

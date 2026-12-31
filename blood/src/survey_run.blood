@@ -1,8 +1,8 @@
 namespace measure
 
 // A checked batch keeps raw values until the final thresholds are known.
-// Auxiliary surveys already contain winners, so only single-stream work can
-// be reused by an interactive calculation.
+// An auxiliary survey already contains winners. Before using it again,
+// solve checks all effective LTE limits that may change after the review.
 struct Campaign {
     out:Summary,diag:Diagnostics,grid:Grid,batch:Batch,sites:Map<CellKey,Site>,aux:Vec<Survey>,plot:Collector
 }
@@ -110,7 +110,7 @@ fn inspect_campaign(p:Plan,prepare:bool,mut check:Inspection,inactive:[str]) -> 
         check.report.diagnostics.warnings.push("Chýba meranie LTE. Bez neho nevyhovie žiadne miesto pre 5G NSA, aj keď má silný signál 5G.")
     }
     check.report.suggestions.sort_by { a,b => b.recovered.cmp(a.recovered) }
-    if keep && state.aux.len() == 0 && check.report.blocked is .None { .Some(.Radio(move state)) }
+    if keep && check.report.blocked is .None { .Some(.Radio(move state)) }
     else { .None }
 }
 

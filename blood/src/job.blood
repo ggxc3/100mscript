@@ -161,7 +161,7 @@ pub fn job_inputs(c: JobSpec, count: u64, sqc: u8, mut w: Workflow, mut error: [
     w.missing_lte = yes(c.tech == NSA && lte == 0)
     w.count_anchors = yes(c.tech == NSA)
     w.diagnose_nsa = yes(w.sync_lte != 0 && lte > 0)
-    w.reusable = yes(!report && !auxiliary)
+    w.reusable = yes(!report)
     w.main_from = if area && report { 36 } else if auxiliary { 21 } else { 3 }
     w.main_to = if (area && report) || auxiliary { 60 } else { 40 }
     0
