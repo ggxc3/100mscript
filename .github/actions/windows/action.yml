@@ -10,6 +10,7 @@ runs:
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
         python -m unittest discover -s scripts -p 'test_*.py'
     - name: Build Windows x64 with the offline atlas
+      id: binaries
       shell: pwsh
       run: python scripts/build.py desktop
     - name: Test drag and drop with Unicode file names
@@ -19,6 +20,7 @@ runs:
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
         ./target/test-drop.exe
     - name: Verify native workflows and the embedded resources
+      if: ${{ !cancelled() && steps.binaries.outcome == 'success' }}
       shell: pwsh
       env:
         BLOOD_UI_FORCE_WARP: '1'
@@ -28,8 +30,9 @@ runs:
         $env:MEASURE_UI_OUT = Join-Path $PWD 'target/verified-native'
         python tests/synthetic.py $env:MEASURE_FIXTURES
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
-        blood test --frozen --offline --release
+        python scripts/desktop_checks.py
     - name: Audit the command line program going into the portable ZIP
+      if: ${{ !cancelled() && steps.binaries.outcome == 'success' }}
       shell: bash
       run: |
         set -euo pipefail
@@ -38,6 +41,7 @@ runs:
         python scripts/audit_zone_outputs.py
         python scripts/audit_exports.py --generated 20 --tracks 15
     - name: Check both packaged programs and render two desktop views
+      if: ${{ !cancelled() && steps.binaries.outcome == 'success' }}
       shell: pwsh
       run: |
         python scripts/distribution.py windows

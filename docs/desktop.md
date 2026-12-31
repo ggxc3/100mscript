@@ -44,7 +44,21 @@ python3 tests/replay.py
 python3 -m unittest discover -s scripts -p 'test_*.py'
 ```
 
-`MEASURE_UI_SHOTS` zapne snímky cez grafické zariadenie. Bez tejto premennej môžete testovať ovládanie bez zápisu obrázkov. Bez `MEASURE_FIXTURES` sa neprejdú všetky kroky so súbormi. Vo Windows nastavte `MEASURE_RESOURCES` na úplnú cestu k `target/release/100mscript.exe`. Príklad pre PowerShell obsahuje [kontrola Windows](../.github/actions/windows/action.yml).
+`MEASURE_UI_SHOTS` zapne snímky cez grafické zariadenie. Bez tejto premennej môžete testovať ovládanie bez zápisu obrázkov. Bez `MEASURE_FIXTURES` sa neprejdú všetky kroky so súbormi.
+
+**Vo Windows** po zostavení spustite nasledujúce príkazy z koreňa repozitára v PowerShelli.
+
+```powershell
+$env:MEASURE_FIXTURES = Join-Path $PWD 'target/cases'
+$env:MEASURE_RESOURCES = Join-Path $PWD 'target/release/100mscript.exe'
+$env:MEASURE_UI_OUT = Join-Path $PWD 'target/verified-native'
+$env:BLOOD_UI_FORCE_WARP = '1'
+python tests/synthetic.py $env:MEASURE_FIXTURES
+python scripts/desktop_checks.py
+python tests/replay.py
+```
+
+Pri priamom spustení `blood test` verzia 0.0.28 na Windows odmietne spojiť knižnicu `ui.desktop` so systémovými hlavičkami MSVC. [Skúška pre Windows](../scripts/desktop_checks.py) získa úplný zoznam testov od kompilátora. Testy jadra spustí priamo. Z rovnakých testov rozhrania zostaví v dočasnom priečinku skúšobný program rovnakým postupom ako aplikáciu. Pôvodné testy ani inštaláciu Bloodu nemení. Každý test rozhrania beží v samostatnom procese a vyžaduje úspešný návrat aj potvrdenie o dokončení. Chýbajúci test spôsobí zlyhanie kontroly. [Kontrola Windows v GitHub Actions](../.github/actions/windows/action.yml) navyše overí presúvanie súborov a hotový balík.
 
 Na rýchlu kontrolu vzhľadu použite nový názov PNG. Príkaz snímku vytvorí a skončí.
 

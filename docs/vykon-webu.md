@@ -2,7 +2,7 @@
 
 [Zmeny oproti starším verziám](vykon-blood.md) · [Postup merania](blood.md#zopakovanie-benchmarkov) · [Namerané hodnoty](benchmarks/none.json)
 
-Nové jadro Blood beží na Macu priamo a v prehliadači cez WebAssembly. Pri siedmich väčších úlohách bez filtrov potreboval Chrome v mediáne **o 56,1 % viac času** než natívna verzia na tom istom počítači. Pri bežnej trase 5G NSA je to približne 0,33 s oproti 0,22 s. Pri dvoch súboroch po milióne riadkov je to 1,41 s oproti 0,92 s. Všetky výpočty prebiehajú lokálne.
+Nové jadro Blood beží na Macu priamo a v prehliadači cez WebAssembly. Pri siedmich väčších úlohách bez filtrov potreboval Chrome v mediáne **o 54,4 % viac času** než natívna verzia na tom istom počítači. Pri bežnej trase 5G NSA je to približne 0,33 s oproti 0,23 s. Pri dvoch súboroch po milióne riadkov je to 1,43 s oproti 0,93 s. Všetky výpočty prebiehajú lokálne.
 
 ## Od výberu dát po prípravu výsledkov
 
@@ -10,15 +10,15 @@ Nové jadro Blood beží na Macu priamo a v prehliadači cez WebAssembly. Pri si
 
 | Úloha | Mac | Chrome | Rozdiel | Čas navyše |
 | --- | ---: | ---: | ---: | ---: |
-| Trasa 5G NSA z CSV | 225,0 | 329,5 | 104,5 | +46,5 % |
-| Frekvencie LTE + 5G | 313,3 | 465,3 | 152,0 | +48,5 % |
-| Trasa 5G NSA zo SQC | 98,6 | 181,5 | 82,9 | +84,1 % |
-| Protokol obce XLSX | 1,5 | 6,2 | 4,7 | +303,6 % |
-| Zóny z CSV | 218,8 | 341,6 | 122,8 | +56,1 % |
-| Štvorce 5G NSA | 147,1 | 230,6 | 83,5 | +56,8 % |
-| Územie s mriežkou | 192,2 | 312,3 | 120,2 | +62,5 % |
-| Stanovištia z CSV | 257,3 | 361,4 | 104,1 | +40,5 % |
-| Protokol stanovíšť XLSX | 1,3 | 4,5 | 3,2 | +251,6 % |
+| Trasa 5G NSA z CSV | 225,4 | 329,8 | 104,4 | +46,3 % |
+| Frekvencie LTE + 5G | 313,7 | 467,7 | 154,0 | +49,1 % |
+| Trasa 5G NSA zo SQC | 98,0 | 182,7 | 84,7 | +86,4 % |
+| Protokol obce XLSX | 1,5 | 6,1 | 4,6 | +299,7 % |
+| Zóny z CSV | 219,9 | 339,5 | 119,6 | +54,4 % |
+| Štvorce 5G NSA | 147,2 | 232,4 | 85,2 | +57,9 % |
+| Územie s mriežkou | 193,2 | 312,9 | 119,7 | +62,0 % |
+| Stanovištia z CSV | 256,8 | 362,1 | 105,3 | +41,0 % |
+| Protokol stanovíšť XLSX | 1,3 | 4,5 | 3,2 | +257,1 % |
 
 Obidva súbory CSV majú po 250 000 riadkov, spolu 38,9 MB. Pri 5G NSA je jeden hlavný a druhý doplnkový. SQC má 50 000 polôh GPS so správou LTE aj NR. Táto syntetická jazda sa dobre komprimuje. Veľká mriežka má 252 000 štvorcov. Pri skúške stanovíšť je polomer 2 000 m, aby sa dalo použiť celé rovnaké meranie. Pri oboch protokoloch ide o malé skúšobné zošity. Pri väčších šablónach sa časy môžu líšiť.
 
@@ -28,15 +28,15 @@ Znova sme merali obe verzie so zhodnými [skúšobnými filtrami](../web/tests/f
 
 | Úloha | Mac | Chrome | Rozdiel | Čas navyše |
 | --- | ---: | ---: | ---: | ---: |
-| Trasa 5G NSA z CSV | 212,6 | 319,7 | 107,1 | +50,4 % |
-| Frekvencie LTE + 5G | 315,9 | 470,5 | 154,6 | +48,9 % |
-| Trasa 5G NSA zo SQC | 99,7 | 184,4 | 84,7 | +85,0 % |
-| Protokol obce XLSX | 1,5 | 6,9 | 5,4 | +367,5 % |
-| Zóny z CSV | 211,4 | 329,0 | 117,6 | +55,6 % |
-| Štvorce 5G NSA | 135,7 | 223,7 | 88,0 | +64,9 % |
-| Územie s mriežkou | 184,3 | 311,4 | 127,1 | +68,9 % |
-| Stanovištia z CSV | 259,8 | 372,7 | 112,9 | +43,4 % |
-| Protokol stanovíšť XLSX | 1,4 | 5,1 | 3,7 | +267,7 % |
+| Trasa 5G NSA z CSV | 215,3 | 321,4 | 106,1 | +49,3 % |
+| Frekvencie LTE + 5G | 314,5 | 471,5 | 157,0 | +49,9 % |
+| Trasa 5G NSA zo SQC | 99,3 | 184,8 | 85,5 | +86,0 % |
+| Protokol obce XLSX | 1,7 | 7,1 | 5,4 | +324,1 % |
+| Zóny z CSV | 214,2 | 330,8 | 116,6 | +54,4 % |
+| Štvorce 5G NSA | 136,8 | 227,8 | 91,0 | +66,6 % |
+| Územie s mriežkou | 184,0 | 311,8 | 127,8 | +69,4 % |
+| Stanovištia z CSV | 261,8 | 373,9 | 112,1 | +42,8 % |
+| Protokol stanovíšť XLSX | 1,6 | 5,6 | 4,0 | +256,0 % |
 
 ### Väčšia jazda
 
@@ -44,10 +44,10 @@ Každé CSV má teraz milión riadkov a SQC má 250 000 polôh GPS. Kontrolný z
 
 | Úloha | Mac | Chrome | Rozdiel | Čas navyše |
 | --- | ---: | ---: | ---: | ---: |
-| Trasa 5G NSA z CSV | 916,9 | 1 411,3 | 494,4 | +53,9 % |
-| Frekvencie LTE + 5G | 1 342,8 | 1 980,6 | 637,8 | +47,5 % |
-| Trasa 5G NSA zo SQC | 491,9 | 896,4 | 404,4 | +82,2 % |
-| Protokol obce XLSX | 1,4 | 6,2 | 4,8 | +341,9 % |
+| Trasa 5G NSA z CSV | 929,0 | 1 427,2 | 498,2 | +53,6 % |
+| Frekvencie LTE + 5G | 1 353,9 | 2 001,8 | 647,9 | +47,9 % |
+| Trasa 5G NSA zo SQC | 493,1 | 900,7 | 407,6 | +82,6 % |
+| Protokol obce XLSX | 1,5 | 6,2 | 4,7 | +320,9 % |
 
 ### Ďalšie prehliadače
 
@@ -55,10 +55,10 @@ Rovnaké základné vstupy bez filtrov, bez rozšíreného testu mriežky a stan
 
 | Úloha | Mac | Chrome | Firefox | WebKit |
 | --- | ---: | ---: | ---: | ---: |
-| Trasa 5G NSA z CSV | 225,0 | 329,5 | 368,0 | 318,0 |
-| Frekvencie LTE + 5G | 313,3 | 465,3 | 524,0 | 452,0 |
-| Trasa 5G NSA zo SQC | 98,6 | 181,5 | 219,0 | 174,0 |
-| Protokol obce XLSX | 1,5 | 6,2 | 8,0 | 9,0 |
+| Trasa 5G NSA z CSV | 225,4 | 329,8 | 367,0 | 321,0 |
+| Frekvencie LTE + 5G | 313,7 | 467,7 | 526,0 | 452,0 |
+| Trasa 5G NSA zo SQC | 98,0 | 182,7 | 219,0 | 175,0 |
+| Protokol obce XLSX | 1,5 | 6,1 | 7,0 | 9,0 |
 
 ## Kde sa čas spotrebuje
 
@@ -66,24 +66,24 @@ Pri dlhých trasách väčšina času pripadá na kontrolu vstupov. Aplikácia p
 
 | Úloha | Kde | Náhľad | Kontrola | Výpočet s vrstvami | Export |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Trasa 5G NSA z CSV | Mac | 1,4 | 161,0 | 53,9 | 8,4 |
-| Trasa 5G NSA z CSV | Chrome | 2,8 | 253,0 | 63,2 | 9,7 |
-| Frekvencie LTE + 5G | Mac | 1,4 | 165,2 | 140,3 | 7,0 |
-| Frekvencie LTE + 5G | Chrome | 2,8 | 267,2 | 193,5 | 1,9 |
-| Trasa 5G NSA zo SQC | Mac | 0,1 | 76,5 | 17,3 | 4,6 |
-| Trasa 5G NSA zo SQC | Chrome | 0,8 | 154,2 | 22,5 | 4,0 |
-| Protokol obce XLSX | Mac | 0,10 | 0,2 | 0,2 | 1,0 |
-| Protokol obce XLSX | Chrome | 0,6 | 4,0 | 1,5 | 0,1 |
-| Zóny z CSV | Mac | 1,4 | 119,4 | 94,4 | 4,0 |
-| Zóny z CSV | Chrome | 2,7 | 202,8 | 135,7 | 1,1 |
-| Štvorce 5G NSA | Mac | 1,4 | 122,4 | 20,1 | 2,6 |
-| Štvorce 5G NSA | Chrome | 2,6 | 204,4 | 22,9 | 0,7 |
-| Územie s mriežkou | Mac | 1,4 | 168,0 | 20,3 | 2,6 |
-| Územie s mriežkou | Chrome | 2,9 | 283,6 | 24,5 | 0,9 |
-| Stanovištia z CSV | Mac | 1,4 | 249,7 | 4,0 | 2,8 |
-| Stanovištia z CSV | Chrome | 2,6 | 355,2 | 3,3 | 0,3 |
+| Trasa 5G NSA z CSV | Mac | 1,4 | 161,9 | 54,0 | 8,2 |
+| Trasa 5G NSA z CSV | Chrome | 2,8 | 253,7 | 63,3 | 9,7 |
+| Frekvencie LTE + 5G | Mac | 1,4 | 163,9 | 141,5 | 6,5 |
+| Frekvencie LTE + 5G | Chrome | 2,7 | 269,0 | 194,7 | 1,4 |
+| Trasa 5G NSA zo SQC | Mac | 0,1 | 76,3 | 17,4 | 4,6 |
+| Trasa 5G NSA zo SQC | Chrome | 0,7 | 155,5 | 22,6 | 4,0 |
+| Protokol obce XLSX | Mac | 0,1 | 0,2 | 0,2 | 1,0 |
+| Protokol obce XLSX | Chrome | 0,6 | 3,9 | 1,4 | 0,1 |
+| Zóny z CSV | Mac | 1,4 | 120,8 | 94,3 | 3,9 |
+| Zóny z CSV | Chrome | 2,8 | 204,0 | 131,5 | 1,1 |
+| Štvorce 5G NSA | Mac | 1,4 | 122,8 | 20,4 | 2,1 |
+| Štvorce 5G NSA | Chrome | 2,7 | 205,9 | 22,9 | 0,7 |
+| Územie s mriežkou | Mac | 1,4 | 168,4 | 20,5 | 2,7 |
+| Územie s mriežkou | Chrome | 2,8 | 283,9 | 24,6 | 1,5 |
+| Stanovištia z CSV | Mac | 1,4 | 249,1 | 3,9 | 2,6 |
+| Stanovištia z CSV | Chrome | 2,6 | 355,8 | 3,3 | 0,3 |
 | Protokol stanovíšť XLSX | Mac | 0,06 | 0,2 | 0,1 | 0,9 |
-| Protokol stanovíšť XLSX | Chrome | 0,4 | 3,2 | 0,9 | 0,1 |
+| Protokol stanovíšť XLSX | Chrome | 0,4 | 3,3 | 0,8 | 0,1 |
 
 ## Pamäť a rozptyl časov
 
@@ -91,24 +91,24 @@ Prvé dva stĺpce s číslami udávajú medián maxima v MiB (1 MiB = 1 048 576 
 
 | Úloha | Mac · RSS | Chrome · Wasm | Mac · 25.–75. percentil času | Chrome · 25.–75. percentil času |
 | --- | ---: | ---: | ---: | ---: |
-| Trasa 5G NSA z CSV | 212,7 | 170,0 | 224,5 – 226,3 | 328,1 – 329,6 |
-| Frekvencie LTE + 5G | 219,9 | 155,1 | 312,6 – 315,3 | 464,6 – 465,6 |
-| Trasa 5G NSA zo SQC | 65,0 | 44,9 | 98,2 – 98,9 | 181,2 – 181,8 |
-| Protokol obce XLSX | 4,2 | 4,6 | 1,4 – 1,7 | 5,9 – 6,3 |
-| Zóny z CSV | 173,5 | 129,6 | 218,5 – 219,6 | 338,2 – 344,1 |
-| Štvorce 5G NSA | 137,9 | 115,1 | 146,4 – 147,6 | 230,1 – 230,8 |
-| Územie s mriežkou | 115,1 | 110,8 | 191,1 – 193,2 | 312,0 – 312,6 |
-| Stanovištia z CSV | 75,1 | 73,2 | 256,6 – 259,1 | 361,1 – 362,1 |
-| Protokol stanovíšť XLSX | 4,0 | 4,5 | 1,3 – 1,4 | 4,5 – 4,6 |
+| Trasa 5G NSA z CSV | 208,7 | 170,0 | 225,1 – 225,8 | 328,1 – 330,1 |
+| Frekvencie LTE + 5G | 219,8 | 155,1 | 312,0 – 314,9 | 466,0 – 468,1 |
+| Trasa 5G NSA zo SQC | 65,0 | 44,9 | 97,7 – 98,9 | 182,6 – 183,7 |
+| Protokol obce XLSX | 4,2 | 4,6 | 1,5 – 1,6 | 6,0 – 6,3 |
+| Zóny z CSV | 173,5 | 129,6 | 219,8 – 221,1 | 338,6 – 342,6 |
+| Štvorce 5G NSA | 137,8 | 115,1 | 146,3 – 148,0 | 231,7 – 232,4 |
+| Územie s mriežkou | 115,0 | 110,8 | 192,1 – 193,5 | 312,6 – 313,1 |
+| Stanovištia z CSV | 75,1 | 73,2 | 256,6 – 259,5 | 361,3 – 363,5 |
+| Protokol stanovíšť XLSX | 4,0 | 4,5 | 1,2 – 1,5 | 4,5 – 4,8 |
 
 Pri väčšej jazde platia rovnaké jednotky.
 
 | Úloha | Mac · RSS | Chrome · Wasm | Mac · 25.–75. percentil času | Chrome · 25.–75. percentil času |
 | --- | ---: | ---: | ---: | ---: |
-| Trasa 5G NSA z CSV | 832,9 | 616,1 | 913,3 – 918,6 | 1 410,6 – 1 420,8 |
-| Frekvencie LTE + 5G | 849,6 | 609,4 | 1 333,9 – 1 344,7 | 1 977,5 – 1 982,3 |
-| Trasa 5G NSA zo SQC | 311,9 | 193,8 | 491,0 – 492,7 | 896,3 – 897,1 |
-| Protokol obce XLSX | 4,2 | 4,6 | 1,2 – 1,6 | 6,0 – 6,4 |
+| Trasa 5G NSA z CSV | 816,9 | 616,1 | 927,1 – 929,8 | 1 420,5 – 1 428,8 |
+| Frekvencie LTE + 5G | 849,6 | 609,4 | 1 350,6 – 1 358,1 | 2 000,8 – 2 004,0 |
+| Trasa 5G NSA zo SQC | 311,9 | 193,8 | 491,0 – 493,8 | 900,3 – 902,3 |
+| Protokol obce XLSX | 4,2 | 4,6 | 1,4 – 1,7 | 5,8 – 6,3 |
 
 ## Ako čítať výsledky
 

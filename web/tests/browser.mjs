@@ -743,6 +743,22 @@ if (!process.env.MEASURE_TEST_URL && !legacyReference) {
     await a.click('Trasa alebo štvorce', false)
     await a.main(example('meranie_5g.csv'))
     await a.run()
+    // A user who visited one area should not have to save the whole atlas
+    // before updating. Keep this track offline through both worker changes.
+    const fetched = []
+    a.page.on('request', (req) => {
+      if (/\/atlas\/[a-f0-9]{20}\.bin$/.test(req.url())) fetched.push(req.url())
+    })
+    await a.click('Pozrieť na mape')
+    await a.map()
+    const visited = fetched.slice()
+    assert.ok(visited.length > 0)
+    assert.equal(new Set(visited).size, visited.length)
+    await a.click('Späť')
+    await a.click('Pozrieť na mape')
+    await a.map()
+    assert.deepEqual(fetched, visited)
+    await a.click('Späť')
     const ctx = a.page.context()
     const second = await ctx.newPage()
     await second.goto(address)
@@ -828,6 +844,12 @@ if (!process.env.MEASURE_TEST_URL && !legacyReference) {
     await a.page.reload({ waitUntil: 'domcontentloaded' })
     await a.heading('Čo chcete vytvoriť?')
     assert.equal(await prompt(a.page).count(), 0)
+    await a.click('Trasa alebo štvorce', false)
+    await a.main(example('meranie_5g.csv'))
+    await a.run()
+    await a.click('Pozrieť na mape')
+    await a.map()
+    assert.deepEqual(fetched, visited)
   })
 
   if (process.env.MEASURE_PREVIOUS_BUILD) test('Legacy tabs upgrade with one refresh without closing the other tab', async (t) => {

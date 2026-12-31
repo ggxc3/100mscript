@@ -53,7 +53,7 @@ Na vytvorenie celej statickej stránky použite [postup pre web](web.md#zostaven
 
 ## Kontrola funkcií
 
-Zostavte desktop alebo CLI aj web. Pre úplnú skúšku natívneho rozhrania nastavte [priečinky pre vygenerované dáta, výstupy a snímky](desktop.md#spustenie-kontrol). Pri testoch používajúcich skutočný prehliadač je potrebný systémový Chrome alebo príslušná inštalácia Playwrightu.
+Zostavte desktop alebo CLI aj web. Kontroly nižšie sú pre macOS a Linux. Vo Windows použite [postup pre PowerShell](desktop.md#spustenie-kontrol). Pre úplnú skúšku natívneho rozhrania nastavte [priečinky pre vygenerované dáta, výstupy a snímky](desktop.md#spustenie-kontrol). Pri testoch používajúcich skutočný prehliadač je potrebný systémový Chrome alebo príslušná inštalácia Playwrightu.
 
 ```sh
 blood lint
@@ -72,7 +72,7 @@ MEASURE_BROWSER=webkit npm --prefix web run test:browser
 
 - [Opakovanie prípadov](../tests/replay.py) porovnáva súhrny, CSV, zošity a odmietnuté vstupy s očakávaným správaním. Prepínač `--web` zahŕňa aj volania pracovného vlákna, vrstvy mapy, podrobnosti a exporty.
 - [Nezávislé prepočty](desktop.md#nezávislá-kontrola-exportov) kontrolujú obsah výstupov bez použitia pôvodného programu.
-- [Skúšky v prehliadači](../web/tests/browser.mjs) prechádzajú ovládanie, tlač, prácu offline a aktualizácie vo viacerých kartách. Plná skúška offline mapy vyžaduje vyše 250 MB dočasného úložiska. Premenná `MEASURE_PREVIOUS_BUILD` môže ukazovať na úplný adresár `dist` staršej verzie.
+- [Skúšky v prehliadači](../web/tests/browser.mjs) prechádzajú ovládanie, tlač, prácu offline a aktualizácie vo viacerých kartách. Pri zmene verzie sa testuje aj návrat do navštívenej oblasti bez nového sťahovania. Plná skúška offline mapy vyžaduje vyše 250 MB dočasného úložiska. Premenná `MEASURE_PREVIOUS_BUILD` môže ukazovať na úplný adresár `dist` staršej verzie.
 
 ### Porovnanie s predchádzajúcou zostavou
 

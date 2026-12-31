@@ -120,6 +120,8 @@ python3 scripts/build.py native
 
 ## Vývoj a overenie
 
+Vo Windows použite [postup pre PowerShell](docs/desktop.md#spustenie-kontrol). Príkazy pre macOS a Linux spustite z koreňa projektu.
+
 ```sh
 export PATH="$PWD/target/toolchain/local/bin:$PATH"
 export BLOOD_TOOLCHAIN=local BLOOD_OFFLINE=1

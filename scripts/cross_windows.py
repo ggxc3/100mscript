@@ -76,7 +76,7 @@ def sources(folder):
         yield path.name, flags
 
 
-def link(folder, env, gui):
+def link(folder, env, gui, *, test_driver=False):
     product = "100mscript" if gui else "measure"
     native = os.name == "nt"
     exe = product + ".exe"
@@ -105,21 +105,22 @@ def link(folder, env, gui):
     libs = ["kernel32", "bcrypt", "ws2_32"]
     if gui:
         libs.extend(GUI_LIBS)
+    # The desktop checks use the GUI libraries and read assets from the
+    # actual product. Keep stdout so the parent can verify each completion.
+    sub = "windows" if gui and not test_driver else "console"
     if native:
         libs.extend(["synchronization", "legacy_stdio_definitions", "msvcrt", "ucrt", "vcruntime"])
-        sub = "windows" if gui else "console"
         driver = ["clang", f"--target={TRIPLE}", "-fms-runtime-lib=dll", "-fuse-ld=lld",
                   "-Wl,/Brepro", "-Wl,/NODEFAULTLIB:libcmt", "-Wl,/STACK:8388608", "-Wl,/OPT:REF",
                   "-Wl,/OPT:SAFEICF", "-Wl,/DEBUG:NONE", "-Wl,/MANIFEST:NO", f"-Wl,/SUBSYSTEM:{sub}",
                   "-Wl,/ENTRY:mainCRTStartup"]
     else:
         libs.append("api-ms-win-core-synch-l1-2-0")
-        sub = "windows" if gui else "console"
         driver = ["zig", "cc", "-target", "x86_64-windows-gnu", "-s", "-Wl,--stack,8388608",
                   "-Wl,--gc-sections", f"-Wl,--subsystem,{sub}"]
     run(*driver, *objects, "app.res", *("-l" + name for name in libs), "-o", exe)
     path = folder / exe
-    if gui:
+    if gui and not test_driver:
         # Attach once, to a freshly linked image. Distribution copies this
         # exact file into both the standalone download and the portable ZIP.
         with path.open("ab") as dest:
@@ -127,21 +128,26 @@ def link(folder, env, gui):
     return path
 
 
-def binaries(blood, env, out, *, gui=True):
+def build_one(blood, env, project, dest, *, test_driver=False):
     env = dict(env, BLOOD_CPU=env.get("BLOOD_CPU", "x86-64"))
     if env.get("LLVM_BIN"):
         env["PATH"] = env["LLVM_BIN"] + os.pathsep + env["PATH"]
     if os.name != "nt":
         env.update(ZIG_GLOBAL_CACHE_DIR=str(ROOT / "target/cross/cache"),
                    ZIG_LOCAL_CACHE_DIR=str(ROOT / "target/cross/local"))
-    out.mkdir(parents=True, exist_ok=True)
-    for project in (["native", "desktop"] if gui else ["native"]):
-        with tempfile.TemporaryDirectory(dir=out) as tmp:
-            folder = Path(tmp) / "ir"
-            subprocess.run([blood, "build", "--release", "--frozen", "--offline", "--target", TRIPLE,
-                            "--emit", "ir", "-o", folder], cwd=ROOT / project, env=env, check=True)
-            result = link(folder, env, project == "desktop")
-            result.replace(out / result.name)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        folder = Path(tmp) / "ir"
+        subprocess.run([blood, "build", "--release", "--frozen", "--offline", "--target", TRIPLE,
+                        "--emit", "ir", "-o", folder], cwd=project, env=env, check=True)
+        result = link(folder, env, project.name == "desktop", test_driver=test_driver)
+        result.replace(dest)
+
+
+def binaries(blood, env, out, *, gui=True):
+    build_one(blood, env, ROOT / "native", out / "measure.exe")
+    if gui:
+        build_one(blood, env, ROOT / "desktop", out / "100mscript.exe")
 
 
 if __name__ == "__main__":
