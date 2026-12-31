@@ -213,6 +213,19 @@ fn run_wizard(task:u8,files:str,dir:str,shots:str)
         if protocol { assert r.data.map.workbook_rows.len() > 0 }
         if task == 1 { assert r.data.summary.frequency_stats.len() == 2 }
     }
+    if task == workflow.REPORT_AREA || task == workflow.COVERAGE {
+        let flow = s.active.e.flow()
+        s.navigate(HOME)
+        if protocol {
+            select_task(mut s,workflow.REPORT_STATIONS)
+            activate(mut s,footer_key("back"))
+        }
+        assert s.page == HOME && s.unsaved()
+        checkpoint(mut s,shots,"pending-$task")
+        activate(mut s,page_key(HOME).child("pending").child("resume-$flow"))
+        drain(mut s)
+        assert s.page == RESULTS && s.active.e.task == task && s.current && s.active.unsaved()
+    }
     if task == 3 { independent_exports(mut s)? }
     checkpoint(mut s,shots,"result-$task")
     if task >= 2 {

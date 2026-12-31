@@ -167,7 +167,7 @@ fn footer(mut v:ui.View<Msg>,s:Desk,p:Palette) {
             let kind = if ready { Kind.Main } else { Kind.Off }
             match s.page {
                 MAPPING | RULES | TIME => button(mut v,p,"confirm","Skontrolovať dáta",kind,.Review),
-                FILES => button(mut v,p,"review","Skontrolovať dáta  →",kind,.Review),
+                FILES => button(mut v,p,"review",if s.active.e.protocol() { "Skontrolovať podklady  →" } else { "Skontrolovať dáta  →" },kind,.Review),
                 REVIEW => {
                     if s.checked && s.active.checked is .Some(report) {
                         if report.report.blocked is .None {
@@ -175,7 +175,16 @@ fn footer(mut v:ui.View<Msg>,s:Desk,p:Palette) {
                         } else { btn(mut v,p,"inputs","Upraviť podklady",.Go(FILES)) }
                     } else { button(mut v,p,"review","Skontrolovať znova",kind,.Review) }
                 },
-                SETTINGS => button(mut v,p,"start",if s.active.e.protocol() { "Pripraviť protokol  →" } else { "Spustiť výpočet  →" },kind,.Start),
+                SETTINGS => {
+                    let report = s.active.e.protocol()
+                    if s.active.unsaved() {
+                        label(mut v,if report { "Nahradíte neuložený protokol." } else { "Nový výpočet nahradí neuložený výsledok." },p.error,12.5,true)
+                    }
+                    let action = if s.checked && s.accepted {
+                        if report { "Pripraviť protokol  →" } else { "Spustiť výpočet  →" }
+                    } else if report { "Skontrolovať a pripraviť  →" } else { "Skontrolovať a vypočítať  →" }
+                    button(mut v,p,"start",action,kind,.Start)
+                },
                 RESULTS => { if s.active.result is .Some(_) {
                     btn(mut v,p,"pdf","Protokol PDF",.Go(PDF))
                     button(mut v,p,"output",if s.active.e.protocol() { "Uložiť protokol" } else { "Uložiť výsledky" },kind,.Go(OUTPUT))

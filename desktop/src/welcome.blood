@@ -91,9 +91,26 @@ fn group_title(mut v:ui.View<Msg>,p:Palette,report:bool) {
         }
     }
 }
+fn result_link(mut v:ui.View<Msg>,p:Palette,w:Workspace) {
+    if !w.unsaved() { return }
+    let .Some(r) = w.result else { return }
+    let id = w.e.flow()
+    btn(mut v,p,"resume-$id",TASK_NAMES[r.task],.Resume(id))
+}
+
 fn welcome(mut v:ui.View<Msg>,s:Desk,p:Palette) {
     let gap = if p.small { 12.0f32 } else { 18.0f32 }
     title(mut v,p,"Čo chcete vytvoriť?","Vyberte si výstup. V ďalšom kroku uvidíte presný zoznam potrebných súborov.")
+    if s.unsaved() {
+        let b = block(mut v,p.amber,12.0,8.0)
+        v.row("pending",ui.Box { align:.Center,..b }) { mut v =>
+            label(mut v,"Čaká na uloženie",p.ink,13.0,true)
+            for i in [workflow.COVERAGE,workflow.REPORT_AREA,workflow.REPORT_STATIONS] {
+                if s.active.e.flow() == i { result_link(mut v,p,s.active) }
+                else if s.parked.get_view(i) is .Some(w) { result_link(mut v,p,w) }
+            }
+        }
+    }
     if s.preset is .Some(saved) && !s.started() {
         let b = block(mut v,p.tint)
         v.row("remembered",ui.Box { align:.Center,..b }) { mut v =>
