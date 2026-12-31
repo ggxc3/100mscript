@@ -1,0 +1,124 @@
+namespace freemap
+
+// Freemap theme. A tag may supply a base feature and, independently, a
+// hiking route, a cycle route, a bridge or a tunnel on the same line.
+fn levels(kind:u8) -> (u8,u8) {
+    match kind {
+        cartography.K_CITY | cartography.K_TOWN | cartography.K_BORDER | cartography.K_MAIN | cartography.K_MOTORWAY | cartography.K_LAKE | cartography.K_RIVER | cartography.K_WOOD | cartography.K_URBAN | cartography.K_RAIL => (0,2),
+        cartography.K_PARK | cartography.K_MEADOW | cartography.K_FIELD | cartography.K_INDUSTRY | cartography.K_VILLAGE | cartography.K_SUBURB | cartography.K_ROAD | cartography.K_LOCAL | cartography.K_COUNTY | cartography.K_PEAK | cartography.K_PROTECTED => (1,2),
+        cartography.K_BUILDING | cartography.K_SERVICE | cartography.K_FOOTWAY | cartography.K_TOWER | cartography.K_SPRING | cartography.K_HALT | cartography.K_LANDMARK | cartography.K_TRANSIT | cartography.K_VIEWPOINT |
+        cartography.K_CHURCH | cartography.K_TREE | cartography.K_ADDRESS | cartography.K_PARKING | cartography.K_POWER | cartography.K_LOCALITY => (3,3),
+        cartography.K_CONTOUR10 | cartography.K_CONTOUR50 => (4,4),
+        _ => (2,2)
+    }
+}
+fn Tags.point(t:Tags) -> Option<u8> {
+    match t.get("place") {
+        "city" => return .Some(cartography.K_CITY),"town" => return .Some(cartography.K_TOWN),"village" => return .Some(cartography.K_VILLAGE),
+        "suburb" => return .Some(cartography.K_SUBURB),"hamlet" => return .Some(cartography.K_DISTRICT),
+        "locality" | "island" => return .Some(cartography.K_LOCALITY),_ => {}
+    }
+    match t.get("natural") {
+        "peak" => return .Some(cartography.K_PEAK),"saddle" => return .Some(cartography.K_SADDLE),
+        "spring" | "hot_spring" => return .Some(cartography.K_SPRING),"tree" => return .Some(cartography.K_TREE),
+        "cave_entrance" => return .Some(cartography.K_LANDMARK),_ => {}
+    }
+    match t.get("highway") { "bus_stop" | "motorway_junction" => return .Some(cartography.K_TRANSIT), _ => {} }
+    match t.get("railway") { "station" | "halt" | "tram_stop" => return .Some(cartography.K_TRANSIT), _ => {} }
+    match t.get("man_made") { "tower" | "mast" => return .Some(cartography.K_TOWER), _ => {} }
+    if t.get("tourism") == "viewpoint" { return .Some(cartography.K_VIEWPOINT) }
+    if t.get("amenity") == "place_of_worship" { return .Some(cartography.K_CHURCH) }
+    if t.name != "" {
+        if t.get("tourism") == "information" { return .Some(cartography.K_HALT) }
+        for item in t.pairs {
+            match item.key {
+                "amenity" | "shop" | "historic" | "tourism" | "aeroway" | "leisure" => return .Some(cartography.K_LANDMARK),
+                _ => {}
+            }
+        }
+    }
+    if t.house != "" { return .Some(cartography.K_ADDRESS) }
+    .None
+}
+fn Tags.land(t:Tags) -> Option<u8> {
+    if t.get("building") != "" { return .Some(cartography.K_BUILDING) }
+    match t.get("amenity") { "parking" => return .Some(cartography.K_PARKING),"grave_yard" => return .Some(cartography.K_CEMETERY),_ => {} }
+    match t.get("natural") {
+        "wood" | "scrub" => return .Some(cartography.K_WOOD),
+        "water" => return .Some(cartography.K_LAKE),
+        "wetland" => return .Some(cartography.K_WETLAND),
+        "bare_rock" | "scree" | "beach" | "glacier" => return .Some(cartography.K_ROCK),
+        "heath" | "fell" => return .Some(cartography.K_MEADOW),
+        _ => {}
+    }
+    match t.get("leisure") {
+        "park" | "garden" | "common" => return .Some(cartography.K_PARK),
+        "pitch" | "playground" | "sports_centre" | "stadium" | "golf_course" => return .Some(cartography.K_SPORT),
+        _ => {}
+    }
+    match t.get("landuse") {
+        "forest" => .Some(cartography.K_WOOD),
+        "farmland" | "farmyard" => .Some(cartography.K_FIELD),
+        "grass" | "meadow" | "village_green" | "recreation_ground" | "greenfield" => .Some(cartography.K_MEADOW),
+        "vineyard" | "orchard" | "allotments" => .Some(cartography.K_ORCHARD),
+        "quarry" => .Some(cartography.K_ROCK),"cemetery" => .Some(cartography.K_CEMETERY),
+        "reservoir" | "basin" => .Some(cartography.K_LAKE),
+        "residential" => .Some(cartography.K_URBAN),
+        "industrial" | "retail" | "commercial" | "construction" | "railway" | "military" |
+        "brownfield" | "landfill" => .Some(cartography.K_INDUSTRY),
+        _ => if t.get("waterway") == "riverbank" { .Some(cartography.K_LAKE) } else { .None }
+    }
+}
+fn Tags.line(t:Tags) -> Option<u8> {
+    let road = t.get("highway")
+    while road.ends_with("_link") { road = road[..road.len()-5].clone() }
+    match road {
+        "motorway" | "trunk" => return .Some(cartography.K_MOTORWAY),
+        "primary" => return .Some(cartography.K_MAIN),"secondary" => return .Some(cartography.K_ROAD),"tertiary" => return .Some(cartography.K_LOCAL),
+        "residential" | "living_street" | "unclassified" | "road" => return .Some(cartography.K_STREET),
+        "service" | "construction" | "raceway" => return .Some(cartography.K_SERVICE),
+        "pedestrian" | "footway" | "steps" | "path" | "via_ferrata" | "bridleway" => return .Some(cartography.K_FOOTWAY),
+        "cycleway" => return .Some(cartography.K_CYCLEWAY),"track" => return .Some(cartography.K_TRACK),_ => {}
+    }
+    match t.get("railway") {
+        "rail" | "light_rail" | "narrow_gauge" | "tram" | "preserved" | "funicular" => return .Some(cartography.K_RAIL),
+        _ => {}
+    }
+    if t.get("aerialway") != "" { return .Some(cartography.K_SKILIFT) }
+    match t.get("waterway") {
+        "river" | "canal" => return .Some(cartography.K_RIVER),
+        "stream" | "ditch" | "drain" => return .Some(cartography.K_STREAM), _ => {}
+    }
+    if t.get("power") != "" { return .Some(cartography.K_POWER) }
+    match t.get("boundary") { "national_park" | "protected_area" => return .Some(cartography.K_PROTECTED),_ => {} }
+    match t.get("aeroway") { "runway" | "taxiway" => return .Some(cartography.K_STREET), _ => {} }
+    match t.get("admin_level") {
+        "2" => .Some(cartography.K_BORDER),"4" | "6" => .Some(cartography.K_COUNTY),"8" | "9" | "10" => .Some(cartography.K_MUNICIPALITY),
+        _ => .None
+    }
+}
+fn trail(key:str) -> Option<u8> {
+    match key {
+        "fmrelhikingredosmc" | "fmrelhikinglocalredosmc" => .Some(cartography.K_HIKERED),
+        "fmrelhikingblueosmc" | "fmrelhikinglocalblueosmc" => .Some(cartography.K_HIKEBLUE),
+        "fmrelhikinggreenosmc" | "fmrelhikinglocalgreenosmc" | "fmreleducation" => .Some(cartography.K_HIKEGREEN),
+        "fmrelhikingyellowosmc" | "fmrelhikinglocalyellowosmc" => .Some(cartography.K_HIKEYELLOW),
+        _ => if (key.starts_with("fmrelbicycle") || key.starts_with("fmrelmtb")) && !key.ends_with("ref") {
+            .Some(cartography.K_BIKE)
+        } else { .None }
+    }
+}
+fn tolerance(z:u8,k:u8,area:bool) -> f64 {
+    match z {
+        0 => if area { 45.0 } else { 100.0 },
+        1 => 14.0,
+        2 => match k {
+            cartography.K_WOOD | cartography.K_FIELD | cartography.K_MEADOW | cartography.K_ORCHARD => 3.5,
+            cartography.K_CONTOUR100 => 5.0,
+            cartography.K_STREAM | cartography.K_TRACK | cartography.K_MUNICIPALITY | cartography.K_PROTECTED => 2.3,
+            _ => 0.85
+        },
+        3 => if k == cartography.K_BUILDING { 0.14 } else { 0.6 },
+        _ => 5.0
+    }
+}

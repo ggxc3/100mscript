@@ -1,0 +1,258 @@
+namespace freemap
+
+// Reader for the non-debug Mapsforge v5 export distributed by Freemap.
+// Only this developer tool consumes .map files. Each structured field is
+// bounded by its parent, including POI/way lengths and dictionary references.
+@derive(Copy)
+struct Reader { pos:u64 = 0, end:u64 }
+fn invalid(message:str) -> measure.Problem { measure.Problem { message:message.clone() } }
+fn Reader.take(mut r:Reader,size:u64) -> u64 fails { measure.Problem } {
+    if size > r.end-r.pos { fail invalid("Neúplný blok Mapsforge.") }
+    let at = r.pos
+    r.pos += size
+    at
+}
+fn Reader.group(mut r:Reader,n:u64) -> Reader fails { measure.Problem } {
+    let pos = r.take(n)?
+    Reader { pos,end:pos+n }
+}
+fn Reader.byte(mut r:Reader,b:[u8]) -> u8 fails { measure.Problem } { b[r.take(1)?] }
+fn Reader.word(mut r:Reader,b:[u8]) -> u16 fails { measure.Problem } { std.bytes.load_u16_be(b,r.take(2)?) }
+fn Reader.int(mut r:Reader,b:[u8]) -> i32 fails { measure.Problem } { std.bytes.load_i32_be(b,r.take(4)?) }
+fn Reader.long(mut r:Reader,b:[u8]) -> u64 fails { measure.Problem } { std.bytes.load_u64_be(b,r.take(8)?) }
+
+fn Reader.number(mut r:Reader,b:[u8],signed:bool) -> i64 fails { measure.Problem } {
+    // VBE-S carries the sign in bit 6 of the last byte.
+    let value = 0i64
+    for shift in [0u32,7u32,14u32,21u32,28u32] {
+        let v = r.byte(b)?
+        if v < 128 {
+            let last = if signed { v & 63 } else { v }
+            value = value | (last.to_i64() << shift.to_i64())
+            if signed && v & 64 != 0 { value = -value }
+            if value < -2147483648 || value > 2147483647 { break }
+            return value
+        }
+        value = value | ((v & 127).to_i64() << shift.to_i64())
+    }
+    fail invalid("Neplatné číslo VBE.")
+}
+fn Reader.count(mut r:Reader,b:[u8]) -> u64 fails { measure.Problem } { r.number(b,false)?.to_u64() }
+fn Reader.part(mut r:Reader,b:[u8]) -> Reader fails { measure.Problem } {
+    let n = r.count(b)?
+    r.group(n)?
+}
+fn Reader.text(mut r:Reader,b:[u8]) -> str fails { measure.Problem } {
+    let block = r.part(b)?
+    std.text.from_utf8_slice(b[block.pos..block.end]) ?? fail invalid("Neplatné kódovanie UTF-8 v mape.")
+}
+fn Reader.optional(mut r:Reader,b:[u8],flags:u8,mask:u8) -> str fails { measure.Problem } {
+    if flags & mask == 0 { return "" }
+    let value = r.text(b)?
+    if (try value.split_once("\r")) is .Ok(pair) { return pair.before }
+    value
+}
+
+struct Tag { key:str,value:str }
+struct Tags {
+    pairs:Vec<Tag> = [], flags:u8 = 0, name:str = "", reference:str = "", house:str = "", elevation:Option<i32> = .None
+}
+fn Tags.get(t:Tags,key:str) -> str {
+    for pair in t.pairs { if pair.key == key { return pair.value.clone() } }
+    ""
+}
+fn Reader.dictionary(mut r:Reader,b:[u8]) -> Vec<Tag> fails { measure.Problem } {
+    let dict = Vec.new<Tag>()
+    let n = r.word(b)?.to_u64()
+    for _ in 0..n {
+        let pair = r.text(b)?.split_once("=") ?? fail invalid("V slovníku chýba hodnota značky.")
+        dict.push(Tag { key:pair.before,value:pair.after })
+    }
+    dict
+}
+fn Reader.tags(mut r:Reader,b:[u8],dict:[Tag],mut tags:Tags) fails { measure.Problem } {
+    tags.pairs.clear()
+    tags.reference = ""
+    tags.elevation = .None
+    let ids = [0u64;15]
+    let n = (r.byte(b)? & 15).to_u64()
+    // All IDs come before the first variable value.
+    for i in 0..n {
+        let at = r.count(b)?
+        if at >= dict.len() { fail invalid("Neznáma značka Mapsforge.") }
+        ids[i] = at
+    }
+    for i in 0..n {
+        let item = dict[ids[i]]
+        let value = item.value.clone()
+        let number:Option<i32> = .None
+        match item.value {
+            "%s" => value = r.text(b)?,
+            "%b" => { let v = r.byte(b)?.to_i32()
+                number = .Some(if v >= 128 { v-256 } else { v }) },
+            "%h" => number = .Some(std.bytes.load_i16_be(b,r.take(2)?).to_i32()),
+            "%i" => number = .Some(r.int(b)?),
+            "%f" => { let v = std.f32.from_bits(std.bytes.load_u32_be(b,r.take(4)?))
+                if !std.f32.is_finite(v) || v < -2147483648.0 || v >= 2147483648.0 { fail invalid("Neplatná výška.") }
+                number = .Some(std.f32.round(v).to_i32()) },
+            _ => {}
+        }
+        if item.key == "ele" && number is .Some(_) { tags.elevation = number }
+        tags.pairs.push(Tag { key:item.key.clone(),value })
+    }
+    tags.flags = r.byte(b)?
+    tags.name = r.optional(b,tags.flags,128)?
+    tags.house = r.optional(b,tags.flags,64)?
+}
+
+@derive(Copy,Eq)
+struct Point { x:f64,y:f64 }
+@derive(Copy)
+struct Rect { west:f64,south:f64,east:f64,north:f64 }
+@derive(Copy)
+struct Block { bounds:Rect, data:Reader,levels:u8 }
+struct Source { poi:Vec<Tag>, way:Vec<Tag>,blocks:Vec<Block> = [],stamp:u64 }
+
+fn mx(side:f64,lon:f64) -> u64 { ((0.5+lon/360.0)*side).to_u64() }
+fn my(side:f64,lat:f64) -> u64 needs { measure.GeoMath } {
+    ((0.5-measure.GeoMath.asinh(measure.GeoMath.tan(lat*(measure.PI/180.0)))/(2.0*measure.PI))*side).to_u64()
+}
+fn latitude(side:f64,y:u64) -> f64 needs { measure.GeoMath } {
+    measure.GeoMath.atan(measure.GeoMath.sinh((1.0-2.0*y.to_f64()/side)*measure.PI))*measure.DEG
+}
+fn Source.open(b:[u8]) -> Source needs { measure.GeoMath } fails { measure.Problem } {
+    if b.len() < 24 || !std.bytes.eq(b[..20],"mapsforge binary OSM") { fail invalid("Očakáva sa mapa Mapsforge.") }
+    let file = Reader { pos:24,end:b.len() }
+    let h = file.group(std.bytes.load_u32_be(b,20).to_u64())?
+    measure.require(h.int(b)? == 5 && h.long(b)? == b.len(),"Očakáva sa úplná mapa verzie 5.")?
+    let stamp = h.long(b)?
+    let south = h.int(b)?.to_f64()/1e6
+    let west = h.int(b)?.to_f64()/1e6
+    let north = h.int(b)?.to_f64()/1e6
+    let east = h.int(b)?.to_f64()/1e6
+    measure.require(south < north && west < east && south > 45.0 && north < 51.0 && west > 14.0 && east < 25.0,
+        "Očakáva sa mapa Slovenska.")?
+    measure.require(h.word(b)? == 256 && h.text(b)? == "Mercator","Neznáma projekcia alebo rozmer dlaždíc.")?
+    let flags = h.byte(b)?
+    if flags & 128 != 0 { fail invalid("Ladiaca verzia mapy nie je podporovaná.") }
+    if flags & 64 != 0 { let _ = h.take(8)? }
+    if flags & 32 != 0 { let _ = h.take(1)? }
+    for mask in [16u8,8u8,4u8] { let _ = h.optional(b,flags,mask)? }
+    let poi = h.dictionary(b)?
+    let way = h.dictionary(b)?
+    let map = Source { poi,way,stamp }
+    let n = h.byte(b)?.to_u64()
+    for i in 0..n {
+        let z = h.byte(b)?
+        let low = h.byte(b)?
+        let high = h.byte(b)?
+        let start = h.long(b)?
+        let len = h.long(b)?
+        // Rebuild every scale from the most detailed subfile only.
+        if i+1 != n { continue }
+        measure.require(z >= 10 && z <= 14 && low <= high && high <= 30 && start <= b.len() &&
+            len <= b.len()-start,"Neplatný rozsah priblíženia alebo poloha údajov.")?
+        let side = (1u32 << z.to_u32()).to_f64()
+        let left = mx(side,west)
+        let top = my(side,north)
+        let cols = mx(side,east)-left+1
+        let count = cols*(my(side,south)-top+1)
+        let idx = Reader { pos:start, end:start+len }
+        let from = count*5
+        for j in 0..count+1 {
+            let to = len
+            if j < count {
+                let at = idx.take(5)?
+                to = ((b[at] & 127).to_u64() << 32) | std.bytes.load_u32_be(b,at+1).to_u64()
+            }
+            if to < from || to > len || (j == 0 && to != from) { fail invalid("Neplatná poloha dlaždice.") }
+            if to > from {
+                let x = left+(j-1)%cols
+                let y = top+(j-1)/cols
+                let bounds = Rect { west:(x.to_f64()/side-0.5)*360.0,east:((x+1).to_f64()/side-0.5)*360.0,
+                    north:latitude(side,y),south:latitude(side,y+1) }
+                map.blocks.push(Block { bounds,data:Reader { pos:start+from,end:start+to },levels:high-low+1 })
+            }
+            from = to
+        }
+    }
+    measure.require(h.pos == h.end && map.blocks.len() > 0,"V mape chýbajú bloky alebo je poškodená hlavička.")?
+    map
+}
+
+fn Rect.coordinates(r:Rect,lon:i64,lat:i64) -> Point {
+    Point { x:r.west+lon.to_f64()/1e6,y:r.north+lat.to_f64()/1e6 }
+}
+
+fn Block.read(block:Block,b:[u8],map:Source,mut tiles:Tiles) needs { measure.GeoMath } fails { measure.Problem } {
+    let r = block.data
+    let places = 0u64
+    let ways = 0u64
+    for _ in 0..block.levels.to_u64() {
+        places += r.count(b)?
+        ways += r.count(b)?
+    }
+    let points = r.part(b)?
+    let area = block.bounds
+    let tags = Tags {}
+    for _ in 0..places {
+        let y = points.number(b,true)?
+        let x = points.number(b,true)?
+        points.tags(b,map.poi,mut tags)?
+        if tags.flags & 32 != 0 { tags.elevation = .Some(points.number(b,true)?.to_i32()) }
+        tiles.collect(area,tags,[area.coordinates(x,y)],false)
+    }
+    measure.require(points.pos == points.end,"Neplatná dĺžka údajov o bodoch záujmu.")?
+    let path = Vec.new<Point>()
+    for _ in 0..ways {
+        let way = r.part(b)?
+        let _ = way.word(b)? // subtile visibility bitmap
+        way.tags(b,map.way,mut tags)?
+        let flags = tags.flags
+        tags.reference = way.optional(b,flags,32)?
+        if flags & 16 != 0 {
+            let _ = way.number(b,true)?
+            let _ = way.number(b,true)?
+        }
+        let groups = if flags & 8 != 0 { way.count(b)? } else { 1u64 }
+        for _ in 0..groups {
+            let rings = way.count(b)?
+            for ring in 0..rings {
+                let count = way.count(b)?
+                measure.require(count >= 2 && count <= 65536,"Neplatný počet bodov línie.")?
+                path.clear()
+                let y = way.number(b,true)?
+                let x = way.number(b,true)?
+                let dx = 0i64
+                let dy = 0i64
+                path.push(area.coordinates(x,y))
+                for _ in 1..count {
+                    let lat = way.number(b,true)?
+                    let lon = way.number(b,true)?
+                    dy = if flags & 4 != 0 { dy+lat } else { lat }
+                    dx = if flags & 4 != 0 { dx+lon } else { lon }
+                    y += dy
+                    x += dx
+                    path.push(area.coordinates(x,y))
+                }
+                tiles.collect(area,tags,path,ring > 0)
+            }
+        }
+        measure.require(way.pos == way.end,"Nesprávna dĺžka záznamu línie.")?
+    }
+    measure.require(r.pos == r.end,"Neočakávané údaje za koncom bloku.")?
+}
+
+test "Mapsforge VBE sign, continuations and numeric limits" {
+    let b = [0x41u8,0x41u8,0xdeu8,0xc0u8,0x01u8,0x80u8,0x80u8,0x80u8,0x80u8,0x80u8]
+    let r = Reader { end:b.len() }
+    assert r.number(b,true)? == -1 && r.count(b)? == 65 && r.number(b,true)? == 24670
+    assert (try r.count(b)) is .Err(_) && (try r.count(b)) is .Err(_)
+}
+
+test "reject short files and out-of-range map headers" {
+    provide { measure.GeoMath } {
+        assert (try Source.open([])) is .Err(_)
+        assert (try Source.open("mapsforge binary OSMxxxx")) is .Err(_)
+    }
+}

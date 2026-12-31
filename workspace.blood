@@ -1,1 +1,1 @@
-Workspace { members: ["blood", "blood/cartography", "blood/workflow", "web/panel", "disk", "native", "desktop", "web/engine", "scripts/wasm_link"] }
+Workspace { members: ["blood", "blood/cartography", "blood/workflow", "web/panel", "disk", "native", "desktop", "web/engine", "scripts/wasm_link", "scripts/freemap"] }

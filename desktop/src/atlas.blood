@@ -1,7 +1,6 @@
 namespace desktop
 
 const SK:measure.MapBox = measure.MapBox { x0:-605000.0,y0:-1353000.0,x1:-145000.0,y1:-1132000.0 }
-const SIDES:[f64;9] = [131072.0,16384.0,4096.0,2048.0,4096.0,32768.0,32768.0,32768.0,131072.0]
 
 fn blank_extent() -> measure.MapBox {
     measure.MapBox { x0:std.f64.INFINITY,y0:std.f64.INFINITY,x1:-std.f64.INFINITY,y1:-std.f64.INFINITY }
@@ -26,7 +25,7 @@ fn transform(x:f64,y:f64,scale:f64,w:u64,h:u64) -> measure.MapView {
 
 struct Feature { area:measure.MapBox,from:u64,to:u64,name:str }
 struct Tile {
-    key:str, vertices:Vec<measure.MapXY> = [], layers:Vec<Vec<Feature>> = Vec.filled(KIND_COUNT,Vec.new<Feature>())
+    key:str, vertices:Vec<measure.MapXY> = [], layers:Vec<Vec<Feature>> = Vec.filled(cartography.KIND_COUNT,Vec.new<Feature>())
 }
 struct Texture { key:str,level:u8,corner:measure.MapXY,size:u64,pixels:Vec<u8>,dark:bool }
 struct FrameTiles {
@@ -35,11 +34,11 @@ struct FrameTiles {
 
 fn vector_tile(data:[u8],key:str,z:u8,x:i32,y:i32) -> Tile fails { measure.Problem } {
     let t = Tile { key:key.clone() }
-    let units = if z == 4 { 4096i32 } else { 8192i32 }
+    let units = cartography.UNITS[z]
     let record = measure.MapFeature.default()
     let path = Vec.filled(128,measure.MapXY.default())
     while record.offset < data.len() {
-        let status = measure.map_decode(data,x,y,SIDES[z],units,KIND_COUNT,mut record,mut path)
+        let status = measure.map_decode(data,x,y,cartography.SIDES[z],units,cartography.KIND_COUNT,mut record,mut path)
         if status == 6 { path = Vec.filled(record.count,measure.MapXY.default())
             continue }
         pack_check(status == 0)?
@@ -54,15 +53,15 @@ fn vector_tile(data:[u8],key:str,z:u8,x:i32,y:i32) -> Tile fails { measure.Probl
 }
 
 fn texture_tile(samples:[u8],key:str,z:u8,x:i32,y:i32,dark:bool) -> Texture fails { measure.Problem } {
-    let n = match z { 5 => 64u64, 6 => 256u64, 7 => 1024u64, _ => 512u64 }
+    let n = cartography.SAMPLES[z-5]
     pack_check(samples.len() == n*n)?
     let colors = Vec.new<u32>()
     if z == 8 {
-        for k in [K_URBAN,K_WOOD,K_LAKE] { colors.push(land_rgb(k,dark)) }
+        for k in cartography.OVERVIEW { colors.push(land_rgb(k,dark)) }
     }
     let pixels = Vec.filled(samples.len()*4,0u8)
     pack_check(cartography.texture(samples,colors,true,mut pixels) != 0)?
-    let corner = measure.MapXY { x:x.to_f64()*SIDES[z],y:(y.to_f64()+1.0)*SIDES[z] }
+    let corner = measure.MapXY { x:x.to_f64()*cartography.SIDES[z],y:(y.to_f64()+1.0)*cartography.SIDES[z] }
     Texture { key:key.clone(),level:z,corner,size:n,pixels,dark }
 }
 
@@ -106,7 +105,7 @@ fn Atlas.visible(mut a:Atlas,area:measure.MapBox,scale:f64,dark:bool) -> FrameTi
     for i in 0..(n+1) {
         let z = levels[i]
         let ranges = [0i32;4]
-        if measure.map_tiles(area,SK,SIDES[z],mut ranges) == 0 { continue }
+        if measure.map_tiles(area,SK,cartography.SIDES[z],mut ranges) == 0 { continue }
         let x = ranges[0]
         while x <= ranges[1] {
             let y = ranges[2]
@@ -146,7 +145,7 @@ fn interpolate(row:[u8],u:u64,v:u64,x:u32,y:u32,d:u64) -> u32 {
 }
 fn relief(mut p:Pen,t:Texture,v:measure.MapView) {
     let (left,top) = screen(v,t.corner)
-    let span = SIDES[t.level]*v.scale
+    let span = cartography.SIDES[t.level]*v.scale
     if span <= 0.0 { return }
     let x0 = clamp_pixel(left,p.page.width)
     let x1 = clamp_pixel(left+span,p.page.width)
@@ -181,7 +180,7 @@ fn relief(mut p:Pen,t:Texture,v:measure.MapView) {
 fn land(mut p:Pen,tiles:[Tile],v:measure.MapView,clip:measure.MapBox,dark:bool) {
     for k in LAND {
         let color = pigment(land_rgb(k,dark))
-        let outline = k == K_BUILDING && v.scale >= 0.65
+        let outline = k == cartography.K_BUILDING && v.scale >= 0.65
         for t in tiles {
             for f in t.layers[k] {
                 if !measure.map_overlap(f.area,clip) || measure.map_span(f.area)*v.scale < 1.0 { continue }
@@ -219,13 +218,13 @@ fn trails(mut p:Pen,tiles:[Tile],v:measure.MapView,clip:measure.MapBox,style:Ink
 }
 fn paths(mut p:Pen,tiles:[Tile],v:measure.MapView,clip:measure.MapBox,dark:bool) {
     for style in line_inks(v.scale,dark) {
-        if style.kind == K_RAIL && v.scale < 0.003 { continue }
+        if style.kind == cartography.K_RAIL && v.scale < 0.003 { continue }
         if style.edge != 0 {
             let w = style.width+(if v.scale < 0.08 { 0.8 } else { 1.8 })
             trails(mut p,tiles,v,clip,style,w,style.edge)
         }
         trails(mut p,tiles,v,clip,style,style.width,style.face)
-        if style.kind == K_RAIL && v.scale >= 0.15 {
+        if style.kind == cartography.K_RAIL && v.scale >= 0.15 {
             trails(mut p,tiles,v,clip,Ink { dash:6.0,gap:4.0,..style },style.width*0.55,shade(dark,0xfffefa,0x433e51))
         }
     }

@@ -1,0 +1,101 @@
+namespace freemap
+
+// Developer tool. Uses a local Mapsforge V5 file, never makes a network
+// request and will not replace an existing set of shipped map files.
+fn Tile.archive(t:Tile) -> u64 {
+    match t.level {
+        0 | 1 | 8 => 0,
+        2 => 1+((t.x%2+2)%2).to_u64(),
+        3 => 3+((t.x%3+3)%3).to_u64(),
+        4 => 6+((t.x%2+2)%2).to_u64(),
+        _ => 8
+    }
+}
+
+fn ordered(ids:[Tile]) -> Vec<Tile> {
+    let list = ids.to_vec()
+    std.sort.sort_by_key(mut list) { k => (k.level,k.x,k.y) }
+    list
+}
+
+fn notice(b:[u8],stamp:u64) -> str fails { measure.Problem } {
+    measure.require(stamp <= 9223372036854,"Neplatný dátum mapy.")?
+    let date = std.time.format_rfc3339(std.time.Timestamp { ns:stamp.to_i64()*1000000 })
+    let hash = std.enc.hex_32(std.crypto.sha256(b))
+    "Freemap Slovakia · https://www.freemap.sk/ · Map data © OpenStreetMap contributors\nhttps://www.openstreetmap.org/copyright\nhttps://download.freemap.sk/LocusMap/freemapV5-slovakia.zip\nfreemapV5-slovakia.osm.map · $date · SHA-256 $hash\nDerived database under ODbL 1.0 · https://opendatacommons.org/licenses/odbl/1-0/\nSelected geometries in EPSG:5514, relief interpolated from Freemap contour elevations.\nhttps://github.com/ggxc3/100mscript/tree/main/scripts/freemap\n"
+}
+
+fn parse(path:str) -> (str,Tiles) needs { std.sys.Fs,std.sys.Stdio,measure.GeoMath } fails { measure.Problem } {
+    let b = std.sys.Fs.read(path) catch { e => fail disk.io_error(e) }
+    let map = Source.open(b)?
+    let license = notice(b,map.stamp)?
+    std.sys.Stdio.eprintln("${license}${map.blocks.len()} map blocks, ${cartography.KIND_COUNT} supported feature classes")
+    let tiles = Tiles { proj:measure.krovak() }
+    for i in 0..map.blocks.len() {
+        map.blocks[i].read(b,map,mut tiles) catch { e => fail measure.message_at("Blok $i",e) }
+        measure.require(!tiles.overflow,"Blok $i obsahuje príliš veľký objekt.")?
+        if i%400 == 0 { std.sys.Stdio.eprintln("Read $i blocks, ${tiles.vectors.len()} tiles") }
+    }
+    (license,tiles)
+}
+
+fn add_tile(mut archive:zip.Archive,key:Tile,data:[u8]) fails { measure.Problem } {
+    let path = "${key.level}/${key.x}/${key.y}"
+    archive.put(path,data,.Deflated) ?? fail invalid("Chyba pri zápise dlaždice $path.")
+}
+fn add_overview(mut archive:zip.Archive,mut o:Overview) fails { measure.Problem } {
+    let views = Map.new<Tile,bool>()
+    for t in o.layers.keys_view() { let _ = views.ensure(Tile { level:8,x:t.x,y:t.y },true) }
+    for key in ordered(views.keys_view()) { add_tile(mut archive,key,o.render(key))? }
+}
+fn add_terrain(mut archive:zip.Archive,t:Terrain) fails { measure.Problem } {
+    for k in ordered(t.cells.keys_view()) {
+        let levels = t.shade(k)
+        for i in 0..levels.len() {
+            for v in levels[i] {
+                if v == 16 { continue }
+                add_tile(mut archive,Tile { level:5+i.to_u8(),x:k.x,y:k.y },levels[i])?
+                break
+            }
+        }
+    }
+}
+
+fn save(out:str,i:u64,license:str,keys:[Tile],mut tiles:Tiles) needs { std.sys.Fs,std.sys.Stdio } fails { measure.Problem } {
+    let archive = zip.Archive.new()
+    archive.put("ODbL.txt",license,.Deflated) ?? fail invalid("Licenciu ODbL sa nepodarilo zapísať.")
+    if i == 0 { add_overview(mut archive,mut tiles.overview)? }
+    for key in keys {
+        if key.archive() != i { continue }
+        let index = tiles.vectors.index_of(key) ?? continue
+        let data = tiles.vectors.values_view()[index]
+        if data.len() > 0 { add_tile(mut archive,key,data)? }
+    }
+    if i == 8 { add_terrain(mut archive,tiles.terrain)? }
+    let path = std.path.join(out,"freemap-$i.zip")
+    let bytes = archive.to_bytes()
+    std.sys.Fs.write_atomic(path,bytes) catch { e => fail disk.io_error(e) }
+    std.sys.Stdio.eprintln("$i: ${archive.entries().len()-1} tiles, ${bytes.len()} bytes")
+}
+
+fn run(args:[str]) needs { std.sys.Fs,std.sys.Stdio,measure.GeoMath } fails { measure.Problem } {
+    measure.require(args.len() == 2,"build_freemap freemapV5-slovakia.osm.map priečinok")?
+    std.sys.Fs.make_dir_all(args[1]) catch { e => fail disk.io_error(e) }
+    let entries = std.sys.Fs.list(args[1]) catch { e => fail disk.io_error(e) }
+    measure.require(entries.len() == 0,"Vyberte prázdny priečinok pre novú mapu Freemap.")?
+    let (license,tiles) = parse(args[0])?
+    let keys = ordered(tiles.vectors.keys_view())
+    for i in 0..9 { save(args[1],i,license,keys,mut tiles)? }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, measure.GeoMath } {
+        try {
+            run(std.os.args())?
+            0u8
+        } catch { measure.Problem { message } => {
+            std.sys.Stdio.eprintln("Error: $message")
+            1u8
+        } }
+    }
+}

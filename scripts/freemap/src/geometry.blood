@@ -1,0 +1,180 @@
+namespace freemap
+
+// Clip to the original block before projecting and then again to each
+// metric tile. This removes Mapsforge's overlap, including duplicate roads.
+fn Point.lerp(a:Point,b:Point,t:f64) -> Point { Point { x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t } }
+fn Rect.around(path:[Point]) -> Rect {
+    let a = path[0]
+    let r = Rect { west:a.x,east:a.x,south:a.y,north:a.y }
+    for p in path {
+        r.west = std.f64.min(r.west,p.x)
+        r.east = std.f64.max(r.east,p.x)
+        r.south = std.f64.min(r.south,p.y)
+        r.north = std.f64.max(r.north,p.y)
+    }
+    r
+}
+fn Rect.contains(r:Rect,p:Point) -> bool { p.x >= r.west && p.x <= r.east && p.y >= r.south && p.y <= r.north }
+fn Rect.span(r:Rect) -> f64 { std.f64.max(r.east-r.west,r.north-r.south) }
+fn Rect.center(r:Rect) -> Point { Point { x:(r.west+r.east)*0.5,y:(r.north+r.south)*0.5 } }
+
+fn Rect.segment(r:Rect,a:Point,b:Point) -> Option<(Point,Point)> {
+    let lo = 0.0
+    let hi = 1.0
+    let dx = b.x-a.x
+    let dy = b.y-a.y
+    for (p,q) in [(-dx,a.x-r.west),(dx,r.east-a.x),(-dy,a.y-r.south),(dy,r.north-a.y)] {
+        if p < 0.0 { lo = std.f64.max(lo,q/p) }
+        else if p > 0.0 { hi = std.f64.min(hi,q/p) }
+        else if q < 0.0 { return .None }
+        if hi <= lo { return .None }
+    }
+    .Some((if lo == 0.0 { a } else { a.lerp(b,lo) }, if hi == 1.0 { b } else { a.lerp(b,hi) }))
+}
+fn Rect.side(r:Rect,edge:u64,p:Point) -> f64 {
+    match edge { 0 => p.x-r.west,1 => r.east-p.x,2 => p.y-r.south,_ => r.north-p.y }
+}
+fn Rect.ring(r:Rect,path:[Point]) -> Vec<Point> {
+    let buf = path.to_vec()
+    let out = Vec.new<Point>()
+    for edge in 0..4 {
+        if buf.len() == 0 { break }
+        let a = buf[buf.len()-1]
+        let d = r.side(edge,a)
+        for b in buf {
+            let e = r.side(edge,b)
+            if (d < 0.0) != (e < 0.0) { out.push(a.lerp(b,d/(d-e))) }
+            if e >= 0.0 { out.push(b) }
+            a = b
+            d = e
+        }
+        let prev = std.mem.replace(mut buf,move out)
+        out = move prev
+        out.clear()
+    }
+    buf
+}
+fn Rect.clip(r:Rect,path:[Point],area:bool,visit:|[Point]| -> ()) {
+    let inside = true
+    for p in path { if !r.contains(p) { inside = false
+        break } }
+    if inside { visit(path)
+        return }
+    if area {
+        let ring = r.ring(path)
+        if ring.len() >= 3 { visit(ring) }
+    } else {
+        let line = Vec.new<Point>()
+        for i in 1..path.len() {
+            let .Some((a,b)) = r.segment(path[i-1],path[i]) else { continue }
+            if line.len() == 0 || line[line.len()-1] != a {
+                if line.len() >= 2 { visit(line) }
+                line.clear()
+                line.push(a)
+            }
+            line.push(b)
+        }
+        if line.len() >= 2 { visit(line) }
+    }
+}
+fn Point.forward(p:Point,proj:measure.Krovak) -> Point needs { measure.GeoMath } {
+    let (x,y) = measure.sjtsk(proj,p.x,p.y)
+    Point { x,y }
+}
+
+fn projected(proj:measure.Krovak,path:[Point],hole:bool,area:bool) -> Vec<Point> needs { measure.GeoMath } {
+    let out = Vec.with_capacity<Point>(path.len()+1)
+    for p in path { out.push(p.forward(proj)) }
+    if area {
+        if out[0] != out[out.len()-1] { out.push(out[0]) }
+        let winding = 0.0
+        for i in 1..out.len() { winding += out[i-1].x*out[i].y-out[i-1].y*out[i].x }
+        if (winding < 0.0) != hole { out.reverse() }
+    }
+    out
+}
+
+// Iterative Douglas–Peucker. Endpoints survive, including clipped junctions.
+fn simplify(p:[Point],tol:f64) -> Vec<Point> {
+    if p.len() <= 2 || tol <= 0.0 { return p.to_vec() }
+    let keep = Vec.filled(p.len(),false)
+    let end = p.len()-1
+    keep[0] = true
+    keep[end] = true
+    let stack:Vec<(u64,u64)> = [(0u64,end)]
+    while stack.try_pop() is .Some((i,j)) {
+        let a = p[i]
+        let x = p[j].x-a.x
+        let y = p[j].y-a.y
+        let len = std.f64.max(x*x+y*y,0.00001)
+        let best = tol*tol
+        let index = i
+        for k in i+1..j {
+            let dx = p[k].x-a.x
+            let dy = p[k].y-a.y
+            let f = std.f64.min(1.0,std.f64.max(0.0,(dx*x+dy*y)/len))
+            let u = dx-f*x
+            let v = dy-f*y
+            let d = u*u+v*v
+            if d > best { best = d
+                index = k }
+        }
+        if index != i {
+            keep[index] = true
+            if index > i+1 { stack.push((i,index)) }
+            if j > index+1 { stack.push((index,j)) }
+        }
+    }
+    let out = Vec.new<Point>()
+    for i in 0..p.len() { if keep[i] { out.push(p[i]) } }
+    out
+}
+
+@derive(Copy,Eq,Hash)
+struct Tile { level:u8, x:i32,y:i32 }
+fn quantize(v:f64,origin:i32,z:u8) -> i32 {
+    let limit = cartography.UNITS[z]
+    let n = std.f64.round((v/cartography.SIDES[z]-origin.to_f64())*limit.to_f64()).to_i32()
+    std.num.min(limit,std.num.max(0i32,n))
+}
+fn delta(mut buf:Vec<u8>,n:i32) {
+    let code = (if n < 0 { -2*n-1 } else { 2*n }).to_u32()
+    while code >= 128 { buf.push(((code&127)|128).to_u8())
+        code = code >> 7 }
+    buf.push(code.to_u8())
+}
+fn encode(mut buf:Vec<u8>,kind:u8,title:str,tile:Tile,path:[Point],area:bool) -> bool {
+    let start = buf.len()
+    let n = if title.len() <= 255 && std.text.char_count(title) <= 62 { title.len() } else { 0u64 }
+    buf.push(kind)
+    buf.push(n.to_u8())
+    buf.push(0)
+    buf.push(0)
+    if n > 0 { buf.push_bytes(title) }
+    let count = 0u64
+    let a = 0i32
+    let b = 0i32
+    for i in 0..path.len() {
+        let p = path[i]
+        if area && i+1 == path.len() && p == path[0] { break }
+        let x = quantize(p.x,tile.x,tile.level)
+        let y = quantize(p.y,tile.y,tile.level)
+        if count == 0 {
+            buf.push((x & 255).to_u8())
+            buf.push((x >> 8).to_u8())
+            buf.push((y & 255).to_u8())
+            buf.push((y >> 8).to_u8())
+        } else if x != a || y != b {
+            delta(mut buf,x-a)
+            delta(mut buf,y-b)
+        } else { continue }
+        count += 1
+        a = x
+        b = y
+    }
+    let min = if area { 3u64 } else if path.len() > 1 { 2u64 } else { 1u64 }
+    if count < min || count > 65535 { buf.truncate(start)
+        return count <= 65535 }
+    std.bytes.store_u16_le_slice(mut buf,start+2,count.to_u16())
+    true
+}

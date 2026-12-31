@@ -1,0 +1,104 @@
+namespace freemap
+
+// The overview is a six-bit coverage mask with two high bits for the land
+// class. Work on the same 4×4 sample grid as earlier editions of the atlas.
+// Sort edges once by their first covered scanline. At a shared vertex
+// preserve the previous crossing order to keep adjacent areas seamless.
+@derive(Copy)
+struct Edge { start:u64,end:u64,x:i64,dx:i64,wind:i64 }
+struct Overview { layers:Map<Tile,Vec<Edge>> = Map.new<Tile,Vec<Edge>>() }
+
+@derive(Copy)
+struct Corner { x:i64,y:i64 }
+
+fn corner(p:Point,tile:Tile) -> Corner {
+    // At this zoom, 256 metres per pixel, in 1/256 pixel fixed point.
+    let x = p.x-tile.x.to_f64()*cartography.SIDES[0]
+    let y = (tile.y+1).to_f64()*cartography.SIDES[0]-p.y
+    Corner { x:x.to_f32().to_i64(),y:y.to_f32().to_i64() }
+}
+
+fn edge(mut events:Vec<Edge>,a:Corner,b:Corner) {
+    let up = a.y > b.y
+    let low = if up { b } else { a }
+    let high = if up { a } else { b }
+    let y0 = (low.y+32)/64
+    let y1 = (high.y+32)/64
+    if y0 == y1 { return }
+    // Step in 16.16 units, at sample centres. Snap the first intersection
+    // to the grid used by the existing binary tile format.
+    let dx = std.num.max(-2147483648i64,std.num.min(2147483647i64,
+        (high.x-low.x)*65536/(high.y-low.y)))
+    let x = (low.x+((dx*(y0*64+32-low.y)) >> 16))*1024
+    events.push(Edge { start:y0.to_u64(),end:y1.to_u64(),x,dx,wind:if up { -1 } else { 1 } })
+}
+
+fn Overview.add(mut o:Overview,k:u8,tile:Tile,points:[Point]) {
+    if points.len() < 3 { return }
+    for i in 0..cartography.OVERVIEW.len() {
+        if k != cartography.OVERVIEW[i] { continue }
+        let index = o.layers.ensure(Tile { level:i.to_u8(),x:tile.x,y:tile.y },[])
+        let layer = o.layers.values_view_mut()
+        let prev = corner(points[points.len()-1],tile)
+        for p in points {
+            let at = corner(p,tile)
+            edge(mut layer[index],prev,at)
+            prev = at
+        }
+        return
+    }
+}
+
+fn coverage(mut pixels:Vec<u8>,mut events:Vec<Edge>,layer:u8) {
+    if events.len() == 0 { return }
+    events.sort_by_key { e => (e.start,e.x) }
+    let n = cartography.SAMPLES[3]
+    let alpha = Vec.filled(n*n,0u16)
+    let active = Vec.new<Edge>()
+    let next = 0u64
+    for row in 0..n*4 {
+        active.retain { e => e.end > row }
+        let first = if next < events.len() && events[next].start == row { events[next].x } else { 2147483647i64 }
+        while next < events.len() && events[next].start == row {
+            active.push(events[next])
+            next += 1
+        }
+        // For coincident edges, enter the new spans from left to right.
+        active.sort_by_key { e => (e.x,if e.x > first && e.start < row { 1u8 } else { 0u8 }) }
+        let wind = 0i64
+        let last = 0u64
+        for i in 0..active.len() {
+            let e = active[i]
+            let x = std.num.min(2048i64,std.num.max(0i64,(e.x+32768) >> 16)).to_u64()
+            active[i].x += e.dx
+            if wind == 0 { last = x }
+            wind += e.wind
+            if wind != 0 { continue }
+            while last < x {
+                let col = last/4
+                let end = std.num.min(x,4*(col+1))
+                // Four complete sample rows total 255 (64+64+64+63).
+                let inc = if end-last == 4 && row%4 == 3 { 63u16 } else { ((end-last)*16).to_u16() }
+                alpha[row/4*n+col] += inc
+                last = end
+            }
+        }
+    }
+    for i in 0..pixels.len() {
+        let v = std.num.min(255u16,alpha[i])
+        if v >= 4 && (pixels[i] == 0 || v >= 128) {
+            pixels[i] = (layer << 6) | (v >> 2).to_u8()
+        }
+    }
+}
+
+fn Overview.render(mut o:Overview,tile:Tile) -> Vec<u8> {
+    let n = cartography.SAMPLES[3]
+    let out = Vec.filled(n*n,0u8)
+    for i in 0..cartography.OVERVIEW.len() {
+        let index = o.layers.index_of(Tile { level:i.to_u8(),x:tile.x,y:tile.y }) ?? continue
+        let layers = o.layers.values_view_mut()
+        coverage(mut out,mut layers[index],i.to_u8())
+    }
+    out
+}

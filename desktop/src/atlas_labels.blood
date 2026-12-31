@@ -32,7 +32,7 @@ struct Caption { x:f64,y:f64,kind:u8,name:str }
 fn visible_names(tiles:[Tile],v:measure.MapView,clip:measure.MapBox) -> Vec<Vec<Caption>> {
     let groups = Vec.filled(14,Vec.new<Caption>())
     for t in tiles {
-        for i in 0..KIND_COUNT {
+        for i in 0..cartography.KIND_COUNT {
             let k = i.to_u8()
             if land_rgb(k,false) != 0 { continue }
             let point = point_rank(k).0 < 14
@@ -65,9 +65,9 @@ fn label_places(mut p:Pen,groups:[Vec<Caption>],fonts:Typefaces,dark:bool,mut us
         let size = sizes[rank]
         for c in groups[rank] {
             let k = c.kind
-            if k == K_TREE || c.name == "" {
-                if k == K_TREE { p.dot(c.x,c.y,2.4,shade(dark,0x7baa73,0x83b890)) }
-                else if k == K_SPRING || k == K_VIEWPOINT || k == K_TRANSIT || k == K_CHURCH || k == K_LANDMARK || k == K_TOWER || k == K_HALT {
+            if k == cartography.K_TREE || c.name == "" {
+                if k == cartography.K_TREE { p.dot(c.x,c.y,2.4,shade(dark,0x7baa73,0x83b890)) }
+                else if k == cartography.K_SPRING || k == cartography.K_VIEWPOINT || k == cartography.K_TRANSIT || k == cartography.K_CHURCH || k == cartography.K_LANDMARK || k == cartography.K_TOWER || k == cartography.K_HALT {
                     p.dot(c.x,c.y,2.9,shade(dark,0x846589,0xe6c3e8))
                 }
                 continue

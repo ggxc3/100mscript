@@ -1,0 +1,74 @@
+namespace freemap
+
+test "a road leaving and reentering a tile has two visits and shared endpoints" {
+    let a = Rect { west:-2.0,east:0.0,south:-2.0,north:0.0 }
+    let b = Rect { west:0.0,east:2.0,south:-2.0,north:0.0 }
+    let p = [Point { x:-1.0,y:-1.5 },Point { x:1.0,y:-1.5 },
+             Point { x:1.0,y:-0.5 },Point { x:-1.0,y:-0.5 }]
+    let left = Vec.new<Vec<Point>>()
+    let right = Vec.new<Vec<Point>>()
+    a.clip(p,false) { part => left.push(part.to_vec()) }
+    b.clip(p,false) { part => right.push(part.to_vec()) }
+    assert left.len() == 2 && right.len() == 1
+    assert left[0][1] == right[0][0] && left[1][0] == right[0][right[0].len()-1]
+    assert left[0][1].x == 0.0 && left[0][1].y == -1.5
+    assert left[1][0].x == 0.0 && left[1][0].y == -0.5
+}
+
+test "outer and inner rings clipped to the block have opposite winding" {
+    provide { measure.GeoMath } {
+        let r = Rect { west:17.0,east:17.01,south:48.0,north:48.01 }
+        let p = [Point { x:16.0,y:47.0 },Point { x:16.0,y:49.0 },
+                 Point { x:18.0,y:49.0 },Point { x:18.0,y:47.0 },Point { x:16.0,y:47.0 }]
+        let ring = r.ring(p)
+        assert ring.len() >= 4
+        for at in ring { assert r.contains(at) }
+        let proj = measure.krovak()
+        let outside = projected(proj,ring,false,true)
+        let inside = projected(proj,ring,true,true)
+        inside.reverse()
+        assert outside == inside
+        assert outside[0] == outside[outside.len()-1]
+    }
+}
+
+fn pixel(x:f64,y:f64) -> Point { Point { x:-cartography.SIDES[0]+x*256.0,y:-y*256.0 } }
+
+test "country overview preserves holes, north and negative tile coordinates" {
+    let o = Overview {}
+    let k = Tile { level:8,x:-1,y:-1 }
+    o.add(cartography.K_WOOD,k,[pixel(10.0,10.0),pixel(210.0,10.0),pixel(210.0,210.0),pixel(10.0,210.0)])
+    o.add(cartography.K_WOOD,k,[pixel(50.0,50.0),pixel(50.0,120.0),pixel(120.0,120.0),pixel(120.0,50.0)])
+    let tile = o.render(k)
+    let n = cartography.SAMPLES[3]
+    assert tile[20*n+20] == 127 && tile[75*n+75] == 0 && tile[(n-20)*n+20] == 0
+    assert k.archive() == 0 && (Tile { level:3,x:-1,y:-5 }).archive() == 5
+}
+
+test "missing contours do not invent shadows on flat ground" {
+    let h = Vec.filled(WIDTH*WIDTH,0.0f32)
+    let i = WIDTH*(WIDTH/2)+WIDTH/2
+    h[i] = 540.0
+    interpolate(mut h,WIDTH)
+    assert h[0] == 0.0 && h[i] == 540.0
+    for v in slope(h,1) { assert v == 0.0 }
+}
+
+test "western slope crosses the meridian at all relief scales without seams" {
+    provide { measure.GeoMath } {
+        let t = Terrain {}
+        for j in 0..37 {
+            let at = (j.to_f64()-17.5)*CELL
+            let y = -cartography.SIDES[5]*0.5
+            t.contour([Point { x:at,y:y-1800.0 },Point { x:at,y:y+1800.0 }],420+j.to_i32()*10)
+        }
+        let a = t.shade(Tile { level:5,x:-1,y:-1 })
+        let b = t.shade(Tile { level:5,x:0,y:-1 })
+        for i in 0..3 {
+            let n = cartography.SAMPLES[i]
+            let left = a[i][n/2*n+n-1].to_i32()
+            let right = b[i][n/2*n].to_i32()
+            assert left > 16 && right > 16 && left-right <= 1 && right-left <= 1
+        }
+    }
+}

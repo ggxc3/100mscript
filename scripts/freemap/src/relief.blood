@@ -1,0 +1,184 @@
+namespace freemap
+
+// Derive the three hillshade scales solely from the contour elevations in
+// the supplied map. All neighbouring tiles sample a single 32 metre grid.
+const N:u64 = 1024
+const PAD:u64 = 64
+const WIDTH:u64 = N+2*PAD
+const CELL:f64 = 32.0
+struct Terrain { cells:Map<Tile,Vec<u32>> = Map.new<Tile,Vec<u32>>() }
+
+fn Terrain.contour(mut terrain:Terrain,line:[Point],height:i32) needs { measure.GeoMath } {
+    if height <= 0 || height > 3000 { return }
+    let add = (height.to_u32() << 8)+1
+    let last = Tile { level:0,x:0,y:0 }
+    let slot = 0u64
+    for i in 1..line.len() {
+        let a = line[i-1]
+        let b = line[i]
+        let n = std.f64.ceil(measure.GeoMath.hypot(a.x-b.x,a.y-b.y)/(CELL*0.5)).to_u64()
+        for k in 0..n {
+            let at = a.lerp(b,(k.to_f64()+0.5)/n.to_f64())
+            let x = std.f64.floor(at.x/CELL).to_i32()
+            let y = std.f64.floor(at.y/CELL).to_i32()
+            let px = x & 1023
+            let py = y & 1023
+            let key = Tile { level:5,x:(x-px)/1024,y:(y-py)/1024 }
+            if key != last {
+                slot = terrain.cells.index_of(key) ?? terrain.cells.ensure(key,Vec.filled(N*N,0u32))
+                last = key
+            }
+            // Upper bits store the running sum, the low byte the count.
+            let index = py.to_u64()*N+px.to_u64()
+            let cells = terrain.cells.values_view_mut()
+            let value = cells[slot][index]
+            if value & 255 < 255 { cells[slot][index] = value+add }
+        }
+    }
+}
+
+fn sibling(k:u64,n:u64) -> u64 {
+    if k%2 != 0 { std.num.min(k/2+1,n-1) } else if k >= 2 { k/2-1 } else { 0 }
+}
+
+// Interpolate missing values from successively coarser elevations. Unknown
+// heights at the map boundary do not turn into slopes towards sea level.
+fn interpolate(mut h:[f32],w:u64) {
+    if w <= WIDTH/32 { return }
+    let n = w/2
+    let coarse = Vec.filled(n*n,0.0f32)
+    for y in 0..n {
+        for x in 0..n {
+            let i = y*2*w+x*2
+            let total = 0.0f32
+            let count = 0.0f32
+            for v in [h[i],h[i+1],h[i+w],h[i+w+1]] {
+                if v > 0.0 { total += v
+                    count += 1.0 }
+            }
+            if count > 0.0 { coarse[y*n+x] = total/count }
+        }
+    }
+    interpolate(mut coarse,n)
+    for y in 0..w {
+        let y0 = y/2*n
+        let y1 = sibling(y,n)*n
+        for x in 0..w {
+            if h[y*w+x] != 0.0 { continue }
+            let x0 = x/2
+            let x1 = sibling(x,n)
+            let total = 0.0f32
+            let count = 0.0f32
+            for (i,k) in [(y0+x0,9.0f32),(y0+x1,3.0f32),(y1+x0,3.0f32),(y1+x1,1.0f32)] {
+                if coarse[i] > 0.0 {
+                    total += coarse[i]*k
+                    count += k
+                }
+            }
+            if count > 0.0 { h[y*w+x] = total/count }
+        }
+    }
+}
+
+fn pass(src:[f32],mut out:[f32],r:u64) {
+    for y in 0..WIDTH {
+        let row = src[y*WIDTH..(y+1)*WIDTH]
+        let sum = 0.0f32
+        let weight = 0i32
+        for x in 0..WIDTH {
+            let v = row[x]
+            if v > 0.0 { sum += v
+                weight += 1 }
+            if x > 2*r {
+                let old = row[x-2*r-1]
+                if old > 0.0 { sum -= old
+                    weight -= 1 }
+            }
+            if x >= 2*r { out[(x-r)*WIDTH+y] = if weight > 0 { sum/weight.to_f32() } else { 0.0 } }
+        }
+    }
+}
+fn smooth(mut values:[f32],mut tmp:[f32],r:u64) {
+    pass(values,mut tmp,r)
+    pass(tmp,mut values,r)
+}
+fn slope(h:[f32],r:u64) -> Vec<f32> {
+    let light = Vec.with_capacity<f32>(N*N)
+    let scale = 1.0f32/(2.0f32*CELL.to_f32()*r.to_f32())
+    for y in PAD..N+PAD {
+        for x in PAD..N+PAD {
+            let k = y*WIDTH+x
+            let n = h[k-r*WIDTH]
+            let s = h[k+r*WIDTH]
+            let w = h[k-r]
+            let e = h[k+r]
+            if n == 0.0 || s == 0.0 || w == 0.0 || e == 0.0 {
+                light.push(0.0)
+                continue
+            }
+            let dx = (e-w)*scale
+            let dy = (s-n)*scale
+            light.push((dx+dy)*0.70710677/std.f32.sqrt(1.0f32+dx*dx+dy*dy))
+        }
+    }
+    light
+}
+fn strength(size:u64,near:[f32],hills:[f32],ridges:[f32]) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(size*size)
+    let stride = N/size
+    for j in 0..size {
+        for i in 0..size {
+            let sum = 0.0f32
+            for dy in 0..stride {
+                for dx in 0..stride {
+                    let k = (j*stride+dy)*N+i*stride+dx
+                    sum += match stride {
+                        1 => near[k]*0.64+hills[k]*0.27+ridges[k]*0.09,
+                        4 => near[k]*0.26+hills[k]*0.54+ridges[k]*0.20,
+                        _ => hills[k]*0.38+ridges[k]*0.62
+                    }
+                }
+            }
+            let v = std.f32.round(sum*23.0/(stride*stride).to_f32())
+            out.push((16.0f32+std.f32.min(16.0,std.f32.max(-16.0,v))).to_u8())
+        }
+    }
+    out
+}
+
+fn Terrain.shade(t:Terrain,key:Tile) -> Vec<Vec<u8>> {
+    let h = Vec.filled(WIDTH*WIDTH,0.0f32)
+    for y in 0..3 {
+        for x in 0..3 {
+            let dx = x.to_i32()-1
+            let dy = y.to_i32()-1
+            let neighbour = Tile { level:5,x:key.x+dx,y:key.y+dy }
+            let .Some(tile) = t.cells.get_view(neighbour) else { continue }
+            let ox = PAD.to_i32()+dx*N.to_i32()
+            let oy = PAD.to_i32()+dy*N.to_i32()
+            let low_x = std.num.max(0i32,-ox).to_u64()
+            let high_x = std.num.min(N.to_i32(),WIDTH.to_i32()-ox).to_u64()
+            let low_y = std.num.max(0i32,-oy).to_u64()
+            let high_y = std.num.min(N.to_i32(),WIDTH.to_i32()-oy).to_u64()
+            for j in low_y..high_y {
+                let row = WIDTH-1-(j.to_i32()+oy).to_u64()
+                for i in low_x..high_x {
+                    let v = tile[j*N+i]
+                    if v != 0 { h[row*WIDTH+(i.to_i32()+ox).to_u64()] = (v >> 8).to_f32()/(v & 255).to_f32() }
+                }
+            }
+        }
+    }
+    interpolate(mut h,WIDTH)
+    let tmp = Vec.filled(WIDTH*WIDTH,0.0f32)
+    smooth(mut h,mut tmp,1)
+    smooth(mut h,mut tmp,1)
+    let nearby = slope(h,1)
+    smooth(mut h,mut tmp,5)
+    let hills = slope(h,4)
+    smooth(mut h,mut tmp,13)
+    let ridges = slope(h,12)
+    let out = Vec.new<Vec<u8>>()
+    for i in 0..3 { out.push(strength(cartography.SAMPLES[i],nearby,hills,ridges)) }
+    out
+}

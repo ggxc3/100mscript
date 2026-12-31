@@ -5,7 +5,7 @@ import type { Index } from './cache'
 import { bounds, screen } from './data'
 import type { View, Box } from './data'
 
-// Indices follow src/desktop/map/basemap/format.rs. Local paths are kept in
+// Indices follow blood/cartography/src/layers.blood. Local paths are kept in
 // tile metres to retain sub-metre precision even at very high zoom.
 const kind =
   'Park Lake River Border Street Local Rail Road Main Motorway City Town Village Suburb Field Meadow Wood Urban Industry Sport Building Stream Service Footway Track District Landmark Transit Rock Wetland Orchard Cemetery Parking Protected County Municipality Bridge Cycleway SkiLift Power Contour100 Contour50 Contour10 HikeRed HikeBlue HikeGreen HikeYellow Bike Peak Saddle Spring Tower Halt Church Viewpoint Address Locality Tree Tunnel'.split(

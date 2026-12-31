@@ -1,122 +1,61 @@
 namespace desktop
 
-// On-disk identifiers. Do not reorder when editing colours or priorities.
-const K_PARK:u8 = 0
-const K_LAKE:u8 = 1
-const K_RIVER:u8 = 2
-const K_BORDER:u8 = 3
-const K_STREET:u8 = 4
-const K_LOCAL:u8 = 5
-const K_RAIL:u8 = 6
-const K_ROAD:u8 = 7
-const K_MAIN:u8 = 8
-const K_MOTORWAY:u8 = 9
-const K_CITY:u8 = 10
-const K_TOWN:u8 = 11
-const K_VILLAGE:u8 = 12
-const K_SUBURB:u8 = 13
-const K_FIELD:u8 = 14
-const K_MEADOW:u8 = 15
-const K_WOOD:u8 = 16
-const K_URBAN:u8 = 17
-const K_INDUSTRY:u8 = 18
-const K_SPORT:u8 = 19
-const K_BUILDING:u8 = 20
-const K_STREAM:u8 = 21
-const K_SERVICE:u8 = 22
-const K_FOOTWAY:u8 = 23
-const K_TRACK:u8 = 24
-const K_DISTRICT:u8 = 25
-const K_LANDMARK:u8 = 26
-const K_TRANSIT:u8 = 27
-const K_ROCK:u8 = 28
-const K_WETLAND:u8 = 29
-const K_ORCHARD:u8 = 30
-const K_CEMETERY:u8 = 31
-const K_PARKING:u8 = 32
-const K_PROTECTED:u8 = 33
-const K_COUNTY:u8 = 34
-const K_MUNICIPALITY:u8 = 35
-const K_BRIDGE:u8 = 36
-const K_CYCLEWAY:u8 = 37
-const K_SKILIFT:u8 = 38
-const K_POWER:u8 = 39
-const K_CONTOUR100:u8 = 40
-const K_CONTOUR50:u8 = 41
-const K_CONTOUR10:u8 = 42
-const K_HIKERED:u8 = 43
-const K_HIKEBLUE:u8 = 44
-const K_HIKEGREEN:u8 = 45
-const K_HIKEYELLOW:u8 = 46
-const K_BIKE:u8 = 47
-const K_PEAK:u8 = 48
-const K_SADDLE:u8 = 49
-const K_SPRING:u8 = 50
-const K_TOWER:u8 = 51
-const K_HALT:u8 = 52
-const K_CHURCH:u8 = 53
-const K_VIEWPOINT:u8 = 54
-const K_ADDRESS:u8 = 55
-const K_LOCALITY:u8 = 56
-const K_TREE:u8 = 57
-const K_TUNNEL:u8 = 58
-const KIND_COUNT:u64 = 59
-const LAND:[u8;14] = [K_FIELD,K_URBAN,K_INDUSTRY,K_MEADOW,K_WOOD,K_ORCHARD,K_PARK,K_CEMETERY,K_WETLAND,K_ROCK,K_PARKING,K_SPORT,K_LAKE,K_BUILDING]
+const LAND:[u8;14] = [cartography.K_FIELD,cartography.K_URBAN,cartography.K_INDUSTRY,cartography.K_MEADOW,cartography.K_WOOD,cartography.K_ORCHARD,cartography.K_PARK,cartography.K_CEMETERY,cartography.K_WETLAND,cartography.K_ROCK,cartography.K_PARKING,cartography.K_SPORT,cartography.K_LAKE,cartography.K_BUILDING]
 
 fn land_rgb(k:u8,dark:bool) -> u32 {
     match k {
-        K_FIELD => if dark { 0x29302a } else { 0xf2edd8 },
-        K_URBAN => if dark { 0x273238 } else { 0xedece7 },
-        K_INDUSTRY => if dark { 0x343342 } else { 0xe4e1e9 },
-        K_MEADOW => if dark { 0x2a4034 } else { 0xdfeccf },
-        K_WOOD => if dark { 0x214335 } else { 0xbcdcbf },
-        K_ORCHARD => if dark { 0x365335 } else { 0xc4dda6 },
-        K_PARK => if dark { 0x2f5138 } else { 0xc9e7bc },
-        K_CEMETERY => if dark { 0x3e5645 } else { 0xbbcebd },
-        K_WETLAND => if dark { 0x234b49 } else { 0xafd6ce },
-        K_ROCK => if dark { 0x434646 } else { 0xd9d6cb },
-        K_PARKING => if dark { 0x35444b } else { 0xe2dfd8 },
-        K_SPORT => if dark { 0x396451 } else { 0xafdbbe },
-        K_LAKE => if dark { 0x1d4665 } else { 0xa6d7ef },
-        K_BUILDING => if dark { 0x45535e } else { 0xdad1c4 },
+        cartography.K_FIELD => if dark { 0x29302a } else { 0xf2edd8 },
+        cartography.K_URBAN => if dark { 0x273238 } else { 0xedece7 },
+        cartography.K_INDUSTRY => if dark { 0x343342 } else { 0xe4e1e9 },
+        cartography.K_MEADOW => if dark { 0x2a4034 } else { 0xdfeccf },
+        cartography.K_WOOD => if dark { 0x214335 } else { 0xbcdcbf },
+        cartography.K_ORCHARD => if dark { 0x365335 } else { 0xc4dda6 },
+        cartography.K_PARK => if dark { 0x2f5138 } else { 0xc9e7bc },
+        cartography.K_CEMETERY => if dark { 0x3e5645 } else { 0xbbcebd },
+        cartography.K_WETLAND => if dark { 0x234b49 } else { 0xafd6ce },
+        cartography.K_ROCK => if dark { 0x434646 } else { 0xd9d6cb },
+        cartography.K_PARKING => if dark { 0x35444b } else { 0xe2dfd8 },
+        cartography.K_SPORT => if dark { 0x396451 } else { 0xafdbbe },
+        cartography.K_LAKE => if dark { 0x1d4665 } else { 0xa6d7ef },
+        cartography.K_BUILDING => if dark { 0x45535e } else { 0xdad1c4 },
         _ => 0
     }
 }
 fn point_rank(k:u8) -> (u64,f64) {
     match k {
-        K_CITY => (0,0.0),
-        K_TOWN => (1,0.003),
-        K_VILLAGE => (2,0.021),
-        K_SUBURB => (3,0.06),
-        K_DISTRICT => (4,0.17),
-        K_PEAK => (5,0.032),
-        K_SADDLE => (6,0.08),
-        K_CHURCH => (7,0.25),
-        K_VIEWPOINT => (7,0.25),
-        K_LOCALITY => (7,0.3),
-        K_LANDMARK => (8,0.38),
-        K_HALT => (9,0.5),
-        K_TOWER => (9,0.5),
-        K_SPRING => (9,0.5),
-        K_TRANSIT => (10,0.65),
-        K_ADDRESS => (12,2.2),
-        K_TREE => (13,1.6),
+        cartography.K_CITY => (0,0.0),
+        cartography.K_TOWN => (1,0.003),
+        cartography.K_VILLAGE => (2,0.021),
+        cartography.K_SUBURB => (3,0.06),
+        cartography.K_DISTRICT => (4,0.17),
+        cartography.K_PEAK => (5,0.032),
+        cartography.K_SADDLE => (6,0.08),
+        cartography.K_CHURCH => (7,0.25),
+        cartography.K_VIEWPOINT => (7,0.25),
+        cartography.K_LOCALITY => (7,0.3),
+        cartography.K_LANDMARK => (8,0.38),
+        cartography.K_HALT => (9,0.5),
+        cartography.K_TOWER => (9,0.5),
+        cartography.K_SPRING => (9,0.5),
+        cartography.K_TRANSIT => (10,0.65),
+        cartography.K_ADDRESS => (12,2.2),
+        cartography.K_TREE => (13,1.6),
         _ => (14,0.0)
     }
 }
 fn place_rank(k:u8,scale:f64,length:f64) -> u64 {
     let (rank,min) = point_rank(k)
     if rank != 14 { return if scale >= min { rank } else { 14 } }
-    let major = k == K_MAIN || k == K_MOTORWAY || k == K_ROAD || k == K_RIVER
-    let level = if major { 0.016 } else if k == K_CONTOUR100 { 0.105 } else { 0.27 }
+    let major = k == cartography.K_MAIN || k == cartography.K_MOTORWAY || k == cartography.K_ROAD || k == cartography.K_RIVER
+    let level = if major { 0.016 } else if k == cartography.K_CONTOUR100 { 0.105 } else { 0.27 }
     if scale < level || length*scale < 35.0 { return 14 }
-    if major { 5 } else if k == K_LOCAL { 6 } else if k == K_STREET { 8 } else if k == K_CONTOUR100 { 11 } else { 9 }
+    if major { 5 } else if k == cartography.K_LOCAL { 6 } else if k == cartography.K_STREET { 8 } else if k == cartography.K_CONTOUR100 { 11 } else { 9 }
 }
 fn place_ink(k:u8,rank:u64,dark:bool) -> u32 {
     match k {
-        K_RIVER | K_STREAM | K_SPRING => shade(dark,0x176089,0xa7daf7),
-        K_PEAK | K_SADDLE | K_CONTOUR100 => shade(dark,0x77532e,0xe8c490),
-        K_CHURCH | K_LANDMARK | K_TOWER => shade(dark,0x784c7c,0xecc5f1),
+        cartography.K_RIVER | cartography.K_STREAM | cartography.K_SPRING => shade(dark,0x176089,0xa7daf7),
+        cartography.K_PEAK | cartography.K_SADDLE | cartography.K_CONTOUR100 => shade(dark,0x77532e,0xe8c490),
+        cartography.K_CHURCH | cartography.K_LANDMARK | cartography.K_TOWER => shade(dark,0x784c7c,0xecc5f1),
         _ => if rank < 3 { shade(dark,0x303d3a,0xeaf0f4) } else { shade(dark,0x525e5b,0xd1dadf) }
     }
 }
@@ -130,33 +69,33 @@ fn line_inks(s:f64,d:bool) -> Vec<Ink> {
     let water = shade(d,0x8bc9e9,0x396b90)
     let dash = if s > 0.42 { 4.0 } else { 0.0 }
     [
-        Ink { kind:K_CONTOUR10,width:0.65,face:shade(d,0x967649,0xccad7c,69) },
-        Ink { kind:K_CONTOUR50,width:0.8,face:shade(d,0x967649,0xccad7c,100) },
-        Ink { kind:K_CONTOUR100,width:1.05,face:shade(d,0x886839,0xe7be86,122) },
-        Ink { kind:K_PROTECTED,width:1.4,face:shade(d,0x4d965e,0x8dd397,168),dash:8.0,gap:4.0 },
-        Ink { kind:K_MUNICIPALITY,width:0.9,face:shade(d,0x92899b,0xbfb1cc,178),dash:8.0,gap:4.0 },
-        Ink { kind:K_COUNTY,width:1.2,face:shade(d,0x9a829c,0xb59dbd),dash:8.0,gap:4.0 },
-        Ink { kind:K_STREAM,width:std.f64.clamp(s*1.6,1.0,4.0),face:water },
-        Ink { kind:K_RIVER,width:std.f64.clamp(s*8.0,1.4,11.0),face:water },
-        Ink { kind:K_BORDER,width:1.8,face:shade(d,0x96899d,0x968ba1) },
-        Ink { kind:K_POWER,width:0.9,face:shade(d,0x7d8277,0xa2ada0,153) },
-        Ink { kind:K_SKILIFT,width:1.4,face:shade(d,0x766f79,0xc3bbc5) },
-        Ink { kind:K_BRIDGE,width:std.f64.min(street+2.5,9.0),face:shade(d,0x9f9e98,0x879293) },
-        Ink { kind:K_CYCLEWAY,width:std.f64.clamp(s*2.1,1.0,3.6),face:shade(d,0x67a8a0,0x76beb5) },
-        Ink { kind:K_TRACK,width:std.f64.clamp(s*2.0,0.8,3.0),face:shade(d,0xc2b599,0x827459),dash,gap:3.5 },
-        Ink { kind:K_FOOTWAY,width:std.f64.clamp(s*1.35,1.0,3.0),face:shade(d,0xc6aa8a,0x8d7964),dash,gap:3.5 },
-        Ink { kind:K_SERVICE,width:std.f64.clamp(s*3.0,1.2,8.0),face,edge },
-        Ink { kind:K_STREET,width:street,face,edge },
-        Ink { kind:K_LOCAL,width:street+0.6,face,edge },
-        Ink { kind:K_RAIL,width:std.f64.clamp(s*1.4,1.4,4.0),face:shade(d,0x938e9a,0xa39cb3) },
-        Ink { kind:K_ROAD,width:route,face:shade(d,0xfff9df,0x706c5d),edge:shade(d,0xe2cd9e,0x4e4b45) },
-        Ink { kind:K_MAIN,width:route+0.55,face:shade(d,0xffe6aa,0x977446),edge:shade(d,0xdbb379,0x624725) },
-        Ink { kind:K_MOTORWAY,width:route+1.25,face:shade(d,0xffc28e,0xab644a),edge:shade(d,0xe59463,0x703b29) },
-        Ink { kind:K_TUNNEL,width:std.f64.clamp(s*2.4,1.4,3.5),face:shade(d,0x847787,0xc8b4cf),dash:6.0,gap:3.0 },
-        Ink { kind:K_BIKE,width:1.6,face:shade(d,0x6880ac,0x91b3da),dash:2.0,gap:4.0 },
-        Ink { kind:K_HIKERED,width:1.65,face:shade(d,0xd6544d,0xf18a7e),dash:6.0,gap:3.0 },
-        Ink { kind:K_HIKEBLUE,width:1.65,face:shade(d,0x4278bb,0x80b6f3),dash:6.0,gap:3.0 },
-        Ink { kind:K_HIKEGREEN,width:1.65,face:shade(d,0x38855d,0x67bf89),dash:6.0,gap:3.0 },
-        Ink { kind:K_HIKEYELLOW,width:1.65,face:shade(d,0xe1ad27,0xf2cb60),dash:6.0,gap:3.0 }
+        Ink { kind:cartography.K_CONTOUR10,width:0.65,face:shade(d,0x967649,0xccad7c,69) },
+        Ink { kind:cartography.K_CONTOUR50,width:0.8,face:shade(d,0x967649,0xccad7c,100) },
+        Ink { kind:cartography.K_CONTOUR100,width:1.05,face:shade(d,0x886839,0xe7be86,122) },
+        Ink { kind:cartography.K_PROTECTED,width:1.4,face:shade(d,0x4d965e,0x8dd397,168),dash:8.0,gap:4.0 },
+        Ink { kind:cartography.K_MUNICIPALITY,width:0.9,face:shade(d,0x92899b,0xbfb1cc,178),dash:8.0,gap:4.0 },
+        Ink { kind:cartography.K_COUNTY,width:1.2,face:shade(d,0x9a829c,0xb59dbd),dash:8.0,gap:4.0 },
+        Ink { kind:cartography.K_STREAM,width:std.f64.clamp(s*1.6,1.0,4.0),face:water },
+        Ink { kind:cartography.K_RIVER,width:std.f64.clamp(s*8.0,1.4,11.0),face:water },
+        Ink { kind:cartography.K_BORDER,width:1.8,face:shade(d,0x96899d,0x968ba1) },
+        Ink { kind:cartography.K_POWER,width:0.9,face:shade(d,0x7d8277,0xa2ada0,153) },
+        Ink { kind:cartography.K_SKILIFT,width:1.4,face:shade(d,0x766f79,0xc3bbc5) },
+        Ink { kind:cartography.K_BRIDGE,width:std.f64.min(street+2.5,9.0),face:shade(d,0x9f9e98,0x879293) },
+        Ink { kind:cartography.K_CYCLEWAY,width:std.f64.clamp(s*2.1,1.0,3.6),face:shade(d,0x67a8a0,0x76beb5) },
+        Ink { kind:cartography.K_TRACK,width:std.f64.clamp(s*2.0,0.8,3.0),face:shade(d,0xc2b599,0x827459),dash,gap:3.5 },
+        Ink { kind:cartography.K_FOOTWAY,width:std.f64.clamp(s*1.35,1.0,3.0),face:shade(d,0xc6aa8a,0x8d7964),dash,gap:3.5 },
+        Ink { kind:cartography.K_SERVICE,width:std.f64.clamp(s*3.0,1.2,8.0),face,edge },
+        Ink { kind:cartography.K_STREET,width:street,face,edge },
+        Ink { kind:cartography.K_LOCAL,width:street+0.6,face,edge },
+        Ink { kind:cartography.K_RAIL,width:std.f64.clamp(s*1.4,1.4,4.0),face:shade(d,0x938e9a,0xa39cb3) },
+        Ink { kind:cartography.K_ROAD,width:route,face:shade(d,0xfff9df,0x706c5d),edge:shade(d,0xe2cd9e,0x4e4b45) },
+        Ink { kind:cartography.K_MAIN,width:route+0.55,face:shade(d,0xffe6aa,0x977446),edge:shade(d,0xdbb379,0x624725) },
+        Ink { kind:cartography.K_MOTORWAY,width:route+1.25,face:shade(d,0xffc28e,0xab644a),edge:shade(d,0xe59463,0x703b29) },
+        Ink { kind:cartography.K_TUNNEL,width:std.f64.clamp(s*2.4,1.4,3.5),face:shade(d,0x847787,0xc8b4cf),dash:6.0,gap:3.0 },
+        Ink { kind:cartography.K_BIKE,width:1.6,face:shade(d,0x6880ac,0x91b3da),dash:2.0,gap:4.0 },
+        Ink { kind:cartography.K_HIKERED,width:1.65,face:shade(d,0xd6544d,0xf18a7e),dash:6.0,gap:3.0 },
+        Ink { kind:cartography.K_HIKEBLUE,width:1.65,face:shade(d,0x4278bb,0x80b6f3),dash:6.0,gap:3.0 },
+        Ink { kind:cartography.K_HIKEGREEN,width:1.65,face:shade(d,0x38855d,0x67bf89),dash:6.0,gap:3.0 },
+        Ink { kind:cartography.K_HIKEYELLOW,width:1.65,face:shade(d,0xe1ad27,0xf2cb60),dash:6.0,gap:3.0 }
     ]
 }

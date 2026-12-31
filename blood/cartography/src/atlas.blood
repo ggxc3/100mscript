@@ -1,7 +1,7 @@
 namespace cartography
 
 // One delta-coded S-JTSK feature at a time. No host buffers are kept after
-// the call, so GPUI and Canvas can draw straight into their own path type.
+// the call, so the desktop renderer and Canvas can draw straight into their own path type.
 @derive(Copy)
 pub struct Feature {
     at: u64, count: u64 = 0, label: u64 = 0, size: u8 = 0, kind: u8 = 0,

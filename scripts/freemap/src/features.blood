@@ -1,0 +1,110 @@
+namespace freemap
+
+struct Tiles {
+    proj:measure.Krovak, vectors:Map<Tile,Vec<u8>> = Map.new<Tile,Vec<u8>>(),
+    overview:Overview = Overview {}, terrain:Terrain = Terrain {}, overflow:bool = false
+}
+
+fn Tiles.emit(mut t:Tiles,k:u8,name:str,tile:Tile,path:[Point],area:bool) {
+    if area && tile.level == 0 { t.overview.add(k,tile,path)
+        return }
+    let i = t.vectors.ensure(tile,[])
+    let v = t.vectors.values_view_mut()
+    if !encode(mut v[i],k,name,tile,path,area) { t.overflow = true }
+}
+
+fn Tiles.label(mut t:Tiles,k:u8,tags:Tags,p:Point) {
+    let title = tags.name.clone()
+    if (k == cartography.K_PEAK || k == cartography.K_SADDLE) && tags.elevation is .Some(m) && m > 0 {
+        if title == "" { title = if k == cartography.K_SADDLE { "Sedlo" } else { "Vrchol" } }
+        title.push(" · $m m")
+    } else if k == cartography.K_ADDRESS { title = tags.house.clone() }
+    if title == "" {
+        match k {
+            cartography.K_TREE | cartography.K_TOWER | cartography.K_CHURCH | cartography.K_VIEWPOINT | cartography.K_SPRING | cartography.K_TRANSIT | cartography.K_PEAK | cartography.K_SADDLE => {},
+            _ => return
+        }
+    }
+    let (a,b) = levels(k)
+    for i in a.to_u64()..b.to_u64()+1 {
+        let size = cartography.SIDES[i]
+        let tile = Tile { level:i.to_u8(),x:std.f64.floor(p.x/size).to_i32(),y:std.f64.floor(p.y/size).to_i32() }
+        t.emit(k,title,tile,[p],false)
+    }
+}
+fn Tiles.write(mut t:Tiles,k:u8,name:str,p:[Point],area:bool) {
+    let box = Rect.around(p)
+    let span = box.span()
+    let (low,high) = levels(k)
+    for level in low.to_u64()..high.to_u64()+1 {
+        if (level == 0 && span < (if area { 400.0 } else { 120.0 })) ||
+            (level == 1 && area && span < 115.0) || (level == 4 && span < 25.0) { continue }
+        let z = level.to_u8()
+        let path = simplify(p,tolerance(z,k,area))
+        if path.len() < (if area { 4u64 } else { 2u64 }) { continue }
+        let label = if z > 1 || name.len() < 7 { name.clone() } else { "" }
+        let size = cartography.SIDES[z]
+        let x0 = std.f64.floor(box.west/size).to_i32()
+        let y0 = std.f64.floor(box.south/size).to_i32()
+        let x1 = std.f64.floor(box.east/size).to_i32()
+        let y1 = std.f64.floor(box.north/size).to_i32()
+        for i in 0..(x1-x0+1).to_u64() {
+            for j in 0..(y1-y0+1).to_u64() {
+                let x = x0+i.to_i32()
+                let y = y0+j.to_i32()
+                let key = Tile { level:z,x,y }
+                let west = x.to_f64()*size
+                let south = y.to_f64()*size
+                let bounds = Rect { west,south,east:west+size,north:south+size }
+                bounds.clip(path,area) { part => t.emit(k,label,key,part,area) }
+            }
+        }
+    }
+}
+fn Tiles.collect(mut t:Tiles,bounds:Rect,tags:Tags,path:[Point],hole:bool) needs { measure.GeoMath } {
+    if path.len() == 1 {
+        if tags.point() is .Some(k) {
+            let at = path[0].forward(t.proj)
+            t.label(k,tags,at)
+        }
+        return
+    }
+    if tags.get("contour_ext") != "" && tags.elevation is .Some(h) {
+        let contour = if h%100 == 0 { cartography.K_CONTOUR100 } else if h%50 == 0 { cartography.K_CONTOUR50 } else { cartography.K_CONTOUR10 }
+        bounds.clip(path,false) { part =>
+            let points = projected(t.proj,part,false,false)
+            t.terrain.contour(points,h)
+            t.write(contour,"$h",points,false)
+        }
+        return
+    }
+    let area:Option<u8> = .None
+    if path.len() >= 4 && path[0] == path[path.len()-1] { area = tags.land() }
+    let k = 0u8
+    if area is .Some(kind) { k = kind }
+    else if tags.line() is .Some(route) { k = route }
+    else { return }
+    let polygon = area is .Some(_)
+    let number = k == cartography.K_MOTORWAY || k == cartography.K_MAIN || k == cartography.K_ROAD || k == cartography.K_LOCAL || k == cartography.K_RAIL
+    let name = if number && tags.reference != "" { tags.reference.clone() } else { tags.name.clone() }
+    bounds.clip(path,polygon) { part =>
+        let metric = projected(t.proj,part,hole,polygon)
+        if polygon {
+            t.write(k,"",metric,true)
+            if !hole {
+                let center = Rect.around(metric).center()
+                if tags.point() is .Some(category) { t.label(category,tags,center) }
+                else if name != "" && k != cartography.K_BUILDING { t.label(cartography.K_LOCALITY,tags,center) }
+            }
+        } else {
+            t.write(k,name,metric,false)
+            if number || k == cartography.K_STREET || k == cartography.K_TRACK || k == cartography.K_FOOTWAY || k == cartography.K_SERVICE || k == cartography.K_CYCLEWAY {
+                if tags.get("tunnel") == "yes" { t.write(cartography.K_TUNNEL,"",metric,false) }
+                if tags.get("bridge") == "yes" { t.write(cartography.K_BRIDGE,"",metric,false) }
+                for tag in tags.pairs {
+                    if trail(tag.key) is .Some(style) { t.write(style,"",metric,false) }
+                }
+            }
+        }
+    }
+}
