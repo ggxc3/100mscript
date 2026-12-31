@@ -1,0 +1,69 @@
+namespace desktop
+
+fn try_drop(mut s:Desk,r:Role,paths:[str]) {
+    let win = ui.Scene.open<Msg>(2048,1240.0,2400.0)
+    let sh = ui.FakeShell {}
+    let _ = win.step_with(s,mut sh,ui.OutlineText {},test_draw)
+    let id = page_key(s.page).child("part-${role_key(r)}")
+    assert s.destination(win,15.0,40.0) is .None
+    let .Some(box) = win.rect_of(id) else { assert false
+        return }
+    let x = box.x+0.5*box.w
+    let y = box.y+0.5*box.h
+    assert s.destination(win,x,y) == .Some(r)
+    s.dropped(win,x,y,paths)
+}
+
+test "file drops match the displayed input, including protocols and filters" {
+    let s = Desk {}
+    select_task(mut s,workflow.REPORT_AREA)
+    try_drop(mut s,.Main,["Trasa s medzerou.sqc","Trasa s medzerou.sqc","meranie.csv"])
+    assert s.active.e.sources.len() == 2 && s.active.e.sources[0].path == "Trasa s medzerou.sqc"
+    try_drop(mut s,.Grid,["A.csv","B.csv"])
+    assert s.active.e.fields.value("grid") == "" && s.error != ""
+    try_drop(mut s,.Grid,["Mriežka.CSV"])
+    assert s.active.e.fields.value("grid") == "Mriežka.CSV"
+    try_drop(mut s,.Template,["Obec.xlsx"])
+    assert s.active.e.fields.value("template") == "Obec.xlsx"
+    s.navigate(RULES)
+    try_drop(mut s,.Rules,["A.txt","B.txt","C.png"])
+    assert s.active.e.filters[s.active.e.mode()].enabled.len() == 2
+    assert s.error.contains("TXT")
+}
+
+test "drops on the map do not replace a time selection" {
+    let s = Desk { page:MAP }
+    let win = ui.Scene.open<Msg>(2048,1240.0,780.0)
+    let sh = ui.FakeShell {}
+    let _ = win.step_with(s,mut sh,ui.OutlineText {},test_draw)
+    assert s.destination(win,100.0,300.0) == .Some(.Main)
+    assert s.destination(win,100.0,10.0) is .None
+    s.time_pick = true
+    assert s.destination(win,100.0,300.0) is .None
+}
+
+test "the native file bridge attaches to a live window and preserves rendering" {
+    provide { std.sys.Host, measure.GeoMath, measure.MapMath, ui.WindowHost, WindowFiles } {
+        let shots = std.os.env("MEASURE_LIVE_WINDOW") ?? ""
+        if shots != "" && (std.os.macos() || std.os.windows()) {
+            let r = ui.app.Runner.open<u8,Msg>()
+            defer r.close()
+            defer WindowFiles.clear()
+            let s = Desk { resources:std.os.env("MEASURE_RESOURCES") ?? "" }
+            select_task(mut s,workflow.AREA)
+            for i in 0..6 {
+                r.invalidate_all()
+                r.wake_now()
+                assert r.next(mut s,shell,draw,update)
+                if i == 0 {
+                    assert WindowFiles.attach(r.window_handle(0)) == 1
+                    artwork(mut r,mut s)
+                }
+                assert !s.file_events(mut r)
+            }
+            let captured = false
+            let _ = r.with_window(0) { mut sh => captured = sh.screenshot(shots) }
+            assert captured
+        }
+    }
+}
