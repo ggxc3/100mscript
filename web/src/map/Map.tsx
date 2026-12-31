@@ -1,3 +1,4 @@
+import { UpdateButton } from '../update'
 import { useEffect, useMemo, useRef } from 'preact/hooks'
 import {
   ArrowLeft,
@@ -379,6 +380,7 @@ export function MapPage() {
                 ? 'Mapa výsledkov a meraní'
                 : 'Mapa výsledkov'}
         </b>
+        <UpdateButton />
         {m.result && !c.cut && !returnToPdf && (
           <button class="minor" onClick={() => ui.leaveMap('pdf')}>
             <FileText />

@@ -660,7 +660,42 @@ test('Offline restart and new calculation' + (offline ? ' with full Freemap' : '
 })
 
 if (!process.env.MEASURE_TEST_URL) {
-  test('A slow web update preserves a pending export until every tab closes', async (t) => {
+  const identity = (page) => page.evaluate(() => document.documentElement.dataset.build)
+  const prompt = (page) => page.getByRole('dialog', { name: 'Nová verzia je pripravená' })
+  const worker = (page) => page.evaluate(() => fetch('./compute.js').then((r) => r.text()))
+  const spawn = (page) => page.evaluate(() => new Promise((resolve, reject) => {
+    const w = new Worker('./compute.js', { type: 'module', name: 'verify-worker' })
+    const timeout = setTimeout(() => { w.terminate(); reject(Error('Worker did not start')) }, 7000)
+    w.onmessage = ({ data }) => { clearTimeout(timeout); w.terminate(); resolve(data) }
+    w.onerror = () => { clearTimeout(timeout); w.terminate(); reject(Error('Failed to launch worker')) }
+  }))
+  const upgrade = async (page) => {
+    await Promise.all([
+      page.waitForEvent('load', { timeout: 30000 }),
+      page.getByRole('button', { name: 'Aktualizovať teraz', exact: true }).click(),
+    ])
+    await page.getByRole('heading', { name: 'Čo chcete vytvoriť?' }).waitFor()
+    assert.equal(await prompt(page).count(), 0)
+  }
+  async function oneShell(page) {
+    await page.evaluate(async () => {
+      const expected = '100mscript-shell-' + document.documentElement.dataset.build
+      const deadline = performance.now() + 12000
+      while (true) {
+        const reg = await navigator.serviceWorker.getRegistration()
+        const keys = (await caches.keys()).filter((key) => key.startsWith('100mscript-shell-'))
+        if (reg?.active?.state === 'activated' && !reg.waiting && navigator.serviceWorker.controller === reg.active &&
+            keys.length === 1 && keys[0] === expected) return
+        if (performance.now() > deadline) throw Error('Expected only ' + expected + ', got ' + keys.join(', '))
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      }
+    })
+  }
+  const trigger = (page) => page.evaluate(async () => {
+    const reg = await navigator.serviceWorker.ready
+    await reg.update()
+  })
+  test('A slow web update preserves another tab across two revisions and works offline', async (t) => {
     const a = await task(t)
     await a.click('Trasa alebo štvorce', false)
     await a.main(example('meranie_5g.csv'))
@@ -670,17 +705,16 @@ if (!process.env.MEASURE_TEST_URL) {
     await second.goto(address)
     await second.getByRole('heading', { name: 'Čo chcete vytvoriť?' }).waitFor()
     await second.waitForFunction(() => navigator.serviceWorker.controller !== null)
-    // The host might propagate the service worker before the new interface.
-    // Discard the mixed version, then complete a coherent update below.
-    const allowStale = stageUpdate(true)
-    allowStale()
-    const status = await second.evaluate(async () => {
-      const reg = await navigator.serviceWorker.ready
-      const result = new Promise((resolve) => {
-        const timer = setTimeout(() => resolve('timed out'), 15000)
-        reg.addEventListener(
-          'updatefound',
-          () => {
+    const first = await identity(second)
+    const priorWorker = await worker(a.page)
+    // Reject both an old JavaScript file and stale HTML on a partial rollout.
+    for (const invalid of ['js', 'html']) {
+      stageUpdate(invalid)()
+      const status = await second.evaluate(async () => {
+        const reg = await navigator.serviceWorker.ready
+        const result = new Promise((resolve) => {
+          const timer = setTimeout(() => resolve('timed out'), 15000)
+          reg.addEventListener('updatefound', () => {
             const worker = reg.installing
             const state = () => {
               if (worker.state !== 'installing') {
@@ -690,61 +724,94 @@ if (!process.env.MEASURE_TEST_URL) {
             }
             worker.addEventListener('statechange', state)
             state()
-          },
-          { once: true },
-        )
+          }, { once: true })
+        })
+        await reg.update()
+        return result
       })
-      await reg.update()
-      return result
-    })
-    assert.equal(status, 'redundant')
-    // The failed worker state and Cache Storage deletion can be observed
-    // on separate turns. Never proceed until the rejected cache is gone.
-    await second.evaluate(async () => {
-      const deadline = performance.now() + 5000
-      while ((await caches.keys()).some((k) => k.startsWith('100mscript-shell-stale-'))) {
-        if (performance.now() > deadline) throw Error('Rejected update still cached')
-        await new Promise((resolve) => setTimeout(resolve, 50))
-      }
-    })
+      assert.equal(status, 'redundant')
+      await oneShell(second)
+      await second.getByText(/Sťahuje sa nová verzia/).waitFor({ state:'hidden' })
+      assert.equal(await prompt(second).count(), 0)
+    }
     const release = stageUpdate()
     try {
-      await second.evaluate(async () => {
-        const reg = await navigator.serviceWorker.ready
-        void reg.update()
-      })
+      await trigger(second)
       await second.getByText(/Sťahuje sa nová verzia/).waitFor({ timeout: 18000 })
     } finally {
       release()
     }
-    await second.getByText(/Nová verzia je pripravená/).waitFor({ timeout: 30000 })
-    await a.click('Uložiť výsledky')
+    await prompt(second).waitFor({ timeout: 30000 })
+    await prompt(a.page).waitFor({ timeout: 30000 })
+    const shots = join(output, 'updates')
+    await mkdir(shots, { recursive: true })
+    await second.screenshot({ path: join(shots, 'ready.png') })
+    await a.page.screenshot({ path: join(shots, 'pending.png') })
+    await a.click('Aktualizovať teraz')
+    await a.heading('Zahodiť neuložené výsledky?')
+    await a.page.keyboard.press('Escape')
+    await prompt(a.page).waitFor({ state: 'hidden' })
+    await a.button('Nová verzia').waitFor()
+    await a.page.getByText('Krok 5 z 5', { exact: true }).waitFor()
+    await upgrade(second)
+    const newer = await identity(second)
+    assert.notEqual(newer, first)
+    assert.ok((await worker(second)).endsWith(newer))
+    assert.ok((await worker(a.page)) === priorWorker)
+    assert.equal(await identity(a.page), first)
+    await second.setViewportSize({ width: 375, height: 700 })
+    stageUpdate()()
+    await trigger(second)
+    await prompt(second).waitFor({ timeout: 30000 })
+    await second.screenshot({ path: join(shots, 'mobile.png') })
+    assert.ok(await prompt(second).evaluate((d) => d.scrollWidth === d.clientWidth && d.contains(document.activeElement)))
+    await prompt(a.page).waitFor({ timeout: 30000 })
+    await a.disconnect()
+    assert.equal(await spawn(second), newer)
+    await upgrade(second)
+    const latest = await identity(second)
+    assert.notEqual(latest, newer)
+    assert.equal(await spawn(second), latest)
+    assert.ok((await worker(second)).endsWith(latest))
+    assert.ok((await worker(a.page)) === priorWorker)
+    await a.click('Najprv uložiť')
     const files = await a.download('Uložiť súbory', 2, 'update')
     assert.ok(files.every((f) => f.bytes.length > 0))
-    await second.close()
-    await a.page.close()
-    const reopened = await ctx.newPage()
-    await reopened.goto(address)
-    await reopened.getByRole('heading', { name: 'Čo chcete vytvoriť?' }).waitFor()
-    // The old controller can still be active while the replacement takes
-    // over. Poll the registration AND the cache inside the page. Passing
-    // an async predicate to waitForFunction can accept a pending Promise.
-    const shells = await reopened.evaluate(async () => {
-      const deadline = performance.now() + 10000
-      while (true) {
-        const reg = await navigator.serviceWorker.getRegistration()
-        const keys = (await caches.keys()).filter((key) => key.startsWith('100mscript-shell-'))
-        if (reg?.active?.state === 'activated' && !reg.waiting && navigator.serviceWorker.controller === reg.active &&
-            keys.length === 1 && keys[0].startsWith('100mscript-shell-test-')) return keys
-        if (performance.now() > deadline) throw Error('Update did not activate: ' + keys.join(', '))
-        await new Promise((resolve) => setTimeout(resolve, 50))
-      }
+    await a.click('Nová verzia')
+    await upgrade(a.page)
+    assert.equal(await identity(a.page), latest)
+    await oneShell(a.page)
+    await homeArt(a.page)
+    await a.page.reload({ waitUntil: 'domcontentloaded' })
+    await a.heading('Čo chcete vytvoriť?')
+    assert.equal(await prompt(a.page).count(), 0)
+  })
+
+  if (process.env.MEASURE_PREVIOUS_BUILD) test('Legacy tabs upgrade with one refresh without closing the other tab', async (t) => {
+    const legacy = await serve(process.env.MEASURE_PREVIOUS_BUILD)
+    const ctx = await browser.newContext()
+    t.after(async () => { await ctx.close(); legacy.server.close() })
+    const a = await ctx.newPage()
+    await a.goto(legacy.address)
+    await a.waitForFunction(() => navigator.serviceWorker.controller !== null)
+    const b = await ctx.newPage()
+    await b.goto(legacy.address)
+    const previous = await worker(b)
+    assert.equal(await identity(a), undefined)
+    legacy.upgrade()
+    await a.evaluate(async () => {
+      const complete = new Promise((resolve) => navigator.serviceWorker.addEventListener('controllerchange', () => resolve(true), { once: true }))
+      await (await navigator.serviceWorker.ready).update()
+      await Promise.race([complete, new Promise((_, reject) => setTimeout(() => reject(Error('Legacy activation failed')), 30000))])
     })
-    assert.equal(shells.length, 1)
-    assert.ok(shells[0].startsWith('100mscript-shell-test-'))
-    await a.disconnect()
-    await reopened.reload({ waitUntil: 'domcontentloaded' })
-    await reopened.getByRole('heading', { name: 'Čo chcete vytvoriť?' }).waitFor()
-    await homeArt(reopened)
+    await ctx.setOffline(true)
+    await a.reload({ waitUntil: 'domcontentloaded' })
+    await a.getByRole('heading', { name: 'Čo chcete vytvoriť?' }).waitFor()
+    assert.match(await identity(a), /^[a-f0-9]{16}$/)
+    assert.ok((await worker(b)) === previous)
+    assert.equal(await identity(b), undefined)
+    await b.reload({ waitUntil: 'domcontentloaded' })
+    assert.equal(await identity(a), await identity(b))
+    await oneShell(b)
   })
 }

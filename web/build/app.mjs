@@ -83,6 +83,9 @@ const manifest = publicFiles.map((name) => {
 })
 const sw = readFileSync('src/service-worker.js', 'utf8')
 const buildId = hash.update(sw).digest('hex').slice(0, 16)
+// The non-executable marker identifies the complete shell in this tab.
+// index.html can contain hosting-provider additions, so it has no SRI hash.
+writeFileSync('dist/index.html', readFileSync('index.html', 'utf8').replace('__BUILD__', buildId))
 writeFileSync('dist/sw.js', sw.replace('__BUILD__', buildId).replace('__FILES__', JSON.stringify(manifest)))
 const allowed = new Set([...publicFiles, 'sw.js', 'atlas', '.openai'])
 for (const name of readdirSync('dist')) {

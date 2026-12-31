@@ -31,7 +31,7 @@ Ak máte obe technológie v jednom **SQC**, vyberte súbor iba raz. Pri **5G NSA
 
 ## Prvé spustenie
 
-**Na webe** otvorte [100mscript](https://app-100mscript.jakubvysocan.chatgpt.site/) a vyberte úlohu. Merania a šablóny zostávajú v zariadení. Pred zatvorením karty si výsledky stiahnite. Na cestu si vopred cez ikonu **Mapa offline a informácie o aplikácii** uložte celý podklad Freemap Slovenska.
+**Na webe** otvorte [100mscript](https://app-100mscript.jakubvysocan.chatgpt.site/) a vyberte úlohu. Merania a šablóny zostávajú v zariadení. Pred zatvorením karty si výsledky stiahnite. Na cestu si vopred cez ikonu **Mapa offline a informácie o aplikácii** uložte celý podklad Freemap Slovenska. Ak sa zobrazí **Nová verzia je pripravená**, tlačidlo **Aktualizovať teraz** obnoví iba aktuálnu kartu. Po odložení nájdete tlačidlo **Nová verzia** v hornej lište.
 
 **Vo Windows** rozbaľte celý ZIP pre Windows x64 a otvorte `100mscript.exe`. Prenosný balík obsahuje aj `measure.exe` a [krátke skúšky na ukážkových dátach](examples/AKO_ZACAT.txt).
 

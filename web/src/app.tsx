@@ -30,6 +30,7 @@ import { Export, Pdf } from './exports'
 import { MapPage } from './map/Map'
 import { Offline } from './map/Offline'
 import { prepare } from './compute'
+import { UpdateButton, UpdatePrompt, allowUpdateReload, watchUpdates } from './update'
 import './app.css'
 import './map/map.css'
 
@@ -149,6 +150,7 @@ function Header() {
       <strong>Krok {step} z 5</strong>
       {step > 1 && <span class="badge">{tasks[job.task]}</span>}
       <div class="grow" />
+      <UpdateButton />
       {step > 1 && (
         <IconButton label="Nové meranie" onClick={() => ui.go('reset')}>
           <Plus />
@@ -444,12 +446,8 @@ function App() {
             <div class="scroll" key={ui.page}>
               <main class={ui.page === 'home' ? 'home' : ''}>
                 <Notice />
-                {(ui.page === 'home' || ui.page === 'about') && ui.webUpdate && (
-                  <Note>
-                    {ui.webUpdate === 'ready'
-                      ? 'Nová verzia je pripravená. Uložte si výsledky, zavrite všetky karty 100mscript a aplikáciu znovu otvorte.'
-                      : 'Sťahuje sa nová verzia. Nechajte kartu otvorenú, môžete ďalej pracovať.'}
-                  </Note>
+                {(ui.page === 'home' || ui.page === 'about') && ui.webUpdate === 'installing' && (
+                  <Note>Sťahuje sa nová verzia. Môžete ďalej pracovať.</Note>
                 )}
                 <PageComponent />
               </main>
@@ -458,11 +456,12 @@ function App() {
         </>
       )}
       <Progress />
+      <UpdatePrompt />
     </div>
   )
 }
 window.addEventListener('keydown', (e) => {
-  if (e.defaultPrevented || ui.progress) return
+  if (e.defaultPrevented || ui.progress || document.querySelector('dialog[open]')) return
   if (e.key === 'Escape' && ui.page !== 'home') {
     ui.back()
     return
@@ -484,7 +483,7 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('dragover', (e) => e.preventDefault())
 window.addEventListener('drop', (e) => e.preventDefault())
 window.addEventListener('beforeunload', (e) => {
-  if (ui.pending.length || ui.progress) {
+  if (!allowUpdateReload() && (ui.pending.length || ui.progress)) {
     e.preventDefault()
     e.returnValue = true
   }
@@ -495,32 +494,4 @@ window.addEventListener('error', (e) => {
 window.addEventListener('unhandledrejection', (e) => ui.fail(e.reason))
 render(<App />, document.getElementById('app')!)
 prepare().catch(ui.fail)
-// An updated worker is safe to activate only after all tabs have finished
-// using the previous version. Never reload a running analysis.
-function watchUpdate(registration: ServiceWorkerRegistration) {
-  const changed = () => {
-    const phase = !registration.active
-      ? undefined
-      : registration.installing
-        ? 'installing'
-        : registration.waiting
-          ? 'ready'
-          : undefined
-    if (ui.webUpdate === phase) return
-    ui.webUpdate = phase
-    ui.refresh()
-  }
-  const watch = () => {
-    registration.installing?.addEventListener('statechange', changed)
-    changed()
-  }
-  registration.addEventListener('updatefound', watch)
-  navigator.serviceWorker.addEventListener('controllerchange', changed)
-  watch()
-}
-if ('serviceWorker' in navigator) {
-  navigator.serviceWorker
-    .register('./sw.js', { updateViaCache: 'none' })
-    .then(watchUpdate)
-    .catch(() => ui.log('Prehliadač nepovolil prípravu aplikácie na prácu offline.'))
-}
+watchUpdates()
