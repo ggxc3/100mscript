@@ -1,17 +1,7 @@
-import type { Filter } from './types'
-
-declare const __RULES__: Record<string, string>
 export type Inputs = Record<string, File | Blob | Uint8Array>
 export type Progress = { phase?: string; percent?: number; file?: string | null }
 export type ResponseData<T> = { result: T; chunks: ArrayBuffer[]; outputs: Blob[] }
 type Message = ResponseData<unknown> & { id: number; error?: string; fatal?: boolean; progress?: Progress }
-export const originalRules: Filter[] = Object.keys(__RULES__)
-  .sort()
-  .map((path) => ({
-    path,
-    file: Uint8Array.from(atob(__RULES__[path]), (c) => c.charCodeAt(0)),
-    manual: false,
-  }))
 let code: Promise<WebAssembly.Module> | undefined
 export function prepare() {
   return (code ??= (async () => {
@@ -94,13 +84,6 @@ export class Engine {
 // A different worker for quick previews and validation leaves long-running
 // operations cancellable without touching the result worker.
 export const reader = new Engine()
-export async function readRule(rule: Filter) {
-  if (!rule.rule)
-    rule.rule = (
-      await reader.request<Filter['rule']>({ cmd: 'filter', path: rule.path }, { [rule.path]: rule.file })
-    ).result
-  return rule.rule
-}
 export function joinChunks(chunks: ArrayBuffer[]) {
   if (chunks.length === 1) return new Float64Array(chunks[0])
   const array = new Float64Array(chunks.reduce((n, x) => n + x.byteLength / 8, 0))

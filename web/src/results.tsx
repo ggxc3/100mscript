@@ -187,7 +187,12 @@ function OtherResults() {
               </tr>
             ))}
           </Table>
-          {!r.source.enabled.length && <Note>Bez zapnutých filtrov sa zhoda neposudzuje.</Note>}
+          {!r.source.enabled.length && (
+            <Note>
+              Bez filtrov sa zhoda neposudzuje. V CSV znamená „yes“ v stĺpcoch Operator_sedi a Operator_sedi_BW,
+              že riadok prešiel bez kontroly pásma.
+            </Note>
+          )}
         </Panel>
       )}
       {!!s.operator_stats?.length && (

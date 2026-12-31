@@ -252,15 +252,6 @@ impl Desktop {
         }
     }
 
-    pub(super) fn refresh_filters(&mut self) {
-        match engine::default_filters() {
-            Ok(v) => {
-                self.log(format!("Automatické filtre · {}", v.len()));
-                self.auto_filters = v
-            }
-            Err(e) => self.fail(e),
-        }
-    }
     pub(super) fn rebuild(&mut self, reset: bool, window: &mut Window, cx: &mut Cx) {
         let old = self.coverage.technology;
         let task = self.task;
@@ -525,10 +516,10 @@ impl Desktop {
                 List::Nsa if !work.nsa.contains(&path) => work.nsa.push(path),
                 List::Lte if !work.coverage.lte.contains(&path) => work.coverage.lte.push(path),
                 List::Gsm if !work.coverage.gsm.contains(&path) => work.coverage.gsm.push(path),
-                List::Rules if !filters.manual.contains(&path) => {
+                List::Rules if !filters.files.contains(&path) => {
                     work.repair = None;
-                    filters.manual.push(path);
-                    filters.manual_off = false;
+                    filters.enabled.push(path.clone());
+                    filters.files.push(path);
                 }
                 _ => continue,
             }
@@ -571,10 +562,9 @@ impl Desktop {
             List::Gsm => work.coverage.gsm.retain(keep),
             List::Rules => {
                 let f = &mut work.filters[work.task as usize];
-                f.manual.retain(keep);
-                f.overrides.retain(|(path, _)| {
-                    self.auto_filters.contains(path) || f.manual.contains(path)
-                });
+                f.files.retain(keep);
+                f.enabled.retain(keep);
+                self.rule_preview = None;
                 work.repair = None;
             }
         }

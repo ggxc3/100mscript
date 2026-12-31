@@ -200,36 +200,19 @@ impl Desktop {
         c.filter_paths = Some(self.filter_paths());
         Ok(c)
     }
-    pub(super) fn available_filters(&self) -> Vec<String> {
-        let mut seen = HashSet::new();
-        self.auto_filters
-            .iter()
-            .chain(&self.current_filters().manual)
-            .filter(|s| seen.insert(*s))
-            .cloned()
-            .collect()
-    }
-
     pub(super) fn filter_paths(&self) -> Vec<String> {
-        let f = self.current_filters();
-        let mut paths = self.available_filters();
-        paths.retain(|p| {
-            (!f.disable_auto && self.auto_filters.contains(p))
-                || (!f.manual_off && f.manual.contains(p))
-        });
-        // A newly enabled file is tested and applied in the same position.
-        for (path, enabled) in &f.overrides {
-            paths.retain(|p| p != path);
-            if *enabled && (self.auto_filters.contains(path) || f.manual.contains(path)) {
-                paths.push(path.clone());
-            }
-        }
-        paths
+        self.current_filters().enabled.clone()
     }
     pub(super) fn override_rule(&mut self, path: String, enabled: bool, cx: &mut Cx) {
         let f = &mut self.active.filters[self.active.task as usize];
-        f.overrides.retain(|(p, _)| *p != path);
-        f.overrides.push((path, enabled));
+        if !f.files.contains(&path) || enabled == f.enabled.contains(&path) {
+            return;
+        }
+        if enabled {
+            f.enabled.push(path);
+        } else {
+            f.enabled.retain(|p| p != &path);
+        }
         self.repair = None;
         self.change(cx);
     }
@@ -348,11 +331,12 @@ impl Desktop {
         self.checked = None;
         self.rule_preview = None;
         self.navigate(Page::Review, cx);
-        let selected = self.filter_paths();
-        let inactive = self
-            .available_filters()
-            .into_iter()
-            .filter(|p| !selected.contains(p))
+        let filters = self.current_filters();
+        let inactive = filters
+            .files
+            .iter()
+            .filter(|p| !filters.enabled.contains(p))
+            .cloned()
             .collect::<Vec<_>>();
         let query = cfg.clone();
         self.work(

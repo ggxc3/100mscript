@@ -529,6 +529,10 @@ impl Desktop {
     pub(super) fn settings_page(&self, cx: &Cx) -> Div {
         let p = Palette::new(cx);
         let (title, details) = match self.task {
+            Mode::Frequencies if self.current_filters().enabled.is_empty() => (
+                "Ako rozdeliť merania?",
+                "Bez zapnutých filtrov sa zhoda siete nekontroluje. Šírky pásma BW môžete nechať na nule.",
+            ),
             Mode::Frequencies => (
                 "Ktoré pásma skontrolovať?",
                 "Okrem stredu frekvencie skontrolujeme aj oba okraje podľa nastavenej odchýlky.",

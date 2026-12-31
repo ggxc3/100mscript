@@ -1,6 +1,6 @@
 import { family, friendly, isCoverage, isProtocol, newParams, taskMode, technologies, token } from './types'
 import type { Source, Task, Filter, WindowTime, Review, Names, Preview, Tech, Role, Params } from './types'
-import { originalRules, reader, readRule } from './compute'
+import { reader } from './compute'
 import type { Inputs } from './compute'
 
 let nextFile = 1
@@ -67,10 +67,7 @@ export class Job {
   template?: Source
   code = ''
   place = ''
-  manual: Filter[] = []
-  auto = true
-  manualOn = true
-  overrides = new Map<string, boolean>()
+  rules: Filter[] = []
   mapping: Record<string, Names> = {}
   cuts: WindowTime[] = []
   paused = false
@@ -122,20 +119,11 @@ export class Job {
       this.main.every((s) => s.sqc && s.scans.some((v) => v.schema.technology === 'lte'))
     )
   }
-  get rules() {
-    return [...originalRules, ...this.manual]
-  }
   get enabled() {
-    const a = this.rules.filter((r) => !this.overrides.has(r.path) && (r.manual ? this.manualOn : this.auto))
-    for (const [path, on] of this.overrides) {
-      const rule = this.rules.find((r) => r.path === path)
-      if (rule && on) a.push(rule)
-    }
-    return a
+    return this.rules.filter((r) => r.enabled && r.rule)
   }
   get inactive() {
-    const enabled = this.enabled
-    return this.rules.filter((x) => !enabled.includes(x) && !x.error).map((r) => r.path)
+    return this.rules.filter((r) => !r.enabled && r.rule).map((r) => r.path)
   }
   get files() {
     return [
@@ -149,22 +137,25 @@ export class Job {
   inputs(): Inputs {
     const data: Inputs = {}
     for (const s of this.files) data[s.path] = s.file
-    for (const r of this.rules) data[r.path] = r.file
+    // Disabled rules can suggest fixes during review. A failed import must
+    // never reach the measurement worker, even after enabling all rules.
+    for (const r of this.rules) if (r.rule) data[r.path] = r.file
     return data
   }
-  override(path: string, enabled: boolean) {
-    this.overrides.delete(path)
-    this.overrides.set(path, enabled)
+  setRules(enabled: boolean, path?: string) {
+    for (const r of this.rules) if (r.rule && (path === undefined || r.path === path)) r.enabled = enabled
   }
   async addRule(file: File) {
-    const rule: Filter = { path: 'rules/' + nextFile++ + '/' + file.name, file, manual: true }
+    const path = 'rules/' + nextFile++ + '/' + file.name.replaceAll(/[\\/\0]/g, '_')
+    const item: Filter = { path, file, enabled: false }
     try {
-      await readRule(rule)
+      required(/\.txt$/i.test(file.name), 'Vyberte filter vo formáte TXT.')
+      item.rule = (await reader.request<Filter['rule']>({ cmd: 'filter', path }, { [path]: file })).result
+      item.enabled = true
     } catch (e) {
-      rule.error = friendly(e)
-      this.override(rule.path, false)
+      item.error = friendly(e)
     }
-    this.manual.push(rule)
+    this.rules.push(item)
   }
   changeTechnology(tech: Tech, db = this.params.db) {
     const reset = !!this.template && (this.tech !== tech || this.params.db !== db)
@@ -299,8 +290,6 @@ export class Job {
           'Ku každému 5G meraniu pridajte jedno LTE meranie v rovnakom poradí.',
         )
     }
-    const invalid = this.enabled.find((r) => r.error)
-    required(!invalid, 'Skontrolujte vybraný filter. ' + (invalid?.error ?? ''))
   }
   config() {
     const p = this.params,
@@ -431,7 +420,7 @@ export class Job {
     try {
       const c = this.config()
       // The Rust engine checks whether an edit changes the imported rows.
-      return JSON.stringify(c, (key, v) =>
+      return JSON.stringify({ ...c, inactive: this.inactive }, (key, v) =>
         [
           'rsrp_threshold',
           'sinr_threshold',
@@ -471,8 +460,7 @@ export class Job {
       template: this.template && { ...this.template },
       mapping: structuredClone(this.mapping),
       cuts: structuredClone(this.cuts),
-      manual: this.manual.slice(),
-      overrides: new Map(this.overrides),
+      rules: this.rules.map((r) => ({ ...r })),
       span: [...this.span],
     })
     return j

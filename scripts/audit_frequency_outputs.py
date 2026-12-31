@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Independent 2100 frequency audit using Decimal and original CSV/TXT files.
+"""Independent 2100 frequency audit using Decimal, original CSVs and synthetic TXT files.
 
 Run scripts/audit_exports.py --bandwidth to generate and check all 21 scenarios.
 This module reads CSV and filter files independently of the Rust engine.
@@ -31,9 +31,22 @@ def number(value):
     return Decimal(value.strip().replace(',', '.'))
 
 
+def create_test_rules(folder):
+    """Make artificial adjacent bands in a temporary directory, never in the app."""
+    folder.mkdir(parents=True, exist_ok=True)
+    edges = [2_000_000_000 + i * 5_000_000 for i in range(69)]
+    for index, code in enumerate((1, 2, 3, 6)):
+        groups = [f'("Frequency"={edges[i]}-{edges[i+1]})' for i in range(index, 68, 4)]
+        # The more specific condition wins inside an overlapping synthetic band.
+        groups.append(f'("Frequency"={edges[0]}-{edges[3]} AND "MNC"={code})')
+        (folder / f'synthetic-{index}.txt').write_text(
+            f'"MCC"=231 AND "MNC"={code}; ' + ' OR '.join(groups), encoding='utf-8')
+    return [str(p) for p in sorted(folder.glob('synthetic-*.txt'))]
+
+
 def load_rules(folder):
     result = []
-    for path in sorted(folder.glob('*.txt')):
+    for path in sorted(folder.glob('synthetic-*.txt')):
         content = path.read_text(encoding='utf-8-sig')
         assignments, conditions = content.split(';', 1)
         targets = collections.defaultdict(list)
@@ -74,7 +87,7 @@ def evaluate(row, frequency, rules):
 
 
 def audit(output_dir):
-    common_rules = load_rules(ROOT / 'filters') + load_rules(ROOT / 'filtre_5G')
+    common_rules = load_rules(output_dir / 'test-rules')
     rules = {'lte': common_rules, '5g': common_rules}
     exports = []
     needed = collections.defaultdict(set)
@@ -198,8 +211,8 @@ def audit(output_dir):
                 checked_export_probes=checked_rows*3, raw_measurement_probes=raw_checks,
                 referenced_source_rows=len(source_rows), scenarios=summaries, examples=list(examples.values()),
                 raw_scenarios=raw_summary,
-                filter_sha256={str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
-                               for folder in ('filters', 'filtre_5G') for p in sorted((ROOT/folder).glob('*.txt'))})
+                filter_sha256={p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                               for p in sorted((output_dir / 'test-rules').glob('synthetic-*.txt'))})
 
 
 if __name__ == '__main__':

@@ -370,7 +370,7 @@ impl Desktop {
             ),
             (
                 "Kedy sa použijú filtre?",
-                "Pri pokrytí najprv skontrolujeme polohu, výkon a ďalšie požadované polia. Pri určovaní siete použijeme filtre. Aj riadok s prázdnymi kódmi sa môže zachovať, ak ho pravidlo priradí. Bez platnej siete ho vyradíme. Pri kontrole frekvencií filtre overujú zhodu.",
+                "Použijeme len vlastné TXT zapnuté v časti Filtre. Pri pokrytí najprv skontrolujeme polohu, výkon a ďalšie požadované polia. Pri určovaní siete použijeme filtre. Aj riadok s prázdnymi kódmi sa môže zachovať, ak ho pravidlo priradí. Bez platnej siete ho vyradíme. Pri kontrole frekvencií filtre overujú zhodu.",
             ),
             (
                 "Ako čítať záporné hodnoty a útlm?",

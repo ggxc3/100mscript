@@ -113,8 +113,8 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
           body: |
-            ZIP pre Windows x64 obsahuje aplikáciu, nástroj measure, obe sady filtrov a príklady s návodom.
-            Samostatný súbor EXE neobsahuje priečinky s filtrami.
+            ZIP pre Windows x64 obsahuje aplikáciu, nástroj measure a príklady s návodom.
+            Vlastné pravidlá pre operátorov môžete pridať cez Filtre sietí zo súborov TXT.
           files: |
             target/dist/100mscript_*.exe
             target/dist/100mscript_*_windows_x64.zip

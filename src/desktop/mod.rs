@@ -81,10 +81,9 @@ enum List {
 
 #[derive(Clone, Default)]
 struct FilterSelection {
-    manual: Vec<String>,
-    disable_auto: bool,
-    manual_off: bool,
-    overrides: Vec<(String, bool)>,
+    files: Vec<String>,
+    // Keep activation order for ties and the preview of a suggested repair.
+    enabled: Vec<String>,
 }
 struct Source {
     encoding: Choice,
@@ -321,7 +320,6 @@ pub struct Desktop {
     grid_version: u64,
     grid_loading: bool,
     compact: bool,
-    auto_filters: Vec<String>,
     calendar: Option<(usize, jiff::civil::Date)>,
     cache: files::Cache,
     generation: Arc<AtomicU64>,
@@ -395,7 +393,6 @@ impl Desktop {
             grid_version: 0,
             grid_loading: false,
             compact: false,
-            auto_filters: vec![],
             calendar: None,
             cache: Default::default(),
             generation: Default::default(),
@@ -423,7 +420,6 @@ impl Desktop {
             env!("CARGO_PKG_VERSION"),
             std::env::consts::OS
         ));
-        this.refresh_filters();
         if !inputs.is_empty() {
             this.add(List::Main, inputs, window, cx);
         }
@@ -697,18 +693,16 @@ impl Desktop {
     }
 
     fn protected_inputs(&self, cx: &App) -> Vec<String> {
-        self.auto_filters
-            .iter()
-            .cloned()
-            .chain(self.workspaces().flat_map(|set| {
+        self.workspaces()
+            .flat_map(|set| {
                 set.filters
                     .iter()
-                    .flat_map(|f| f.manual.iter())
+                    .flat_map(|f| f.files.iter())
                     .chain(&set.nsa)
                     .chain(set.sources.iter().map(|s| &s.path))
                     .cloned()
                     .chain(set.coverage.protected(cx))
-            }))
+            })
             .collect()
     }
 }

@@ -78,7 +78,6 @@ fn area_view(cx: &mut TestAppContext) -> View {
         v.desktop.update(cx, |app, cx| {
             theme(false, cx);
             app.choose(Mode::Area, w, cx);
-            app.filters[Mode::Area as usize].disable_auto = true;
             app.add(List::Main, vec![csv], w, cx);
             app.set_grid(grid.to_str().unwrap().into(), w, cx);
         })

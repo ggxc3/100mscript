@@ -322,7 +322,7 @@ impl Desktop {
             List::Nsa => self.nsa.iter().collect(),
             List::Lte => self.coverage.lte.iter().collect(),
             List::Gsm => self.coverage.gsm.iter().collect(),
-            List::Rules => self.current_filters().manual.iter().collect(),
+            List::Rules => self.current_filters().files.iter().collect(),
         };
         if items.is_empty() {
             return col().child(self.dropzone(which, cx));
@@ -341,8 +341,31 @@ impl Desktop {
                     .px_3()
                     .py_2()
                     .gap_1()
-                    .child(label(format!("Počet súborov · {}", items.len())))
+                    .child(label(if which == List::Rules {
+                        format!(
+                            "Zapnuté filtre · {} z {}",
+                            self.current_filters().enabled.len(),
+                            items.len()
+                        )
+                    } else {
+                        format!("Počet súborov · {}", items.len())
+                    }))
                     .child(spring())
+                    .when(which == List::Rules && items.len() > 1, |v| {
+                        let all = self.current_filters().enabled.len() == items.len();
+                        v.child(
+                            Button::new("switch-all-rules")
+                                .small()
+                                .ghost()
+                                .label(if all {
+                                    "Vypnúť všetky"
+                                } else {
+                                    "Zapnúť všetky"
+                                })
+                                .disabled(locked)
+                                .on_click(cx.listener(|a, _, _, cx| a.switch_all_rules(cx))),
+                        )
+                    })
                     .when(selected > 0, |v| {
                         v.child(
                             Button::new(("remove-selected", kind))
@@ -394,20 +417,22 @@ impl Desktop {
                 .child(
                     row()
                         .gap_3()
-                        .child(
-                            Checkbox::new(("select", id))
-                                .checked(checked)
-                                .accessibility_label(name.clone())
-                                .disabled(locked)
-                                .on_change(cx.listener(move |a, v: &bool, _, cx| {
-                                    if *v {
-                                        a.selection.insert(key.clone());
-                                    } else {
-                                        a.selection.remove(&key);
-                                    }
-                                    cx.notify();
-                                })),
-                        )
+                        .when(which != List::Rules, |v| {
+                            v.child(
+                                Checkbox::new(("select", id))
+                                    .checked(checked)
+                                    .accessibility_label(name.clone())
+                                    .disabled(locked)
+                                    .on_change(cx.listener(move |a, v: &bool, _, cx| {
+                                        if *v {
+                                            a.selection.insert(key.clone());
+                                        } else {
+                                            a.selection.remove(&key);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                        })
                         .child(icon(
                             if which == List::Rules {
                                 Glyph::FileText
@@ -499,6 +524,9 @@ impl Desktop {
                                     ),
                             )
                         })
+                        .when(which == List::Rules, |v| {
+                            v.child(self.rule_controls(i, path, cx))
+                        })
                         .child(self.folder_button(("open-file", id), path.clone()).small())
                         .child(
                             tool(("remove", id), Glyph::X, "Odstrániť zo zoznamu")
@@ -511,13 +539,18 @@ impl Desktop {
                                         List::Nsa => a.nsa[i].clone(),
                                         List::Lte => a.coverage.lte[i].clone(),
                                         List::Gsm => a.coverage.gsm[i].clone(),
-                                        List::Rules => a.current_filters().manual[i].clone(),
+                                        List::Rules => a.current_filters().files[i].clone(),
                                     };
                                     a.selection.insert((which, name));
                                     a.remove(which, false, w, cx);
                                 })),
                         ),
                 );
+            if which == List::Rules
+                && let Some(detail) = self.rule_preview.as_ref().filter(|v| v.path == *path)
+            {
+                item = item.child(self.rule_details(detail, p));
+            }
             if let Some(s) = source {
                 if grid_like(s) {
                     item = item.child(notice(

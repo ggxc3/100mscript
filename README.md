@@ -33,7 +33,7 @@ Ak máte obe technológie v jednom **SQC**, vyberte súbor iba raz. Pri **5G NSA
 
 **Na webe** otvorte [100mscript](https://app-100mscript.jakubvysocan.chatgpt.site/) a vyberte úlohu. Merania a šablóny zostávajú v zariadení. Pred zatvorením karty si výsledky stiahnite. Na cestu si vopred cez ikonu **Mapa offline a informácie o aplikácii** uložte celý podklad Freemap Slovenska.
 
-**Vo Windows** rozbaľte celý ZIP pre Windows x64 a otvorte `100mscript.exe`. Prenosný balík obsahuje aj `measure.exe`, filtre a [krátke skúšky na ukážkových dátach](examples/AKO_ZACAT.txt). Samostatný súbor EXE potrebuje priečinky `filters` a `filtre_5G` vedľa aplikácie, ak chcete používať dodané pravidlá.
+**Vo Windows** rozbaľte celý ZIP pre Windows x64 a otvorte `100mscript.exe`. Prenosný balík obsahuje aj `measure.exe` a [krátke skúšky na ukážkových dátach](examples/AKO_ZACAT.txt).
 
 ### Ako vytvoriť protokol
 
@@ -46,7 +46,7 @@ Ak máte obe technológie v jednom **SQC**, vyberte súbor iba raz. Pri **5G NSA
 ### Ako vytvoriť zóny a prezrieť merania na mape
 
 1. Vo **Výbere úlohy** vyberte obec, trasu alebo stanovištia v časti **Zóny a merania**. Pod oboma skupinami sú aj nástroje **Frekvencie LTE + 5G** a **Pôvodné zóny**.
-2. **Súbory.** Vyberte súbor SQC alebo CSV, prípadne ho presuňte do poľa s meraním. Pri území pridajte samostatnú mriežku. Ak sú súbory naopak, použite **Zameniť súbory**. Pri meraní nájdete **Stĺpce**, **Filtre**, **Čas** a [mapu pôvodných meraní](docs/mapa.md). Pri kontrole frekvencií vyberte hodnoty v Hz, napríklad `Frequency` alebo `SSRef`.
+2. **Súbory.** Vyberte súbor SQC alebo CSV, prípadne ho presuňte do poľa s meraním. Pri území pridajte samostatnú mriežku. Ak sú súbory naopak, použite **Zameniť súbory**. Pri meraní nájdete **Stĺpce**, **Filtre**, **Čas** a [mapu pôvodných meraní](docs/mapa.md). V desktope aj na webe začínate bez filtrov. Ak ich chcete použiť, v časti **Filtre** pridajte vlastné súbory TXT. Pri kontrole frekvencií vyberte hodnoty v Hz, napríklad `Frequency` alebo `SSRef`.
 3. **Kontrola dát.** Stlačte **Skontrolovať dáta**. Pri chybách skontrolujte názov súboru, čísla riadkov a príčinu. Ak vypnuté pravidlo vie doplniť sieť, môžete ho zapnúť a porovnať počty po opakovanej kontrole. Pri pokračovaní s upozorneniami sa vyradené merania nepoužijú. Zdrojové súbory ostávajú nezmenené.
 4. **Nastavenia.** Zvoľte prahy podľa metodiky. Pri pokrytí hneď vidíte požiadavku na výkon vonku a vnútri. Pri 5G skontrolujte dvojicu stĺpcov RSRP a SINR. Zmena stĺpcov, filtrov či rozsahu spôsobí novú kontrolu. Ďalšie možnosti vysvetľuje [návod pre merania, QGIS a Excel](docs/pokrytie.md).
 5. **Výsledky.** Po výpočte vyberte sieť, ktorú chcete vidieť na mape. Stĺpec **Nevyhoveli** znamená, že máme meranie, ktoré nesplnilo podmienky. Pri **Bez meraní** silu signálu nepoznáme. Obe skupiny sa v pokrytí počítajú medzi nepokryté miesta.

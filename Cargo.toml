@@ -19,7 +19,6 @@ include = [
     "/docs/mapa.md", "/docs/pokrytie.md", "/docs/protokol-pdf.md", "/docs/rust-gpui.md",
     "/docs/spracovanie.md", "/docs/sqc.md", "/docs/zony-app-licencia.md",
     "/scripts/*.py", "/scripts/freemap/*.rs", "/scripts/package-macos.sh",
-    "/filters/Filter_pre_231-*.txt", "/filtre_5G/Filter_pre_231-*.txt",
     "/examples/AKO_ZACAT.txt", "/examples/meranie_lte.csv", "/examples/meranie_5g.csv",
     "/examples/pokrytie.json", "/examples/zony.json", "/examples/frekvencie.json",
 ]

@@ -18,7 +18,7 @@ Na kontrolu frekvencií a okrajov pásma slúži samostatný režim **Frekvencie
 1. V **Súboroch** pridajte hlavné merania jednej technológie. Skontrolujte voľbu **GSM**, **LTE**, **5G SA** alebo **5G NSA**. Pri rozpoznanom 5G sa ponúkne SA. Ak má byť pokrytie podmienené LTE, zvoľte NSA a pridajte aj príslušné LTE.
 2. Pri obci pridajte mriežku. Kód obce obmedzí výber na zhodu so stĺpcom `KOD_OBEC` vrátane úvodných núl. Prázdny kód zahrnie všetky navštívené zóny.
 3. Na [mape meraní](mapa.md) overte polohu. Pri území zapnite **Zóny** a kliknite na štvorec. Skontrolujte ID, kód obce a počet obyvateľov. Výber na mape nemení zoznam navštívených zón.
-4. Stlačte **Skontrolovať dáta**. Pri pokrytí sa najprv skontrolujú poloha, výkon a ďalšie požadované polia. Pri určovaní siete sa uplatnia pravidlá. Aj prázdne MCC a MNC môže filter doplniť. Ak po priradení chýba platná sieť, riadok sa vyradí. Čas a priestor môžu následne obmedziť použité merania.
+4. Ak chcete použiť vlastné pravidlá operátorov, vo **Filtroch** pridajte súbory TXT. Inak nechajte zoznam prázdny. Stlačte **Skontrolovať dáta**. Pri pokrytí sa najprv skontrolujú poloha, výkon a ďalšie požadované polia. Pri určovaní siete sa uplatnia pravidlá. Aj prázdne MCC a MNC môže filter doplniť. Ak po priradení chýba platná sieť, riadok sa vyradí. Čas a priestor môžu následne obmedziť použité merania.
 5. Pri nepriradených riadkoch porovnajte frekvenciu s **Filtre → Podmienky**. Pri rozsahu sa spodná hranica započítava, horná sa vylučuje. Program skúša dostupné vypnuté pravidlá po jednom. Návrh ukáže iba pri jednoznačnom priradení. Zapnutie pravidla môže zmeniť aj iné siete. Po opakovanej kontrole je možné zmenu vrátiť. Voľba **Započítať zdieľanie siete** zachová aj pôvodného operátora, ak bol platný.
 6. V **Nastaveniach** skontrolujte prahy pre každú použitú technológiu. Východiskové hodnoty sú −110 dBm a pri LTE a 5G aj SINR −5 dB. Pri 5G vyberte dvojicu výkonu a kvality z rovnakého druhu signálu. Ak sú v CSV napríklad úplné dvojice SS_PBCH aj SSS, automatický výber uprednostní SS_PBCH.
 7. Po výpočte vo **Výsledkoch** prepínajte **Vonku** a **Vnútri**. Kliknutím na sieť otvoríte výsledkovú mapu. Režim **Obe vrstvy** pridá pôvodné polohy pred vyradením riadkov a aplikovaním pravidiel. Vyberte **Uložiť výsledky**, skontrolujte [zoskupenie a počet riadkov](#uloženie-a-rozsah) a potvrďte uloženie oboch CSV.
@@ -217,9 +217,9 @@ Príkaz `measure konfiguracia.json` môžeš spúšťať aj bez rozhrania. Pre k
 
 ### Trasa 5G NSA s overením cez LTE
 
-Spusti `measure examples/pokrytie.json` z priečinka s aplikáciou. [Konfigurácia](../examples/pokrytie.json) používa obe dodané CSV, automatické filtre, toleranciu ±1 s a skúšobnú korekciu budovy +20 dB. Pri sieti 231/1 majú úseky 0 a 4 potvrdené NR. Vonku vyhovejú oba (2/5), vnútri len úsek 4 (1/5). Priemer −91 dBm v úseku 0 je pod skúšobným prahom −90 dBm pre vnútorné prostredie.
+Spusti `measure examples/pokrytie.json` z priečinka s aplikáciou. [Konfigurácia](../examples/pokrytie.json) používa obe dodané CSV bez filtrov, toleranciu ±1 s a skúšobnú korekciu budovy +20 dB. Pri sieti 231/1 majú úseky 0 a 4 potvrdené NR. Vonku vyhovejú oba (2/5), vnútri len úsek 4 (1/5). Priemer −91 dBm v úseku 0 je pod skúšobným prahom −90 dBm pre vnútorné prostredie.
 
-### Trasa 5G SA bez automatických filtrov
+### Trasa 5G SA bez filtrov
 
 Tento príklad sa dá spustiť z koreňa projektu. Pri 231/1 vyhovejú dva úseky z piatich. V súbore so zónami bude 20 riadkov za štyri siete.
 
@@ -300,12 +300,12 @@ Prispôsob cesty a prahy meraniu. Na výpočet samotného 5G NSA bez protokolu v
 | `coverage.max_speed_kmh` | Voliteľný nezáporný limit. `coverage.antenna_db` aj `coverage.building_db` sú predvolene 0. |
 | `coverage.municipality_code` | Voliteľný presný kód obce ako text. `coverage.db=true` zvolí protokol DB s priamym 5G. |
 | `mobile_time_tolerance_ms` | Časové overenie NSA na trase alebo v štvorcoch, predvolene 1 000 ms. |
-| `filter_paths`, `keep_original_rows` | Chýbajúci zoznam alebo `null` vyhľadá automatické TXT. `[]` filtre vypne. `keep_original_rows=true` zapne zdieľanie siete. |
+| `filter_paths`, `keep_original_rows` | Zadajte zoznam ciest k vlastným TXT. Pri vynechaní poľa, `null` alebo `[]` sa pokrytie vyhodnotí bez filtrov. `keep_original_rows=true` zapne zdieľanie siete. |
 | `output_zones_file_path`, `output_stats_file_path` | Vlastné cesty oboch CSV. Bez nich sa do názvu doplní režim a technológia. So šablónou bude `.xlsx` vedľa súboru so zónami, ak nezadáš `coverage.workbook_path`. |
 
 ## Z čoho vychádzajú nastavenia
 
-**Potvrdené pravidlá** zahŕňajú vyhodnotenie všetkých sietí, pevnú štvoricu vrátane 231/3, chýbajúce hodnoty LTE a 5G, možnosť vypnúť SINR, priemerovanie v dBm a dB, rovnosť s prahom, korekcie, spoločný základ navštívených ID a oddelené druhy overenia NSA. Pri 806 MHz so zodpovedajúcim dodaným filtrom sa meranie 231/3 priradí 231/1. Obe siete sa započítajú iba so zdieľaním.
+**Potvrdené pravidlá** zahŕňajú vyhodnotenie všetkých sietí, pevnú štvoricu vrátane 231/3, chýbajúce hodnoty LTE a 5G, možnosť vypnúť SINR, priemerovanie v dBm a dB, rovnosť s prahom, korekcie, spoločný základ navštívených ID a oddelené druhy overenia NSA. Pri 806 MHz s [ukážkovým pravidlom TXT](spracovanie.md#filtre-operátorov) sa meranie 231/3 priradí 231/1. Obe siete sa započítajú iba so zdieľaním.
 
 **Pracovné rozhodnutia pri neúplných odpovediach** vychádzajú z [porovnávanej verzie Zóny App](https://github.com/Stano25/TauriZonyApp/tree/64af961e08a0894cd828dfa0645122884cc4e884) od Stana25 ([licencia MIT](zony-app-licencia.md)) a z existujúceho 100mscriptu.
 

@@ -41,7 +41,7 @@ pub use coverage::{
 };
 pub use export::{CsvHeader, Draft, destinations, outputs, save_log};
 use filters::Rule;
-pub use filters::{FilterCondition, Rule as FilterRule, default_filters, discover, inspect_filter};
+pub use filters::{FilterCondition, Rule as FilterRule, inspect_filter};
 use input::*;
 pub use input::{
     KEYS, Schema, preview, preview_as, preview_for, suggest, suggest_for_technology, token,
@@ -240,7 +240,7 @@ fn plan(cfg: &Config, target: Target) -> Result<Plan> {
         ensure!(c.mobile_time_tolerance_ms >= 0, "Neplatná tolerancia v ms.");
     }
     timing::windows(&c.time_windows)?;
-    let filters = filters::paths(&c)?;
+    let filters = filters::paths(&c);
     c.filter_paths = Some(filters.clone());
     if target == Target::Protocol {
         ensure!(

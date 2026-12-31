@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the standalone Mac application with its original icon and stock filter sets.
+# Build the standalone Mac application with its original icon.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo build --release --locked --bins
@@ -12,10 +12,6 @@ contents="$app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources"
 cp target/release/100mscript "$contents/MacOS/"
 cp assets/icon.icns "$contents/Resources/"
-for dir in filters filtre_5G; do
-    mkdir -p "$contents/Resources/$dir"
-    cp "$dir"/*.txt "$contents/Resources/$dir/"
-done
 cat > "$contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

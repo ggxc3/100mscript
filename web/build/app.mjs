@@ -55,14 +55,6 @@ const assets = [
   'fonts/Inter-LICENSE',
 ]
 for (const name of assets) copyFileSync('../assets/' + name, 'dist/' + name.split('/').pop())
-const rules = {}
-for (const dir of ['filters', 'filtre_5G']) {
-  const names = readdirSync('../' + dir)
-    .filter((n) => /^Filter_pre_231-.*\.txt$/.test(n))
-    .sort()
-  if (names.length !== 4) throw Error('Neúplná zostava pravidiel ' + dir)
-  for (const n of names) rules[dir + '/' + n] = readFileSync('../' + dir + '/' + n).toString('base64')
-}
 const common = {
   absWorkingDir: process.cwd(),
   external: ['./InterVariable.ttf'],
@@ -71,7 +63,7 @@ const common = {
   target: 'es2022',
   minify: true,
   legalComments: 'inline',
-  define: { __VERSION__: JSON.stringify(version), __RULES__: JSON.stringify(rules) },
+  define: { __VERSION__: JSON.stringify(version) },
   jsx: 'automatic',
   jsxImportSource: 'preact',
 }

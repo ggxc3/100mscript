@@ -17,6 +17,7 @@ Prehliadač môže úložisko vyprázdniť pri nedostatku miesta, po vymazaní d
 
 ## Súkromie a limity
 
+- Pri novej úlohe začnite bez filtrov alebo otvorte **Súbory → Filtre sietí → Pridať TXT**. Zapnúť sa dajú iba platné nahrané pravidlá. Pri ďalšej úlohe ich vyberte znova.
 - Program číta výhradne vybrané súbory. Merania, tabuľky, filtre používateľa a vygenerované výsledky spracúva lokálne. Aplikácia nemá službu na odosielanie meraní ani zdieľané úložisko výsledkov.
 - Hosting prijíma bežné požiadavky na otvorenie stránky, verziu programu a verejné súbory. Na verejnej stránke prebieha aj bezpečnostné overenie prehliadača zo strany hostingu. Mapa pri pripojení doťahuje potrebné časti podkladu z rovnakého webu. Z požadovaných častí sa môže dať odvodiť približná oblasť. Ak chcete pracovať bez takýchto požiadaviek, stiahnite celý podklad ešte pred otvorením meraní a odpojte internet.
 - V prehliadači ostáva vzhľad, na vyžiadanie parametre výpočtu a vyrovnávacia pamäť verejných podkladov. Denník v karte môže obsahovať názvy súborov. Pred skopírovaním alebo poslaním ho skontrolujte.

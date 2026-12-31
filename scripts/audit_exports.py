@@ -110,9 +110,10 @@ def verify_counts(cfg, paths, summary):
 
 
 def check_boundaries(dest):
-    """Test shipped band edges, their adjacent floats and shared rules without private data."""
-    from audit_frequency_outputs import evaluate, load_rules, number
-    rules = load_rules(ROOT / "filters") + load_rules(ROOT / "filtre_5G")
+    """Test synthetic band edges, their adjacent floats and shared rules."""
+    from audit_frequency_outputs import create_test_rules, evaluate, load_rules, number
+    paths = create_test_rules(dest / "test-rules")
+    rules = load_rules(dest / "test-rules")
     bounds = {float(v) for _, _, groups in rules for group in groups
               for key, lo, hi in group if key == "Frequency" for v in (lo, hi)}
     probes = sorted({f for v in bounds for f in (math.nextafter(v, -math.inf), v,
@@ -130,7 +131,7 @@ def check_boundaries(dest):
                 w.writerow(["48.14", "17.10", mcc, mnc, 10, -85, 7, repr(hz)])
                 row = dict(MCC=mcc, MNC=mnc)
                 expected[mcc, mnc, hz] = evaluate(row, number(repr(hz)), rules)[0]
-    _, files = run(frequencies(inputs), dest / "edges")
+    _, files = run(frequencies(inputs, filter_paths=paths), dest / "edges")
     for file in files:
         remaining = expected.copy()
         for row in records(file):
@@ -360,14 +361,14 @@ def verify_split(dest):
 
 
 def audit_bandwidth(dest):
-    from audit_frequency_outputs import audit, SCENARIOS
+    from audit_frequency_outputs import audit, create_test_rules, SCENARIOS
+    paths = create_test_rules(dest / "test-rules")
     sources = sorted((DATA / "2100").glob("*.csv"))
     assert len(sources) == 2
     for mode, (name, widths) in itertools.product(MODES, SCENARIOS.items()):
         cfg = frequencies(sources, zone_mode=mode, frequency_lte_bv_mhz=float(widths[0]),
                           frequency_5g_bv_mhz=float(widths[1]))
-        if name == "filters_off":
-            cfg["filter_paths"] = []
+        cfg["filter_paths"] = [] if name == "filters_off" else paths
         result, _ = run(cfg, dest / mode / name)
         assert result["corrected_mnc"] == 105403
         print(mode, name, result["total_zone_rows"], flush=True)

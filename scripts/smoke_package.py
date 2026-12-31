@@ -46,10 +46,12 @@ def embedded_freemap(desktop):
 
 
 def examples(exe, root, version):
-    # The working directory deliberately contains no filter files. The CLI
-    # must locate the actual installation resources, including inside the .app.
+    # Legacy installation folders must not change a new job.
     work = root / "clean"
     work.mkdir()
+    for folder in ("filters", "filtre_5G"):
+        (work / folder).mkdir()
+        (work / folder / "old.txt").write_text("invalid rule", encoding="utf-8")
     shutil.copytree(root / "examples", work / "examples")
 
     def execute(*args):
@@ -94,11 +96,13 @@ def examples(exe, root, version):
             require(next(f) == "\n", name)
             rows = list(csv.DictReader(f, delimiter=";"))
             require(len(rows) == 3 and all(r["Operator_sedi_BW"] == "yes" for r in rows), rows)
-    # Force a miss outside every band. If the stock files were missing, both
-    # checks would always return yes and the normal example alone would pass.
-    path = work / "examples/meranie_lte.csv"
-    path.write_text(path.read_text(encoding="utf-8").replace("806000000", "700000000"), encoding="utf-8")
-    result = json.loads(execute("examples/frekvencie.json"))
+    # An explicitly selected non-matching filter must still take effect.
+    path = work / "mine.txt"
+    path.write_text('"MNC"=6; ("Frequency"=806000000)', encoding="utf-8")
+    config = json.loads((work / "examples/frekvencie.json").read_text(encoding="utf-8"))
+    config["filter_paths"] = [path.name]
+    (work / "custom.json").write_text(json.dumps(config), encoding="utf-8")
+    result = json.loads(execute("custom.json"))
     lte = next(r for r in result["frequency_stats"] if r["technology"] == "lte")
     require((lte["rows"], lte["matching"], lte["matching_bw"]) == (3, 0, 0), lte)
 
@@ -116,10 +120,12 @@ def check(windows):
                     "Only the two synthetic CSVs belong in a release")
             require(not any("data" in Path(name).parts for name in z.namelist()),
                     "Private data folder in a release")
+            require(not any(set(Path(n).parts) & {"filters", "filtre_5G"} or
+                            Path(n).name.lower().startswith("filter_pre_") for n in z.namelist()),
+                    "Release contains bundled operator filters")
             if windows:
                 z.extractall(root)
         if windows:
-            assets = root
             exe = root / "measure.exe"
             desktop = root / "100mscript.exe"
             pe64(desktop, 2)
@@ -128,15 +134,9 @@ def check(windows):
             subprocess.run(["ditto", "-x", "-k", path, root], check=True)
             app = root / "100mscript.app"
             subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
-            assets = app / "Contents/Resources"
             desktop = app / "Contents/MacOS/100mscript"
             exe = root / "measure"
         embedded_freemap(desktop)
-        for name in ("filters", "filtre_5G"):
-            originals = sorted((ROOT / name).glob("*.txt"))
-            require(len(originals) == 4, name)
-            for original in originals:
-                require((assets / name / original.name).read_bytes() == original.read_bytes(), name)
         expected = {"AKO_ZACAT.txt", "meranie_5g.csv", "meranie_lte.csv",
                     "pokrytie.json", "zony.json", "frekvencie.json"}
         require({f.name for f in (root / "examples").iterdir()} == expected, "Unexpected example set")
@@ -144,7 +144,7 @@ def check(windows):
             print(f"{path.name}: ZIP, PE, offline Freemap and resources passed. Windows execution skipped on this host.")
         else:
             examples(exe, root, version)
-            print(f"{path.name}: archive, offline Freemap, resources, CLI, three example exports and filter discovery passed.")
+            print(f"{path.name}: archive, offline Freemap, resources, CLI, three example exports and explicit filters passed.")
 
 
 if __name__ == "__main__":

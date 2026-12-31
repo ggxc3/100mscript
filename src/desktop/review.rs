@@ -534,7 +534,7 @@ impl Desktop {
             }
             if self.frequency() && r.active_filters == 0 {
                 page = page.child(notice(
-                    "Bez pravidiel sa do CSV uložia frekvencie bez hodnotenia zhody siete.",
+                    "Bez filtrov sa zhoda siete neoveruje. Hodnota „yes“ v CSV znamená, že riadok prešiel bez kontroly.",
                     false,
                     p,
                 ));

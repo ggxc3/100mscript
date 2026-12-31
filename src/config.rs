@@ -40,7 +40,7 @@ impl CoverageExport {
 }
 
 // Treat null as an empty collection in saved configurations. Filter lists
-// keep the distinction between null (discover) and [] (disable).
+// keep null so older jobs can supply explicit paths per technology.
 fn nullable<'de, D, T>(d: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,

@@ -283,6 +283,13 @@ export class Controller {
       for (const file of list) {
         update({ file: file.name, percent: Math.round((100 * i++) / list.length) })
         if (role === 'filter') {
+          const duplicate = j.rules.some(
+            (r) => r.file.name === file.name && r.file.lastModified === file.lastModified && r.file.size === file.size,
+          )
+          if (duplicate) {
+            this.notify(file.name + ' je už pridaný.')
+            continue
+          }
           await j.addRule(file)
           continue
         }

@@ -29,8 +29,7 @@ class Entry {
     this.type = type
     this.file = file
     this.size = file?.size ?? file?.byteLength ?? 0
-    // User files have a stable snapshot timestamp. Bundled filters are
-    // immutable byte arrays, so remounting must not change their version.
+    // Keep the input snapshot stable when remounting it for a calculation.
     if (file) this.modified = BigInt(file.lastModified ?? 0) * 1_000_000n
   }
   read(at, view) {
@@ -101,7 +100,7 @@ export function localFiles(stderr = () => {}) {
   const put32 = (p, n) => data().setUint32(p, n, true)
   const put64 = (p, n) => data().setBigUint64(p, BigInt(n), true)
   const root = entry(directory)
-  for (const dir of ['', 'tmp', 'in', 'out', 'maps', 'filters', 'filtre_5G']) {
+  for (const dir of ['', 'tmp', 'in', 'out', 'maps']) {
     files.set(dir, dir ? entry(directory) : root)
   }
   for (const fd of [0, 1, 2]) open(fd, entry(char))

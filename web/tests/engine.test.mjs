@@ -5,23 +5,37 @@ import { join } from 'node:path'
 import { readFileSync } from 'node:fs'
 import { unzipSync } from 'fflate'
 import { makeRuntime } from '../src/runtime.mjs'
-import { root, temp, build, bin, generate, dispose, load, config, protocol, sample } from './fixtures.mjs'
+import {
+  root,
+  temp,
+  build,
+  bin,
+  generate,
+  dispose,
+  load,
+  config,
+  protocol,
+  sample,
+  syntheticRules,
+} from './fixtures.mjs'
 
 after(dispose)
 generate()
 const module = await WebAssembly.compile(readFileSync(join(build, 'measure.wasm')))
-const inputs = load()
-const filters = Object.keys(inputs).filter((path) => /^(filters|filtre_5G)\//.test(path))
+const rules = syntheticRules()
+const filters = Object.keys(rules)
+const inputs = { ...load(), ...rules }
 const blobBytes = async (blob) => Buffer.from(await blob.arrayBuffer())
-for (const name of ['zony', 'pokrytie', 'frekvencie']) {
-  test('CLI and browser export the same CSV bytes · ' + name, async () => {
+for (const [name, selected] of ['zony', 'pokrytie', 'frekvencie'].flatMap((n) => [[n, []], [n, filters]])) {
+  test('CLI and browser export the same CSV bytes · ' + name + ' · ' + selected.length + ' TXT', async () => {
     const run = await makeRuntime(module)
     const c = config(name)
-    c.filter_paths ??= filters
+    c.filter_paths = selected
     const a = join(temp, name + '-1.csv'),
       b = join(temp, name + '-2.csv')
     const native = {
       ...c,
+      filter_paths: selected.map((path) => join(temp, path)),
       progress_enabled: false,
       ...(name === 'frekvencie'
         ? { frequency_5g_output_path: a, frequency_lte_output_path: b }
@@ -30,6 +44,7 @@ for (const name of ['zony', 'pokrytie', 'frekvencie']) {
     const summary = JSON.parse(execFileSync(bin, ['-'], { cwd: root, input: JSON.stringify(native) }))
     const { result: check } = run({ cmd: 'inspect', config: c }, inputs)
     assert.equal(check.blocked, null)
+    assert.equal(check.filters, selected.length)
     assert.ok(check.read > 0)
     const { result: result } = run({ cmd: 'calculate', config: c }, inputs)
     assert.equal(summary.exported_rows, result.summary.exported_rows)
@@ -43,6 +58,13 @@ for (const name of ['zony', 'pokrytie', 'frekvencie']) {
         15 * l.size,
       )
       const xy = chunks.flatMap((buf) => Array.from(new Float64Array(buf)))
+      if (name === 'frekvencie') {
+        // Both views of an unchecked channel are "Measured", never "Good".
+        for (let i = 0; i < xy.length; i += 15) {
+          assert.equal(xy[i + 3] === 4, !selected.length)
+          assert.equal(xy[i + 4] === 4, !selected.length)
+        }
+      }
       const x = xy.filter((_, idx) => idx % 15 === 0),
         y = xy.filter((_, idx) => idx % 15 === 1)
       assert.deepEqual(l.extent, [Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y)])
@@ -142,7 +164,23 @@ test('Invalid data produces a localized error without preventing a later import'
   assert.throws(() => run({ cmd: 'preview', path: f }, { [f]: Buffer.from([1, 2, 3]) }))
   assert.equal(run({ cmd: 'preview', path: f }, { [f]: inputs['in/station.sqc'] }).result.length, 2)
   assert.equal(run({ cmd: 'filter', path: filters[0] }, inputs).result.set.MCC[0], 231)
-  assert.equal(filters.length, 8)
+  assert.throws(() => run({ cmd: 'filter', path: f }, { [f]: Buffer.from('broken') }), /filtra/)
+})
+
+test('Only selected TXT files affect assignments, even if stale files are present', async () => {
+  const run = await makeRuntime(module)
+  const files = { ...inputs, 'filters/old.txt': Buffer.from('broken'), 'filtre_5G/old.txt': Buffer.from('broken') }
+  const c = config('pokrytie')
+  const inspect = (filter_paths) => run({ cmd: 'inspect', config: { ...c, filter_paths } }, files).result
+  for (const empty of [undefined, null, []]) {
+    const r = inspect(empty)
+    assert.equal(r.filters, 0)
+    assert.deepEqual(r.networks, [[231, 1, 4]])
+  }
+  const custom = inspect(filters)
+  assert.equal(custom.filters, 2)
+  assert.deepEqual(custom.networks, [[231, 2, 4]])
+  assert.deepEqual(inspect([]).networks, [[231, 1, 4]])
 })
 
 test('Single-use checked input yields fresh thresholds and exactly the same maps and CSV', async () => {
@@ -158,7 +196,7 @@ test('Single-use checked input yields fresh thresholds and exactly the same maps
   }
   for (const initial of [config('zony'), config('pokrytie'), config('frekvencie'), journey, grid]) {
     const run = await makeRuntime(module)
-    initial.filter_paths ??= filters
+    initial.filter_paths = filters
     const reviewed = run({ cmd: 'inspect', config: initial, prepare: true }, inputs).result
     assert.ok(reviewed.prepared)
     const changed = { ...initial, rsrp_threshold: -88, sinr_threshold: 7 }

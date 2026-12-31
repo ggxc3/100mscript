@@ -68,11 +68,13 @@ Poloha `segment_0` zodpovedá začiatku spoločnej trasy vo vzdialenosti 0 m. Pr
 
 ## Filtre operátorov
 
-Aplikácia hľadá spoločnú sadu TXT v priečinkoch `filters` a `filtre_5G`. Najprv skontroluje pracovný priečinok, potom umiestnenie spustiteľného súboru a na Macu tiež priečinok vedľa aplikácie a jej zabalené zdroje. Používa prvú nájdenú neprázdnu sadu. Ak máš vlastnú sadu, ulož oba jej priečinky vedľa aplikácie alebo v rozhraní vypni automatické filtre a pridaj konkrétne súbory.
+Na webe aj v desktope je pri novej úlohe zoznam filtrov prázdny. V kroku **Súbory → Filtre** pridaj jeden alebo viac vlastných súborov TXT. Pravidlá môžeš prezerať, zapínať, vypínať a odoberať. Odobratie zo zoznamu ponechá súbor na disku. Po zmene zopakuj kontrolu dát.
 
-Dodané sú pravidlá pre Orange 231/1, Slovak Telekom 231/2, SWAN 231/3 a O2 231/6. Zahŕňajú jednotlivé zdieľané frekvencie aj pásma. O použití rozhodujú podmienky bez ohľadu na priečinok. V JSON vynechané pole `filter_paths` alebo `null` ponechá automatické načítanie, `[]` filtre vypne a zoznam ciest použije zadané súbory.
+Bez filtrov vychádza priradenie siete z merania. Pri kontrole frekvencií zostáva v platnosti oprava MNC podľa PLMN. V starších inštaláciách môžu zostať priečinky s pravidlami. Aplikácia ich neprezerá.
 
-Príklad filtra pre priradenie operátora na vybranom pásme a jednej samostatnej frekvencii je nižšie.
+V CLI použi napríklad `"filter_paths": ["moje-lte.txt", "moje-5g.txt"]`. Prázdny zoznam `[]` vypne všetky filtre. Ak pole chýba alebo má hodnotu `null`, režim Frekvencie ešte prijíma výslovne uvedené cesty v starších poliach `frequency_lte_filter_paths` a `frequency_5g_filter_paths`. Inak sa žiadne pravidlo nepoužije.
+
+Nasledujúci príklad slúži iba na vysvetlenie zápisu TXT. Frekvencie a operátora nahraď aktuálnymi hodnotami pre svoje meranie.
 
 ```txt
 <Query>("MCC" = 231 AND "MNC" = 1);
@@ -112,10 +114,10 @@ Na spracovanie stačí aj jedna technológia. Zadaj `frequency_mode_enabled` a p
 
 1. Pri PLMN ako `231/02` sa opraví MNC na 2. Automatické hľadanie používa PLMN aj `extra_col_*`. Prázdna hodnota ponechá pôvodné MNC. Konflikt vyriešiš ručným výberom stĺpca pre konkrétne CSV.
 2. Pre každú kombináciu zóny, MCC, MNC, technológie a fyzickej frekvencie sa vyberie jeden riadok s najvyšším RSRP. Pri zhode vyhrá prvý v poradí po načítaní a prípadnom časovom zoradení.
-3. `Operator_sedi` kontroluje strednú frekvenciu `f`. Pri zapnutých pravidlách musí existovať zhoda a žiadne z priradení nesmie zmeniť MCC alebo MNC. Bez pravidiel je výsledok `yes`.
+3. `Operator_sedi` kontroluje strednú frekvenciu `f`. Pri zapnutých pravidlách musí existovať zhoda a žiadne z priradení nesmie zmeniť MCC alebo MNC. Bez pravidiel zostáva v oboch stĺpcoch CSV kvôli kompatibilite `yes`. Vtedy to znamená prijatie riadka bez kontroly. Z takého exportu sa nedá určiť podiel zhody.
 4. `Operator_sedi_BW` kontroluje všetky tri body `f`, `f − BW × 1 000 000` a `f + BW × 1 000 000`. BW je odchýlka **na každú stranu** v MHz. Hodnota sa nedelí dvoma. Pri prázdnom alebo nulovom BW je výsledok rovnaký ako pri kontrole samotného stredu. Vnútro intervalu medzi týmito bodmi sa nekontroluje.
 
-Pri dodaných filtroch napríklad pre operátora 231/1 a LTE 2112,5 MHz vychádza pri BW 2,5 MHz `yes / yes`. Pri BW 2,6 MHz dolná frekvencia 2109,9 MHz vypadne z pásma a výsledok je `yes / no`.
+Pri vyššie uvedenom ukážkovom pravidle pre operátora 231/1 a LTE 2112,5 MHz vychádza pri BW 2,5 MHz `yes / yes`. Pri BW 2,6 MHz dolná frekvencia 2109,9 MHz vypadne z pásma a výsledok je `yes / no`.
 
 Výstupy `*_frequencies_lte.csv` a `*_frequencies_5g.csv` majú každý vlastnú zjednotenú hlavičku iba danej technológie. Oba začínajú prázdnym riadkom a hlavičkou aj vtedy, keď pre jednu technológiu neostali merania. Zdrojové GPS sa zachovajú. Za pôvodnými stĺpcami sa pridajú tieto údaje.
 

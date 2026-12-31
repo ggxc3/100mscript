@@ -86,12 +86,6 @@ def package_windows(binaries, root=ROOT):
                      "pokrytie.json", "zony.json", "frekvencie.json"):
             path = root / "examples" / name
             z.write(path, path.relative_to(root))
-        for folder in ("filters", "filtre_5G"):
-            filters = sorted((root / folder).glob("*.txt"))
-            if not filters:
-                raise ValueError(f"Chýbajú filtre v {folder}")
-            for path in filters:
-                z.write(path, path.relative_to(root))
     with zipfile.ZipFile(archive) as z:
         bad_file = z.testzip()
         if bad_file:

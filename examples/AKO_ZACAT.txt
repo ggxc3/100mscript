@@ -57,8 +57,8 @@ Všetky vráti celý výber. Výpočet, mapa a PDF používajú úplné údaje.
 Prvé meranie
 
 1. Vyberte Trasa alebo štvorce. Pridajte iba meranie_5g.csv.
-2. Pri meraní otvorte Filtre. Vypnite automatické filtre. Nepridávajte
-   vlastné. Vráťte sa tlačidlom Späť a overte voľbu 5G SA.
+2. Nechajte zoznam filtrov prázdny a overte voľbu 5G SA.
+   Pri vlastných meraniach môžete vo Filtroch pridať vlastné súbory TXT.
 3. Vyberte Skontrolovať dáta. Prečítajte si prípadné upozornenia.
 4. Pokračujte do nastavení. Nechajte výkon −110 dBm a kvalitu −5 dB.
    Korekcia antény a útlm budovy sú 0 dB. Vyberte Vypočítať výsledky.
@@ -85,7 +85,7 @@ Pôvodné zóny
 1. Vyberte Pôvodné zóny. Pridajte meranie_5g.csv.
 2. Zapnite Synchronizovať 5G NR s NSA LTE. Pridajte meranie_lte.csv
    do poľa doplnkových meraní NSA LTE.
-3. Vypnite automatické filtre ako v prvej skúške. Skontrolujte dáta.
+3. Filtre ponechajte prázdne ako v prvej skúške. Skontrolujte dáta.
 4. Nechajte toleranciu 1000 ms, zapnite Doplniť prázdne zóny a úseky.
 5. Spustite výpočet. Vznikne päť úsekov, z toho dva doplnené.
    V štatistike budú pre 231/1 dva dobré a tri nevyhovujúce úseky.
@@ -95,8 +95,8 @@ Frekvencie LTE + 5G
 1. Vyberte Frekvencie LTE + 5G a pridajte oba súbory k meraniam.
 2. Pri meranie_lte.csv vyberte LTE, Frequency a PLMN.
    Pri meranie_5g.csv vyberte 5G, SSRef a automatický výber PLMN.
-3. Použite dodané filtre. Skontrolujte dáta. V nastaveniach zadajte
-   BW pre LTE 2,5 MHz a pre 5G 5 MHz. Vypočítajte výsledky.
+3. Nepridávajte filtre. Skontrolujte dáta a vypočítajte výsledky.
+   Bez filtrov znamená „yes“ v CSV prijatie riadka bez kontroly siete.
 4. Oba exporty budú mať po tri údajové riadky. V prvom riadku LTE je
    zámerne odlišné MNC. Podľa PLMN sa opraví na 1. V prvom úseku vyhrá
    PCI 32 a v stĺpci Ostatne_PCI zostane 31.

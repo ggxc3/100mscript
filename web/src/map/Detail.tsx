@@ -148,6 +148,7 @@ function ResultDetails({ c, marker }: { c: MapController; marker: Marker }) {
   const pos = m.indoor ? 1 : 0,
     status = c.scene!.points[m.selected!.index * PL + 3 + pos]
   const power = data.power ?? data.rsrp ?? data.strongest
+  const checked = job.enabled.length > 0
   const label = job.segmented
     ? 'Úsek ' + marker.cell[0]
     : job.points
@@ -200,8 +201,8 @@ function ResultDetails({ c, marker }: { c: MapController; marker: Marker }) {
               <td>{number(v.hz / 1e6, 3)}</td>
               <td>{number(v.power, 2)}</td>
               <td>{v.samples}</td>
-              <td>{v.matching ? 'Áno' : 'Nie'}</td>
-              <td>{v.matching_bw ? 'Áno' : 'Nie'}</td>
+              <td>{checked ? (v.matching ? 'Áno' : 'Nie') : '–'}</td>
+              <td>{checked ? (v.matching_bw ? 'Áno' : 'Nie') : '–'}</td>
             </tr>
           ))}
         </Table>

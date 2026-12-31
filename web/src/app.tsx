@@ -322,6 +322,10 @@ function Help() {
           Stĺpce skontrolujete v kroku Súbory. Merania v tuneli môžete vynechať výberom dvoch bodov na mape alebo
           zadaním času.
         </p>
+        <p>
+          Filtre sietí sú voliteľné. Ak ich potrebujete, v kroku Súbory otvorte Filtre sietí a pridajte vlastné
+          súbory TXT. Pri novej úlohe ich vyberte znova. Bez filtrov použijeme údaje o sieti z merania.
+        </p>
       </Fold>
       <Fold title="Čo robiť pri upozornení">
         <p>

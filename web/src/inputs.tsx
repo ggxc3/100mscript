@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'preact/hooks'
+import type { ComponentChildren } from 'preact'
+import { useState } from 'preact/hooks'
 import {
   ArrowDown,
   ArrowRight,
@@ -21,9 +22,9 @@ import {
   X,
 } from 'lucide-preact'
 import { ui } from './state'
-import { reader, readRule } from './compute'
+import { reader } from './compute'
 import { Bar, Fold, IconButton, Note, Panel, Select, Tabs, Text, Title, Toggle } from './components'
-import { encoding, family, friendly, nice, number, tasks, technologies, token } from './types'
+import { encoding, family, friendly, number, tasks, technologies, token } from './types'
 import type { Filter, Names, Role, Source, Tech, WindowTime } from './types'
 
 const accept: Record<Role, string> = {
@@ -247,25 +248,8 @@ function SourceFile({ s, role, index, list }: { s: Source; role: Role; index: nu
     </div>
   )
 }
-function InputPanel({ role }: { role: Exclude<Role, 'filter'> }) {
+function DropPanel({ role, title, children }: { role: Role; title: string; children: ComponentChildren }) {
   const [drag, dragging] = useState(false)
-  const j = ui.job,
-    [title, desc] = description(role)
-  const list = role === 'template' || role === 'grid' ? (j[role] ? [j[role]!] : []) : j[role]
-  const embedded = role === 'lte' && j.embedded
-  const optional = role === 'lte' && !j.protocol && !j.zones && j.main.every((s) => !s.sqc)
-  const label =
-    role === 'grid'
-      ? 'Vybrať mriežku CSV'
-      : role === 'template'
-        ? 'Vybrať šablónu XLSX'
-        : role === 'gsm'
-          ? 'Vybrať merania GSM'
-          : role === 'lte'
-            ? 'Vybrať merania LTE'
-            : 'Vybrať CSV alebo SQC'
-  const first = j.main[0]?.scans[0]?.schema
-  const grid = first?.columns.some((c) => token(c) === 'pocetobyv')
   return (
     <section
       class={'panel drop ' + (drag ? 'drag' : '')}
@@ -284,6 +268,30 @@ function InputPanel({ role }: { role: Exclude<Role, 'filter'> }) {
         void ui.add(role, files)
       }}
     >
+      {children}
+    </section>
+  )
+}
+function InputPanel({ role }: { role: Exclude<Role, 'filter'> }) {
+  const j = ui.job,
+    [title, desc] = description(role)
+  const list = role === 'template' || role === 'grid' ? (j[role] ? [j[role]!] : []) : j[role]
+  const embedded = role === 'lte' && j.embedded
+  const optional = role === 'lte' && !j.protocol && !j.zones && j.main.every((s) => !s.sqc)
+  const label =
+    role === 'grid'
+      ? 'Vybrať mriežku CSV'
+      : role === 'template'
+        ? 'Vybrať šablónu XLSX'
+        : role === 'gsm'
+          ? 'Vybrať merania GSM'
+          : role === 'lte'
+            ? 'Vybrať merania LTE'
+            : 'Vybrať CSV alebo SQC'
+  const first = j.main[0]?.scans[0]?.schema
+  const grid = first?.columns.some((c) => token(c) === 'pocetobyv')
+  return (
+    <DropPanel role={role} title={title}>
       <div class="row">
         <div class="grow">
           <h2>{title}</h2>
@@ -411,7 +419,7 @@ function InputPanel({ role }: { role: Exclude<Role, 'filter'> }) {
           />
         </>
       )}
-    </section>
+    </DropPanel>
   )
 }
 export function GsmOptions() {
@@ -506,7 +514,8 @@ export function Shortcuts() {
       <button class="shortcut" onClick={() => ui.go('rules')}>
         <ListFilter />
         <span class="grow">
-          Filtre sietí<small>{j.enabled.length ? 'Zapnuté filtre · ' + j.enabled.length : 'Bez filtrov'}</small>
+          Filtre sietí
+          <small>{j.enabled.length ? 'Zapnuté filtre · ' + j.enabled.length : 'Bez filtrov · Pridať TXT'}</small>
         </span>
         <ChevronRight />
       </button>
@@ -549,7 +558,7 @@ export function Files() {
       : j.points
         ? 'Z polôh v každom súbore určíme stred a vyhodnotíme body v zadanom polomere.'
         : j.frequencies
-          ? 'Skontrolujeme priradenie operátora v strede a na okrajoch pásma.'
+          ? 'Frekvencie zoskupíme podľa siete. Na kontrolu pásiem pridajte vlastné filtre TXT.'
           : j.zones
             ? 'Zachová sa pôvodný spôsob výpočtu aj formát oboch CSV.'
             : 'Úseky alebo štvorce vytvoríme z polôh v meraní. Mriežku netreba.'
@@ -761,45 +770,35 @@ export function Columns() {
 function RuleRow({ item }: { item: Filter }) {
   const j = ui.job
   const [detail, show] = useState(false)
-  const [error, setError] = useState('')
-  useEffect(() => {
-    if (detail && !item.rule)
-      readRule(item)
-        .then(ui.refresh)
-        .catch((e) => setError(friendly(e)))
-  }, [detail, item])
-  const enabled = j.enabled.includes(item)
   return (
-    <div class="stack">
+    <div class="file stack">
       <div class="row">
         <Toggle
-          class="grow"
-          label={nice(item.path)}
-          checked={enabled}
-          disabled={!!item.error}
+          class="grow wrap"
+          label={item.file.name}
+          checked={item.enabled}
+          disabled={!item.rule}
           set={(v) => {
-            j.override(item.path, v)
+            j.setRules(v, item.path)
             ui.edit(true)
           }}
-          hint={item.manual ? 'Vlastný súbor' : item.path.startsWith('filters/') ? 'LTE' : '5G'}
         />
-        <button class="minor" onClick={() => show(!detail)}>
-          {detail ? 'Skryť' : 'Pravidlá'}
-        </button>
-        {item.manual && (
-          <IconButton
-            label="Odobrať filter"
-            onClick={() => {
-              j.manual = j.manual.filter((x) => x !== item)
-              j.overrides.delete(item.path)
-              ui.edit(true)
-            }}
-          >
-            <Trash2 />
-          </IconButton>
+        {item.rule && (
+          <button class="minor" aria-expanded={detail} onClick={() => show(!detail)}>
+            {detail ? 'Skryť' : 'Pravidlá'}
+          </button>
         )}
+        <IconButton
+          label={'Odobrať filter · ' + item.file.name}
+          onClick={() => {
+            j.rules = j.rules.filter((x) => x !== item)
+            ui.edit(true)
+          }}
+        >
+          <Trash2 />
+        </IconButton>
       </div>
-      {(error || item.error) && <Note kind="error">{error || item.error}</Note>}
+      {item.error && <Note kind="error">Filter sa nepoužije. {item.error}</Note>}
       {detail && item.rule && (
         <div class="stack">
           <p class="sm">Stačí splniť jeden z riadkov. Vnútri riadka platia všetky podmienky naraz.</p>
@@ -823,43 +822,58 @@ function RuleRow({ item }: { item: Filter }) {
 }
 export function Rules() {
   const j = ui.job
+  const active = j.enabled.length
+  const valid = active + j.inactive.length
+  const setAll = (enabled: boolean) => {
+    j.setRules(enabled)
+    ui.edit(true)
+  }
   return (
     <>
-      <Title text="Filtre sietí" tools={<span class="badge">Zapnuté · {j.enabled.length}</span>}>
-        Vyberte pravidlá na priradenie meraní operátorom. Pri zmene zopakujte kontrolu dát.
+      <Title text="Filtre sietí" tools={<span class="badge">Zapnuté · {active}</span>}>
+        {j.frequencies
+          ? 'Zapnuté filtre overia priradenie siete v strede a na okrajoch pásma.'
+          : 'Filtre priraďujú merania operátorom. Po zmene filtrov zopakujte kontrolu dát.'}
       </Title>
-      <div class="row wrap-row">
-        <button
-          onClick={() => {
-            j.auto = j.manualOn = true
-            j.overrides.clear()
-            ui.edit(true)
-          }}
-        >
-          Zapnúť všetky
-        </button>
-        <button
-          onClick={() => {
-            j.auto = j.manualOn = false
-            j.overrides.clear()
-            ui.edit(true)
-          }}
-        >
-          Vypnúť všetky
-        </button>
-        <button
-          onClick={() => {
-            j.auto = true
-            j.manualOn = false
-            j.overrides.clear()
-            ui.edit(true)
-          }}
-        >
-          <RotateCcw />
-          Iba vstavané
-        </button>
-      </div>
-      {!j.frequencies && (
+      <DropPanel role="filter" title="Vlastné filtre">
+        <div class="row">
+          <div class="grow">
+            <h2>Vlastné filtre</h2>
+            <p class="sm">Vyberte alebo sem presuňte jeden či viac súborov TXT. Platia iba pre túto úlohu.</p>
+          </div>
+          {j.rules.length > 0 && (
+            <button class="minor" onClick={() => pickFiles('filter')}>
+              <FolderOpen />
+              Pridať TXT
+            </button>
+          )}
+        </div>
+        {!j.rules.length && (
+          <button class="drop-pick" onClick={() => pickFiles('filter')}>
+            <Upload />
+            Pridať TXT
+          </button>
+        )}
+        {valid > 1 && (
+          <div class="row wrap-row">
+            <button class="minor" disabled={active === valid} onClick={() => setAll(true)}>
+              Zapnúť všetky
+            </button>
+            <button class="minor" disabled={!active} onClick={() => setAll(false)}>
+              Vypnúť všetky
+            </button>
+          </div>
+        )}
+        {j.rules.map((r) => (
+          <RuleRow key={r.path} item={r} />
+        ))}
+      </DropPanel>
+      {!active ? (
+        <Note>
+          Bez filtrov použijeme údaje o sieti z merania.
+          {j.frequencies && ' Zhoda s frekvenčnými pásmami sa nebude posudzovať.'}
+        </Note>
+      ) : !j.frequencies && (
         <Toggle
           label={j.coverage ? 'Započítať zdieľanie siete' : 'Ponechať aj pôvodné riadky'}
           hint="Ak filter zmení sieť, zachováme aj pôvodného operátora."
@@ -871,49 +885,10 @@ export function Rules() {
           }}
         />
       )}
-      {!j.enabled.length && (
-        <Note kind="warn">
-          Bez zapnutých filtrov použijeme údaje o sieti zo súboru. Pri frekvenciách sa zhoda s filtrami
-          neposudzuje.
-        </Note>
-      )}
-      {[false, true].map((manual) => (
-        <Panel
-          key={String(manual)}
-          title={manual ? 'Vlastné filtre' : 'Vstavané filtre'}
-          extra={
-            manual && (
-              <button class="minor" onClick={() => pickFiles('filter')}>
-                <FolderOpen />
-                Pridať TXT
-              </button>
-            )
-          }
-        >
-          <Toggle
-            label={manual ? 'Používať vlastné filtre' : 'Používať vstavané filtre'}
-            checked={manual ? j.manualOn : j.auto}
-            set={(v) => {
-              if (manual) j.manualOn = v
-              else j.auto = v
-              for (const r of j.rules) if (r.manual === manual && !r.error) j.overrides.delete(r.path)
-              ui.edit(true)
-            }}
-          />
-          {j.rules
-            .filter((r) => r.manual === manual)
-            .map((r) => (
-              <div class="stack" key={r.path}>
-                <hr />
-                <RuleRow item={r} />
-              </div>
-            ))}
-        </Panel>
-      ))}
       <Bar>
         <button class="primary" onClick={ui.back}>
           <Check />
-          Použiť filtre
+          {active ? 'Použiť filtre' : 'Pokračovať bez filtrov'}
         </button>
       </Bar>
     </>

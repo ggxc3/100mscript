@@ -109,119 +109,27 @@ impl Desktop {
     pub(super) fn filter_page(&self, cx: &Cx) -> Div {
         let p = Palette::new(cx);
         let filters = self.current_filters();
-        let description = if self.frequency() {
-            "Pravidlá pre LTE a 5G kontrolujú zhodu operátora v strede a na oboch okrajoch pásma."
+        let explanation = if self.frequency() {
+            "Pridajte súbory TXT na kontrolu operátora v strede a na oboch okrajoch pásma."
         } else {
-            "Vyhrá zhoda s najväčším počtom podmienok. Pri rovnosti rozhoduje poradie podľa názvu súboru. Filter môže prepísať aj už zadanú sieť."
+            "Pridajte pravidlá priradenia siete vo formáte TXT. Filter môže zmeniť aj sieť uvedenú v meraní."
         };
-        let active = self.filter_paths();
-        let mut v = col()
+        let mut page = col()
             .gap_3()
-            .child(intro("Ako priraďujeme siete?", description, p))
-            .child(self.toggle(
-                "Použiť automatické filtre",
-                "Zahrnúť všetky nájdené pravidlá z priečinkov filters a filtre_5G.",
-                !filters.disable_auto,
-                cx,
-                |a, b| {
-                    let f = &mut a.active.filters[a.active.task as usize];
-                    f.disable_auto = !b;
-                    f.overrides
-                        .retain(|(path, _)| !a.auto_filters.contains(path));
-                    a.repair = None;
-                },
-            ));
-        let mut paths = active.clone();
-        paths.sort_by_cached_key(|path| filename(path));
-        paths.extend(
-            self.available_filters()
-                .into_iter()
-                .filter(|s| !active.contains(s)),
-        );
-        let mut list = panel(p).px_3().py_2().gap_2().child(
-            row()
-                .child(section(format!(
-                    "Zapnuté súbory · {} z {}",
-                    active.len(),
-                    paths.len()
-                )))
-                .child(spring())
-                .child(
-                    action("reload-rules", Glyph::RefreshCw, "Vyhľadať znova")
-                        .ghost()
-                        .small()
-                        .disabled(self.locked())
-                        .on_click(cx.listener(|a, _, _, cx| {
-                            a.repair = None;
-                            a.error = None;
-                            a.rule_preview = None;
-                            a.refresh_filters();
-                            cx.notify();
-                        })),
-                ),
-        );
-        if paths.is_empty() {
-            list = list.child(notice(
-                "V priečinkoch sa nenašli pravidlá. Ak ich máte v súbore TXT, pridajte ho nižšie.",
-                true,
-                p,
-            ));
+            .child(intro("Filtre sietí", explanation, p))
+            .child(self.file_list(List::Rules, cx));
+        if filters.enabled.is_empty() {
+            return page.child(note(if self.frequency() {
+                "Bez zapnutých filtrov sa zhoda nekontroluje. Hodnota „yes“ v CSV vtedy označuje riadok prijatý bez kontroly."
+            } else {
+                "Filtre sú voliteľné. Bez nich sa použijú údaje MCC a MNC z merania."
+            }, p));
         }
-        for (i, path) in paths.into_iter().enumerate() {
-            let enabled = active.contains(&path);
-            let name = filename(&path);
-            let detail = self.rule_preview.as_ref().filter(|v| v.path == path);
-            let file = path.clone();
-            list = list.child(rule(p)).child(
-                row()
-                    .gap_2()
-                    .child(tag(
-                        if enabled {
-                            (i + 1).to_string()
-                        } else {
-                            "Vypnuté".into()
-                        },
-                        enabled,
-                        p,
-                    ))
-                    .child(
-                        label(name.clone())
-                            .truncate()
-                            .text_ellipsis_middle()
-                            .flex_1(),
-                    )
-                    .child(
-                        action(
-                            ("rule-preview", i),
-                            Glyph::FileText,
-                            if detail.is_some() {
-                                "Zavrieť"
-                            } else {
-                                "Podmienky"
-                            },
-                        )
-                        .outline()
-                        .on_click(cx.listener(move |a, _, _, cx| a.show_rule(file.clone(), cx))),
-                    )
-                    .child(self.folder_button(("filter", i), path.clone()).small())
-                    .child(
-                        Switch::new(("active-rule", i))
-                            .checked(enabled)
-                            .color(p.accent)
-                            .disabled(self.locked())
-                            .accessibility_label(name)
-                            .on_change(cx.listener(move |a, b: &bool, _, cx| {
-                                a.override_rule(path.clone(), *b, cx)
-                            })),
-                    ),
-            );
-            if let Some(detail) = detail {
-                list = list.child(self.rule_details(detail, p));
-            }
-        }
-        v = v.child(list);
+        page = page.child(note(
+            "Prednosť má pravidlo s najväčším počtom splnených podmienok. Pri rovnosti rozhoduje názov súboru.", p,
+        ));
         if !self.frequency() {
-            v = v.child(self.toggle(
+            page = page.child(self.toggle(
                 if self.task.is_coverage() {
                     "Započítať zdieľanie siete"
                 } else {
@@ -247,21 +155,48 @@ impl Desktop {
                 },
             ));
         }
-        v.child(rule(p))
-            .child(self.toggle(
-                "Použiť vlastné filtre",
-                "Dodatočné pravidlá zo súborov .txt.",
-                !filters.manual_off,
-                cx,
-                |a, b| {
-                    let f = &mut a.active.filters[a.active.task as usize];
-                    f.manual_off = !b;
-                    f.overrides.retain(|(path, _)| !f.manual.contains(path));
-                    a.repair = None;
-                },
-            ))
-            .when(!filters.manual_off, |v| {
-                v.child(self.file_list(List::Rules, cx))
-            })
+        page
+    }
+
+    pub(super) fn rule_controls(&self, i: usize, path: &str, cx: &Cx) -> Div {
+        let file = path.to_owned();
+        let enabled = self.current_filters().enabled.contains(&file);
+        let expanded = self.rule_preview.as_ref().is_some_and(|v| v.path == path);
+        let preview = file.clone();
+        row()
+            .gap_2()
+            .child(
+                action(
+                    ("rule-preview", i),
+                    Glyph::FileText,
+                    if expanded { "Zavrieť" } else { "Podmienky" },
+                )
+                .small()
+                .outline()
+                .on_click(cx.listener(move |a, _, _, cx| a.show_rule(preview.clone(), cx))),
+            )
+            .child(
+                Switch::new(("active-rule", i))
+                    .checked(enabled)
+                    .color(Palette::new(cx).accent)
+                    .disabled(self.locked())
+                    .accessibility_label(format!("Použiť filter {}", filename(path)))
+                    .on_change(
+                        cx.listener(move |a, b: &bool, _, cx| {
+                            a.override_rule(file.clone(), *b, cx)
+                        }),
+                    ),
+            )
+    }
+
+    pub(super) fn switch_all_rules(&mut self, cx: &mut Cx) {
+        let f = &mut self.active.filters[self.active.task as usize];
+        if f.enabled.len() == f.files.len() {
+            f.enabled.clear();
+        } else {
+            f.enabled.clone_from(&f.files);
+        }
+        self.repair = None;
+        self.change(cx);
     }
 }

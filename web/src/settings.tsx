@@ -89,7 +89,7 @@ function ReviewDetail({ r }: { r: Review }) {
               {!!s.examples.length && <Examples items={s.examples} />}
               <button
                 onClick={() => {
-                  j.override(s.path, true)
+                  j.setRules(true, s.path)
                   ui.edit(true)
                   void ui.check()
                 }}
@@ -593,12 +593,19 @@ export function Settings() {
     <>
       <Title text={label}>
         {j.frequencies
-          ? 'Okrem stredu frekvencie skontrolujeme aj oba okraje podľa nastavenej odchýlky.'
+          ? j.enabled.length
+            ? 'Okrem stredu frekvencie skontrolujeme aj oba okraje podľa nastavenej odchýlky.'
+            : 'Pásma skontrolujeme iba s vlastnými filtrami TXT. Bez nich sa odchýlka neuplatní.'
           : j.zones
             ? 'Nastavte spôsob rozdelenia meraní a prahy pre pôvodný výpočet.'
             : 'Upravte minimá podľa metodiky. Rovnosť s prahom stačí.'}
       </Title>
       <Geometry />
+      {j.frequencies && !j.enabled.length && (
+        <button class="minor" onClick={() => ui.go('rules')}>
+          Pridať filtre sietí
+        </button>
+      )}
       {j.coverage ? (
         <>
           <Limits />

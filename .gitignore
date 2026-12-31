@@ -7,6 +7,8 @@
 
 # Private datasets and locally generated exports
 /data/
+/filters/
+/filtre_5G/
 *.[sS][qQ][cC]
 *.[rR][sS][cC][mM][dD]
 *_zones.csv

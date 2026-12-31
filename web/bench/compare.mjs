@@ -4,7 +4,7 @@
 import { build as bundle } from 'esbuild'
 import { chromium, firefox, webkit } from 'playwright-core'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, writeFileSync, readFileSync, readdirSync, statSync, copyFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync, readFileSync, statSync, copyFileSync } from 'node:fs'
 import { cpus } from 'node:os'
 import { join, resolve } from 'node:path'
 import assert from 'node:assert/strict'
@@ -18,6 +18,7 @@ import {
   sample,
   protocol,
   browserOptions,
+  syntheticRules,
 } from '../tests/fixtures.mjs'
 import { serve } from '../tests/serve.mjs'
 import { measureMap } from './map.mjs'
@@ -70,17 +71,7 @@ function generateCsv(nr) {
   writeFileSync(file('examples/' + name), rows.join('\r\n') + '\r\n')
 }
 function cases() {
-  const rules = []
-  for (const path of ['filters', 'filtre_5G']) {
-    mkdirSync(file(path))
-    for (const name of readdirSync(join(root, path))
-      .filter((n) => /^Filter_pre_231-.*\.txt$/.test(n))
-      .sort()) {
-      const key = path + '/' + name
-      copyFileSync(join(root, key), file(key))
-      rules.push(key)
-    }
-  }
+  const rules = Object.keys(syntheticRules())
   const csv = ['examples/meranie_5g.csv', 'examples/meranie_lte.csv']
   mkdirSync(file('examples'))
   generateCsv(true)
@@ -128,7 +119,6 @@ try {
     target: 'es2022',
     format: 'iife',
     globalName: 'bench',
-    define: { __RULES__: '{}' },
   })
   browser = await { chromium, firefox, webkit }[target].launch(browserOptions(target))
   const page = await browser.newPage()

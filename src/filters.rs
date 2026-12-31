@@ -1,96 +1,40 @@
 use super::*;
 use regex::Regex;
 use std::{cell::LazyCell, sync::Arc};
-pub fn discover(dir: &Path) -> Result<Vec<String>> {
-    let mut files = vec![];
-    for folder in ["filters", "filtre_5G"] {
-        let dir = dir.join(folder);
-        if !dir.try_exists()? {
-            continue;
-        }
-        for entry in fs::read_dir(dir)? {
-            let path = entry?.path();
-            if path.is_file()
-                && path
-                    .extension()
-                    .is_some_and(|x| x.eq_ignore_ascii_case("txt"))
-            {
-                files.push(path.to_string_lossy().into_owned())
-            }
-        }
-    }
-    files.sort();
-    Ok(files)
-}
 
-/// Prefer the working directory as in the original app. A portable installation
-/// can keep editable filter folders beside the executable or the Mac bundle.
-pub fn default_filters() -> Result<Vec<String>> {
-    installation_filters(&std::env::current_dir()?, &std::env::current_exe()?)
-}
-
-fn installation_filters(cwd: &Path, exe: &Path) -> Result<Vec<String>> {
-    let mut roots = vec![cwd.to_owned()];
-    if let Some(dir) = exe.parent() {
-        roots.push(dir.to_owned());
-        if dir.ends_with("Contents/MacOS") {
-            if let Some(parent) = dir.ancestors().nth(3) {
-                roots.push(parent.to_owned());
-            }
-            if let Some(contents) = dir.parent() {
-                roots.push(contents.join("Resources"));
-            }
-        } else if cfg!(target_os = "macos") {
-            // The standalone CLI is shipped next to the application.
-            roots.push(dir.join("100mscript.app/Contents/Resources"));
-        }
-    }
-    roots.dedup();
-    for base in roots {
-        let files = discover(&base)?;
-        if !files.is_empty() {
-            return Ok(files);
-        }
-    }
-    Ok(vec![])
-}
-
-#[test]
-fn portable_filter_sets_do_not_mix_with_local_overrides() {
-    let root = tempfile::tempdir().unwrap();
-    let cwd = root.path().join("working");
-    let app = root.path().join("100mscript.app").join("Contents");
-    let exe = app.join("MacOS").join("100mscript");
-    for folder in [
-        app.join("Resources").join("filters"),
-        root.path().join("filtre_5G"),
-        cwd.join("filters"),
-    ] {
-        fs::create_dir_all(&folder).unwrap();
-        let expected = folder.join("filter.TXT");
-        fs::write(&expected, "test").unwrap();
-        fs::write(folder.join("ignore.csv"), "ignore").unwrap();
-        let found = installation_filters(&cwd, &exe).unwrap();
-        assert_eq!(found.len(), 1);
-        assert_eq!(Path::new(&found[0]), expected);
-    }
-}
-pub(super) fn paths(c: &Config) -> Result<Vec<String>> {
+/// Apply only files supplied with this job. An explicit empty list also
+/// clears the old per-technology options in saved frequency configurations.
+pub(super) fn paths(c: &Config) -> Vec<String> {
     if let Some(paths) = &c.filter_paths {
-        return Ok(unique(paths, ""));
+        return unique(paths, "");
     }
-    if c.frequency_mode_enabled
-        && (c.frequency_lte_filter_paths.is_some() || c.frequency_5g_filter_paths.is_some())
-    {
-        let p = [
+    if c.task() == Mode::Frequencies {
+        let paths = [
             c.frequency_lte_filter_paths.as_deref().unwrap_or_default(),
             c.frequency_5g_filter_paths.as_deref().unwrap_or_default(),
         ]
         .concat();
-        return Ok(unique(&p, ""));
+        return unique(&paths, "");
     }
-    default_filters()
+    vec![]
 }
+
+#[test]
+fn old_frequency_jobs_use_only_their_explicit_files() {
+    let mut job = Config {
+        mode: Some(Mode::Frequencies),
+        frequency_lte_filter_paths: Some(vec!["mine.txt".into()]),
+        frequency_5g_filter_paths: Some(vec!["mine.txt".into(), "another.txt".into()]),
+        ..Config::default()
+    };
+    assert_eq!(paths(&job), ["mine.txt", "another.txt"]);
+    job.filter_paths = Some(vec![]);
+    assert!(paths(&job).is_empty());
+    job.filter_paths = None;
+    job.mode = Some(Mode::Coverage);
+    assert!(paths(&job).is_empty());
+}
+
 /// Parsed TXT condition. Equal endpoints denote equality. Otherwise the
 /// lower endpoint is included and the upper endpoint is excluded.
 #[derive(Debug)]

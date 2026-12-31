@@ -42,8 +42,8 @@ export type Source = {
 }
 export type Filter = {
   path: string
-  file: Uint8Array | File
-  manual: boolean
+  file: File
+  enabled: boolean
   error?: string
   rule?: { name: string; groups: { field: string; lo: number; hi: number }[][]; set: Record<string, number[]> }
 }

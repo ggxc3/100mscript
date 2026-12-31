@@ -200,11 +200,12 @@ fn packaged_examples_run_in_a_fresh_directory() {
     ] {
         fs::copy(root.join("examples").join(file), dest.join(file)).unwrap();
     }
-    for path in measurements::discover(&root).unwrap() {
-        let path = PathBuf::from(path);
-        let target = temp.path().join(path.strip_prefix(&root).unwrap());
-        fs::create_dir_all(target.parent().unwrap()).unwrap();
-        fs::copy(path, target).unwrap();
+    // A previous installation may still contain stale files. Neither
+    // missing nor null filter_paths may load even a single TXT implicitly.
+    for folder in ["filters", "filtre_5G"] {
+        let dir = temp.path().join(folder);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("obsolete.txt"), "invalid legacy rule").unwrap();
     }
     let execute = |filename: &str| {
         let result = Command::new(env!("CARGO_BIN_EXE_measure"))
@@ -237,6 +238,28 @@ fn packaged_examples_run_in_a_fresh_directory() {
     let lte = read(temp.path().join(freq.frequency_lte_file).to_str().unwrap());
     assert_eq!(lte[0]["Ostatne_PCI"], "31");
     assert_eq!(lte[0]["Operator_sedi_BW"], "yes");
+    let mut job: serde_json::Value =
+        serde_json::from_slice(&fs::read(dest.join("frekvencie.json")).unwrap()).unwrap();
+    let run_with = |job: &mut serde_json::Value, selection: serde_json::Value| {
+        job["filter_paths"] = selection;
+        fs::write(
+            temp.path().join("job.json"),
+            serde_json::to_vec(job).unwrap(),
+        )
+        .unwrap();
+        let stats = execute("job.json");
+        read(temp.path().join(stats.frequency_lte_file).to_str().unwrap())[0]["Operator_sedi"]
+            .clone()
+    };
+    assert_eq!(run_with(&mut job, serde_json::Value::Null), "yes");
+    // A non-matching user rule is effective only on explicit request.
+    fs::write(
+        temp.path().join("mine.txt"),
+        r#""MNC"=6; ("Frequency"=806000000)"#,
+    )
+    .unwrap();
+    assert_eq!(run_with(&mut job, serde_json::json!(["mine.txt"])), "no");
+    assert_eq!(run_with(&mut job, serde_json::json!([])), "yes");
 }
 
 #[test]

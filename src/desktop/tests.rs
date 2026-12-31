@@ -236,11 +236,20 @@ fn frequency_mode_requires_technology_and_keeps_settings_separate(cx: &mut TestA
         w.click(("step", 0usize), cx);
         w.click(("mode", 0usize), cx);
         w.click("open-filters", cx);
-        w.click("Použiť automatické filtre", cx);
-        assert!(v.desktop.read(cx).current_filters().disable_auto);
+        assert!(v.desktop.read(cx).filter_paths().is_empty());
+        assert!(w.find(("browse", List::Rules as usize)).visible());
+        let custom = v.files.path().join("vlastny.txt");
+        std::fs::write(&custom, r#""MNC"=1; ("Frequency"=806000000)"#).unwrap();
+        v.desktop.update(cx, |a, cx| {
+            a.add(List::Rules, vec![custom.clone(), custom], w, cx)
+        });
+        w.render_frame(cx);
+        assert_eq!(v.desktop.read(cx).filter_paths().len(), 1);
+        w.click(("active-rule", 0usize), cx);
+        assert!(v.desktop.read(cx).filter_paths().is_empty());
         w.click(("step", 0usize), cx);
         w.click(("mode", 1usize), cx);
-        assert!(!v.desktop.read(cx).current_filters().disable_auto);
+        assert!(v.desktop.read(cx).current_filters().files.is_empty());
         assert_eq!(v.desktop.read(cx).sources[0].technology, "lte");
         assert_eq!(v.desktop.read(cx).sources[1].technology, "5g");
         w.click(("radio", 0usize), cx);
@@ -259,21 +268,15 @@ fn frequency_mode_requires_technology_and_keeps_settings_separate(cx: &mut TestA
         assert_eq!(cfg.frequency_inputs[1].frequency_column, "SSRef");
         assert_eq!(cfg.frequency_column_mappings["5g"]["rsrp"], "SSS-RSRP");
         assert_eq!(cfg.frequency_column_mappings["lte"]["rsrp"], "RSRP");
-        assert_eq!(cfg.filter_paths.unwrap().len(), 8);
+        assert!(cfg.filter_paths.unwrap().is_empty());
     });
     let summary = v.finished(cx);
     assert_eq!(summary.corrected_mnc, 1);
     assert_eq!(summary.exported_rows, 6);
     assert_eq!(summary.frequency_stats.len(), 2);
     v.frame(cx, |w, _| {
-        for (i, key) in ["5G", "LTE"].iter().enumerate() {
-            let row = w.find(("breakdown", i));
-            assert!(row.visible());
-            assert_eq!(
-                row.label().unwrap(),
-                format!("{key} · Riadky 3 · Stred 3 · Aj okraje 3")
-            );
-        }
+        // An unfiltered pass is not a measured match rate.
+        assert!(w.try_find(("breakdown", 0usize)).is_none());
     });
     for numbers in summary.frequency_stats {
         assert_eq!(
@@ -284,7 +287,8 @@ fn frequency_mode_requires_technology_and_keeps_settings_separate(cx: &mut TestA
     v.frame(cx, |w, cx| {
         w.click(("step", 0usize), cx);
         w.click(("mode", 0usize), cx);
-        assert!(v.desktop.read(cx).current_filters().disable_auto);
+        assert_eq!(v.desktop.read(cx).current_filters().files.len(), 1);
+        assert!(v.desktop.read(cx).filter_paths().is_empty());
         w.click(("step", 0usize), cx);
         w.click(("mode", 1usize), cx);
         assert_eq!(
@@ -357,7 +361,7 @@ fn nsa_input_toggle_and_missing_synchronization_guard(cx: &mut TestAppContext) {
         });
         w.render_frame(cx);
         w.click("open-filters", cx);
-        w.click("Použiť automatické filtre", cx);
+        assert!(v.desktop.read(cx).filter_paths().is_empty());
     });
     v.settings(cx);
     v.frame(cx, |w, cx| {
@@ -675,6 +679,52 @@ fn offline_map_selects_generated_and_measured_segments_and_can_pan(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn filters_only_use_selected_txt_files_and_forget_removed_rules(cx: &mut TestAppContext) {
+    let v = View::open(cx, (990., 640.), &["meranie_5g.csv"]);
+    let a = v.files.path().join("first.txt");
+    let b = v.files.path().join("second.TXT");
+    for path in [&a, &b] {
+        std::fs::write(path, r#""MNC"=2; ("Frequency"=2120000000)"#).unwrap();
+    }
+    v.frame(cx, |w, cx| {
+        w.click("open-filters", cx);
+        assert!(v.desktop.read(cx).current_filters().files.is_empty());
+        assert!(w.try_find("reload-rules").is_none());
+        v.desktop.update(cx, |app, cx| {
+            app.add(List::Rules, vec![a.clone(), a.clone(), b.clone()], w, cx)
+        });
+        w.render_frame(cx);
+        assert_eq!(v.desktop.read(cx).filter_paths().len(), 2);
+        w.click("switch-all-rules", cx);
+        assert!(v.desktop.read(cx).filter_paths().is_empty());
+        w.click(("active-rule", 1usize), cx);
+        assert_eq!(v.desktop.read(cx).filter_paths(), [b.to_string_lossy()]);
+        w.click(("rule-preview", 1usize), cx);
+        assert!(v.desktop.read(cx).rule_preview.is_some());
+        w.click(("remove", List::Rules as usize * 1_000_000 + 1), cx);
+        assert!(v.desktop.read(cx).rule_preview.is_none());
+        assert!(v.desktop.read(cx).filter_paths().is_empty());
+        assert!(
+            v.desktop
+                .read(cx)
+                .protected_inputs(cx)
+                .contains(&a.to_string_lossy().into_owned())
+        );
+        v.desktop
+            .update(cx, |app, cx| app.add(List::Rules, vec![b.clone()], w, cx));
+        w.render_frame(cx);
+        assert_eq!(v.desktop.read(cx).filter_paths(), [b.to_string_lossy()]);
+        w.click("switch-all-rules", cx);
+        assert_eq!(v.desktop.read(cx).filter_paths().len(), 2);
+        w.click(("clear", List::Rules as usize), cx);
+        assert!(v.desktop.read(cx).current_filters().files.is_empty());
+        assert!(v.desktop.read(cx).filter_paths().is_empty());
+        assert!(a.exists() && b.exists());
+        assert!(w.find(("browse", List::Rules as usize)).visible());
+    });
+}
+
+#[gpui_kit::test]
 fn frequency_map_switches_networks_and_preserves_selection(cx: &mut TestAppContext) {
     let v = View::open(cx, (1240., 828.), &["meranie_lte.csv", "meranie_5g.csv"]);
     v.frame(cx, |w, cx| {
@@ -682,9 +732,25 @@ fn frequency_map_switches_networks_and_preserves_selection(cx: &mut TestAppConte
         w.click(("mode", 1usize), cx);
         w.click(("radio", 0usize), cx);
         w.click(("radio", 3usize), cx);
+        let txt = v.files.path().join("test.txt");
+        std::fs::write(
+            &txt,
+            r#""MNC"=1; ("Frequency"=806000000) OR ("Frequency"=2120000000)"#,
+        )
+        .unwrap();
+        v.desktop
+            .update(cx, |a, cx| a.add(List::Rules, vec![txt], w, cx));
     });
     v.finished(cx);
     v.frame(cx, |w, cx| {
+        for (i, key) in ["5G", "LTE"].iter().enumerate() {
+            let row = w.find(("breakdown", i));
+            assert!(row.visible());
+            assert_eq!(
+                row.label().unwrap(),
+                format!("{key} · Riadky 3 · Stred 3 · Aj okraje 3")
+            );
+        }
         w.click("results-map", cx);
         assert_eq!(
             w.find(("map-layer", 0usize)).label(),
@@ -1555,11 +1621,8 @@ fn fixture_area(v: &View, cx: &mut TestAppContext, swap: bool) -> (PathBuf, Path
             (&primary, &grid)
         };
         v.desktop.update(cx, |app, cx| {
-            app.auto_filters = vec![
-                rule.to_string_lossy().into_owned(),
-                unrelated.to_string_lossy().into_owned(),
-            ];
-            app.filters[Mode::Area as usize].disable_auto = true;
+            app.add(List::Rules, vec![rule, unrelated], w, cx);
+            app.switch_all_rules(cx);
             app.add(List::Main, vec![a.clone()], w, cx);
             app.set_grid(b.to_string_lossy().into_owned(), w, cx);
         });
@@ -1903,8 +1966,8 @@ fn remembered_parameters_are_opt_in_and_never_restore_measurement_files(cx: &mut
         assert!(a.coverage.manual_tech && a.coverage.technology == Technology::Sa);
         assert_eq!(value(&a.coverage.building, cx), "8,125");
         assert!(a.sources.is_empty() && value(&a.coverage.grid, cx).is_empty());
-        assert!(!a.current_filters().disable_auto);
-        assert!(a.current_filters().manual.is_empty() && a.timings.is_empty());
+        assert!(a.current_filters().enabled.is_empty());
+        assert!(a.current_filters().files.is_empty() && a.timings.is_empty());
         w.click("reset", cx);
         w.click("reset-discard", cx);
         w.click("preset-clear", cx);
@@ -2601,7 +2664,6 @@ fn sqc_view(cx: &mut TestAppContext, task: Mode) -> View {
     v.frame(cx, |w, cx| {
         v.desktop.update(cx, |app, cx| {
             app.choose(task, w, cx);
-            app.filters[task as usize].disable_auto = true;
             app.add(List::Main, vec![path], w, cx);
         });
     });
@@ -2679,7 +2741,6 @@ fn sqc_review_explains_why_strong_nr_alone_does_not_pass_nsa(cx: &mut TestAppCon
     v.frame(cx, |w, cx| {
         v.desktop.update(cx, |app, cx| {
             app.choose(Mode::Coverage, w, cx);
-            app.filters[Mode::Coverage as usize].disable_auto = true;
             app.add(List::Main, vec![path], w, cx);
         });
     });
@@ -2799,7 +2860,6 @@ fn sqc_station_protocol_uses_lte_from_the_same_file(cx: &mut TestAppContext) {
         w.click(("protocol", 1usize), cx);
         w.click(("technology", Technology::Nsa as usize), cx);
         v.desktop.update(cx, |app, cx| {
-            app.filters[Mode::Points as usize].disable_auto = true;
             app.add_part(Part::Main, std::slice::from_ref(&main), w, cx);
             app.add_part(Part::Template, &[template], w, cx);
         });
@@ -2838,7 +2898,6 @@ fn sqc_single_nr_scanner_requests_an_anchor_for_nsa_only(cx: &mut TestAppContext
     v.frame(cx, |w, cx| {
         v.desktop.update(cx, |a, cx| {
             a.choose(Mode::Coverage, w, cx);
-            a.filters[Mode::Coverage as usize].disable_auto = true;
             a.add(List::Main, vec![nr], w, cx);
         });
     });

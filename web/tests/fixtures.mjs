@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -58,14 +58,24 @@ export function load() {
   const files = {}
   for (const [rel, base, allowed] of [
     ['examples', join(root, 'examples'), /^meranie_(5g|lte)\.csv$/],
-    ['filters', join(root, 'filters'), /^Filter_pre_231-.*\.txt$/],
-    ['filtre_5G', join(root, 'filtre_5G'), /^Filter_pre_231-.*\.txt$/],
     ['in', fixture, /\.(csv|sqc|xlsx)$/],
   ])
     for (const name of readdirSync(base)
       .filter((n) => allowed.test(n))
       .sort())
       files[rel + '/' + name] = readFileSync(join(base, name))
+  return files
+}
+
+// Only the parity suite and local benchmarks request these synthetic rules.
+// Both runtimes must receive exactly the same bytes via explicit paths.
+export function syntheticRules() {
+  const files = {
+    'rules/test-a.txt': Buffer.from('"MCC"=231 AND "MNC"=2; ("Frequency"=2119000000-2121000000)'),
+    'rules/test-b.TXT': Buffer.from('"MCC"=231 AND "MNC"=2; ("Frequency"=805000000-807000000)'),
+  }
+  mkdirSync(join(temp, 'rules'), { recursive: true })
+  for (const [path, bytes] of Object.entries(files)) writeFileSync(join(temp, path), bytes)
   return files
 }
 export function protocol(mode) {
