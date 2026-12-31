@@ -1,0 +1,179 @@
+namespace measure
+
+const PREVIEW: u8 = 1
+
+struct Plan {
+    config: Config, flow: Workflow, target: u8, paths: Vec<str>, auxiliary: Vec<str>,
+    filters: Vec<str>, dest: Vec<str>, inputs: Vec<str>, cuts: Vec<Interval>
+}
+
+fn workbook_type(file: str) -> u8 {
+    let path = trimmed(file)
+    if path.len() == 0 { 0 } else if has_extension(path,"xlsx") { 1 } else { 2 }
+}
+
+fn destinations(c: Config, target: u8) -> Vec<str> {
+    let task = task_of(c)
+    let freq = task == JOB_FREQUENCIES
+    let first = if freq && c.frequency_inputs.len() != 0 { c.frequency_inputs[0].file_path.clone() }
+        else { for p in c.input_file_paths { if input_trim(p).len() > 0 { break trimmed(p) } } else { trimmed(c.file_path) } }
+    let base = std.path.with_extension(first,"") ?? first.clone()
+    let spec = Filename { task, tech:tech_code(c.coverage.technology), mobile:yes(c.mobile_mode_enabled),
+        sqc:if !is_sqc(first) { 0 } else if c.sqc_technology == "lte" { 1 } else { 2 }, db:yes(c.coverage.db) }
+    let out = Vec.new<str>()
+    if target != PROTOCOL {
+        let a = if freq { trimmed(c.frequency_5g_output_path) } else { trimmed(c.output_zones_file_path) }
+        let b = if freq { trimmed(c.frequency_lte_output_path) } else { trimmed(c.output_stats_file_path) }
+        out.push(if a.len() == 0 { "$base${named_suffix(spec,c.output_suffix,0)}" } else { move a })
+        out.push(if b.len() == 0 { "$base${named_suffix(spec,c.output_suffix,1)}" } else { move b })
+    }
+    if target == PROTOCOL || (task >= JOB_COVERAGE && input_trim(c.coverage.template_path).len() > 0) {
+        let name = trimmed(c.coverage.workbook_path)
+        if name.len() > 0 { out.push(move name) }
+        else if target == PROTOCOL { out.push("$base${named_suffix(spec,c.output_suffix,2)}") }
+        else { out.push(std.path.with_extension(out[0],"xlsx") ?? "${out[0]}.xlsx") }
+    }
+    out
+}
+
+struct Profile {
+    limits: Thresholds, tech: u8, names: Map<str,str>, quality: bool, both_gsm: bool
+}
+fn profile(c: Config, tech: u8) -> Profile {
+    let task = task_of(c)
+    let p = Thresholds { power:c.rsrp_threshold, quality:c.sinr_threshold, antenna:c.coverage.antenna_db,
+        building:c.coverage.building_db, speed:c.coverage.max_speed_kmh ?? std.f64.NAN, technology:tech,
+        mode:if task == JOB_AREA { AREA } else if task == JOB_POINTS { POINTS } else { LINE },
+        prefer:yes(c.coverage.point_prefer_passing), outside:0.0, inside:0.0 }
+    let opt = Receiver.default()
+    opt.primary_sinr = yes(c.coverage.use_sinr)
+    opt.override_sinr = 2
+    opt.speed_set = yes(c.coverage.max_speed_kmh is .Some(_))
+    let names = c.column_mapping_names.clone()
+    if tech != tech_code(c.coverage.technology) {
+        let side = if tech == GSM { c.coverage.gsm } else { c.coverage.lte }
+        if side.power_threshold is .Some(v) { opt.power = v
+            opt.own_power = 1 }
+        if side.sinr_threshold is .Some(v) { opt.quality = v
+            opt.own_quality = 1 }
+        if side.use_sinr is .Some(v) { opt.override_sinr = yes(v) }
+        names = side.column_mapping_names.clone()
+    }
+    let quality = limits(mut p,opt) != 0
+    Profile { limits:p, tech, names, quality, both_gsm:c.coverage.check_both_gsm_powers }
+}
+
+fn secondary_files(opt: CoverageOptions, paths: [str], flow: Workflow) -> Vec<str> {
+    let extra = Vec.new<str>()
+    if flow.grid != 0 { extra.push(opt.grid_file_path.clone()) }
+    if flow.emit_xlsx != 0 { extra.push(opt.template_path.clone()) }
+    for p in opt.lte.input_file_paths {
+        if is_sqc(p) && (for q in paths { if q == p { break true } } else { false }) { continue }
+        extra.push(p.clone())
+    }
+    extra.append_cloned(opt.gsm.input_file_paths)
+    extra
+}
+
+fn verify_sources(c: Config, paths: [str], extra: [str], filters: [str], flow: Workflow) -> Vec<str>
+    needs { Files } fails { Problem } {
+    let all = paths.to_vec()
+    for path in extra { all.push(path.clone()) }
+    let ids = Vec.new<str>()
+    for i in 0..all.len() {
+        let p = all[i]
+        let id = Files.identity(p) ?? fail Problem { message:"Vstupný súbor neexistuje alebo sa nedá načítať: $p" }
+        if i < paths.len() || flow.coverage != 0 {
+            for j in 0..i {
+                if ids[j] != id { continue }
+                if i >= paths.len() { fail Problem { message:"Rovnaký súbor je vybraný dvakrát: $p" } }
+                if flow.frequency != 0 && p == paths[j] && is_sqc(p) &&
+                    c.frequency_inputs[i].technology != c.frequency_inputs[j].technology { continue }
+                fail Problem { message:"Rovnaké meranie je vybrané dvakrát: $p" }
+            }
+        }
+        ids.push(move id)
+    }
+    for path in filters {
+        let _ = Files.size(path) ?? fail Problem { message:"Vstupný súbor neexistuje alebo sa nedá načítať: $path" }
+        all.push(path.clone())
+    }
+    all
+}
+
+fn make_plan(move c: Config, target: u8) -> Plan needs { Files, GeoMath } fails { Problem } {
+    let paths = unique_paths(c.input_file_paths,c.file_path)
+    let old = unique_paths(c.mobile_nsa_lte_file_paths,c.mobile_nsa_lte_file_path)
+    let lte = unique_paths(c.coverage.lte.input_file_paths,"")
+    let gsm = unique_paths(c.coverage.gsm.input_file_paths,"")
+    let opt = c.coverage
+    let spec = JobSpec {
+        task:task_of(c), target, tech:tech_code(opt.technology), combined:yes(c.coverage_export != "operators"),
+        frequency:yes(c.frequency_mode_enabled), mobile:yes(c.mobile_mode_enabled), empty:yes(c.include_empty_zones),
+        custom:yes(c.add_custom_operators), excluded:yes(c.excluded_original_rows.len() != 0), timed:yes(c.time_windows.len() != 0),
+        contiguous:yes(opt.contiguous_files), segment_range:yes(opt.start_segment is .Some(_) || opt.end_segment is .Some(_)),
+        has_grid:yes(input_trim(opt.grid_file_path).len() != 0), municipality:yes(input_trim(opt.municipality_code).len() != 0),
+        template:workbook_type(opt.template_path), workbook:workbook_type(opt.workbook_path), db:yes(opt.db),
+        zone_size:c.zone_size_m, rsrp:c.rsrp_threshold, sinr:c.sinr_threshold,
+        lte_bw:c.frequency_lte_bv_mhz, nr_bw:c.frequency_5g_bv_mhz, antenna:opt.antenna_db, building:opt.building_db,
+        speed:opt.max_speed_kmh ?? 0.0, radius:opt.radius_m, tolerance:c.mobile_time_tolerance_ms,
+        segment_from:opt.start_segment ?? 0u64, segment_to:opt.end_segment ?? NO_COLUMN,
+        freq_count:c.frequency_inputs.len(), sources:c.input_file_paths.len(), cleaned:paths.len(),
+        old_lte:old.len(), lte:opt.lte.input_file_paths.len(), gsm:opt.gsm.input_file_paths.len(),
+        cleaned_lte:lte.len(), cleaned_gsm:gsm.len()
+    }
+    let flow = Workflow.default()
+    let err = [0u8;1024]
+    let n = job_start(spec,c.zone_mode,mut flow,mut err)
+    verify_buffer(n,err)?
+    c.frequency_mode_enabled = flow.frequency != 0
+    if flow.expand_scanners != 0 {
+        for p in paths {
+            require(is_sqc(p),"Pri CSV zadajte technológiu a stĺpec v Hz cez frequency_inputs.")?
+            let streams = sqc_catalog(p) catch { e => fail message_at(p,e) }
+            for s in streams {
+                c.frequency_inputs.push(FrequencyInput { file_path:p.clone(), technology:s.technology.clone(),
+                    frequency_column:if s.technology == "lte" { "Frequency" } else { "SSRef" } })
+            }
+        }
+    }
+    if flow.frequency != 0 {
+        paths.clear()
+        for f in c.frequency_inputs { paths.push(f.file_path.clone()) }
+    }
+    let sqc = for p in paths { if !is_sqc(p) { break false } } else { true }
+    n = job_inputs(spec,paths.len(),yes(sqc),mut flow,mut err)
+    verify_buffer(n,err)?
+    c.file_path = paths[0].clone()
+    let auxiliary = if flow.lte_source == 1 { move old } else if flow.lte_source == 2 { paths.clone() }
+        else if flow.coverage != 0 { move lte } else { Vec.new<str>() }
+    if flow.coverage != 0 {
+        c.include_empty_zones = true
+        c.coverage.grid_file_path = trimmed(c.coverage.grid_file_path)
+        c.coverage.municipality_code = trimmed(c.coverage.municipality_code)
+        c.coverage.template_path = trimmed(c.coverage.template_path)
+        c.coverage.workbook_path = trimmed(c.coverage.workbook_path)
+        c.coverage.gsm.input_file_paths = move gsm
+        c.coverage.lte.input_file_paths = move auxiliary
+        auxiliary = secondary_files(c.coverage,paths,flow)
+        for tech in [spec.tech,LTE,GSM] {
+            let p = profile(c,tech)
+            require(review_thresholds(p.limits,yes(p.quality)) != 0,"Neplatné prahy alebo korekcie.")?
+        }
+    }
+    let cuts = windows(c.time_windows)?
+    let filters = rules_for(c)
+    c.filter_paths = .Some(filters.clone())
+    n = job_output(flow,mut err)
+    verify_buffer(n,err)?
+    let dest = destinations(c,target)
+    let inputs = verify_sources(c,paths,auxiliary,filters,flow)?
+    Plan { config:c, flow, target, paths, auxiliary, filters, dest, inputs, cuts }
+}
+
+test "SQC and protocol names preserve the recording stem" {
+    let c = Config { file_path:"folder/drive.data.sqc" }
+    assert destinations(c,DIRECT)[0] == "folder/drive.data_lte_zones.csv"
+    c.mode = .Some("area")
+    assert destinations(c,PROTOCOL)[0] == "folder/drive.data_protokol_obec_lte.xlsx"
+}

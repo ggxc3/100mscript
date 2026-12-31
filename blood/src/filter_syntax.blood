@@ -4,7 +4,7 @@ namespace measure
 // Conditions in one innermost pair of parentheses are conjunctive. Distinct
 // non-empty pairs are alternative groups. Reject all unmatched text: losing
 // a bad condition would silently broaden a rule.
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct FilterTerm { first: u64, end: u64, group: u64, low: f64, high: f64 }
 @derive(Copy)
 struct TxtField {
@@ -215,7 +215,6 @@ fn txt_number(data: [u8], token: TxtField, mut out: FilterTerm) -> i64 {
     0
 }
 
-@export("measure_filter_terms")
 pub fn filter_terms(data: [u8], mut terms: [FilterTerm]) -> i64 {
     let (a,b) = txt_query(data)
     let split = data.find_byte(a,b,59)
@@ -272,7 +271,6 @@ test "TXT distinguishes syntax, field errors and malformed range endpoints" {
 fn txt_physical(k: str) -> bool {
     k == "frequency" || k == "freq" || k == "ssref" || k == "frekvenciahz"
 }
-@export("measure_physical_name")
 pub fn physical_name(s: [u8]) -> u8 { if txt_physical(col_key(s)) { 1 } else { 0 } }
 
 fn txt_resolve(k: str, keys: [str], mapping: [u64], physical: bool) -> u64 {
@@ -296,7 +294,6 @@ fn txt_resolve(k: str, keys: [str], mapping: [u64], physical: bool) -> u64 {
     col_default(keys,logical,false)
 }
 
-@export("measure_filter_columns")
 pub fn filter_columns(data: [u8], ends: [u64], width: u64, mapping: [u64], mut append: [u8]) {
     let keys = col_keys(data,ends[..width])
     for i in 0..append.len() {
@@ -310,7 +307,6 @@ pub fn filter_columns(data: [u8], ends: [u64], width: u64, mapping: [u64], mut a
 
 // Bind each source's physical Hz against its own header. A Frequency column
 // contributed by another file cannot hide this file's 5G SSRef values.
-@export("measure_source_hz")
 pub fn source_hz(data: [u8], ends: [u64], width: u64, mapping: [u64]) -> u64 {
     let keys = col_keys(data,ends)
     let local = keys[width..]
@@ -325,7 +321,7 @@ pub fn source_hz(data: [u8], ends: [u64], width: u64, mapping: [u64]) -> u64 {
     if id == NO_COLUMN { NO_COLUMN } else { col_index(keys[..width],local[id]) }
 }
 
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct FilterColumns { width: u64, global_width: u64, physical: u8, multiple: u8 }
 @derive(Copy, Eq, Hash)
 struct ActionKey { rule: u64, column: u64, value: u64 }
@@ -333,7 +329,6 @@ struct ActionKey { rule: u64, column: u64, value: u64 }
 // On entry "column" points at a TXT label, on success at a measurement
 // column. A zero result means success. On failure report the first missing
 // condition without losing its label or the name of the responsible file.
-@export("measure_bind_filters")
 pub fn bind_filters(data: [u8], ends: [u64], config: FilterColumns, mapping: [u64],
                     mut tests: [Predicate], mut actions: [Assignment]) -> u64 {
     let names = col_keys(data,ends)
@@ -365,7 +360,6 @@ pub fn bind_filters(data: [u8], ends: [u64], config: FilterColumns, mapping: [u6
 // Cartesian products are ordered by the original column names, then by
 // the order of the assigned values in the TXT file. Return flat element
 // indices instead of copying strings into every possible combination.
-@export("measure_filter_combinations")
 pub fn filter_combinations(data: [u8], ends: [u64], sizes: [u64], mut plan: [u64]) -> u64 {
     let product = 1u64
     let offsets = Vec.new<u64>()

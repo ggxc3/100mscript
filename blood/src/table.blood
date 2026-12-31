@@ -1,0 +1,273 @@
+namespace measure
+
+@derive(std.Default)
+struct Table {
+    export_columns: Vec<str>, columns: Vec<str>, rows: Vec<Row>,
+    schemas: Vec<Schema>, maps: Vec<[u64;8]>
+}
+
+fn find_name(cols: [str], names: [str]) -> u64 {
+    let labels = packed(cols)
+    for name in names { let _ = labels.add(name) }
+    find_column(labels.data,labels.ends,cols.len())
+}
+
+fn resolve_input(cols: [str], names: Map<str,str>, physical: bool, frequency: str) -> [u64;8] fails { Problem } {
+    let labels = packed(cols)
+    for i in 0..FIELD_COUNT {
+        let v = if i == RR_FREQ && physical { frequency.clone() } else { names.lookup_str(COLUMN_KEYS[i]) ?? "" }
+        let _ = labels.add(v)
+    }
+    let ids = [NO_COLUMN;8]
+    let status = resolve_columns(labels.data,labels.ends,yes(physical),mut ids)
+    if status == 0 { return ids }
+    if status == 21 { fail Problem { message:"Vyber fyzickú frekvenciu v Hz." } }
+    if status == 22 { fail Problem { message:"Chýba stĺpec frekvencie v Hz" } }
+    if status >= 11 { fail Problem { message:"Nejednoznačné mapovanie ${COLUMN_KEYS[status-11]}" } }
+    let key = COLUMN_KEYS[status-1]
+    let named = names.lookup_str(key) ?? ""
+    fail Problem { message:"Chýba mapovaný stĺpec $key ($named)" }
+}
+
+@derive(std.Default)
+struct FileProgress {
+    phase:str, first:u8, last:u8, source:u64, count:u64, sent:u8
+}
+
+fn FileProgress.advance(mut p:FileProgress,fraction:f64) needs { Files } {
+    if p.count == 0 { return }
+    let complete = (p.source.to_f64()+fraction)/p.count.to_f64()
+    let percent = p.first+((p.last-p.first).to_f64()*complete).to_u8()
+    if percent != p.sent { Files.progress(p.phase,percent)
+        p.sent = percent }
+}
+
+fn read_sources(paths: [str], c: Config, role: Option<u8>, phase: str, a: u8, b: u8) -> Table
+    needs { Files, GeoMath } fails { Problem } {
+    let t = Table.default()
+    let progress = FileProgress { phase:phase.clone(),first:a,last:b,source:0,count:paths.len(),sent:std.u8.MAX }
+    for i in 0..paths.len() {
+        let path = paths[i]
+        Files.source(path)
+        let code = charset(c.encoding_overrides.lookup_str(path) ?? "auto")?
+        let tech = role ?? primary_tech(c,i)
+        progress.source = i
+        let schema = source_rows(path,code,tech,i,false,mut t.rows,mut progress)?
+        t.schemas.push(move schema)
+        progress.advance(1.0)
+    }
+    Files.source("")
+    t
+}
+
+fn union_header(t: Table, map: bool, names: Map<str,str>) -> (Vec<str>,Vec<u64>) {
+    let labels = Names.default()
+    for s in t.schemas { for heading in s.columns { let _ = labels.add(heading) } }
+    let count = labels.ends.len()
+    let reps = Vec.filled(count,0u64)
+    let sources = Vec.new<u64>()
+    let aliases = Vec.new<u64>()
+    let links = Vec.new<ColumnLink>()
+    if map {
+        aliases = Vec.filled(count,NO_COLUMN)
+        links = Vec.filled(count,ColumnLink.default())
+        let start = 0u64
+        for i in 0..t.schemas.len() {
+            let width = t.schemas[i].columns.len()
+            if i < t.maps.len() {
+                for j in 0..FIELD_COUNT {
+                    let col = t.maps[i][j]
+                    if col < width && names.get_view_str(COLUMN_KEYS[j]) is .Some(alias) {
+                        aliases[start+col] = labels.add(alias)
+                    }
+                }
+            }
+            start += width
+            sources.push(start)
+        }
+    }
+    let width = union_columns(labels.data,labels.ends,aliases,mut reps,mut links)
+    let plans = Vec.filled(sources.len()*width,NO_COLUMN)
+    if sources.len() > 0 { union_plans(links,sources,width,mut plans) }
+    let cols = Vec.with_capacity<str>(width)
+    for i in 0..width { cols.push(labels.name(reps[i])) }
+    (cols,plans)
+}
+
+fn merge_columns(mut t: Table, names: Map<str,str>) {
+    if t.schemas.len() == 1 { t.columns = t.schemas[0].columns.clone()
+        return }
+    let (columns,plans) = union_header(t,true,names)
+    let width = columns.len()
+    t.columns = move columns
+    let same = Vec.filled(t.schemas.len(),true)
+    for i in 0..same.len() {
+        for j in 0..width { if plans[i*width+j] != j { same[i] = false
+            break } }
+    }
+    for r in mut t.rows {
+        if same[r.source] && width == r.width() { continue }
+        let row = r.blank(width)
+        let start = r.source*width
+        for i in 0..width { row.add(r.raw(plans[start+i])) }
+        r = move row
+    }
+}
+
+fn load_table(paths: [str], c: Config, mut summary: Summary) -> Table needs { Files, GeoMath } fails { Problem } {
+    let t = read_sources(paths,c,.None,"Načítanie meraní",0,25)?
+    let (columns,_) = union_header(t,false,c.column_mapping_names)
+    let names = c.column_mapping_names.clone()
+    if names.len() == 0 {
+        for k in c.column_mapping.keys_view() {
+            let i = c.column_mapping.get(k) ?? NO_COLUMN
+            require(i < columns.len(),"Mapovanie mimo rozsahu")?
+            names.insert(k.clone(),columns[i].clone())
+        }
+    }
+    if c.frequency_mode_enabled {
+        let selections = c.frequency_column_mappings.clone()
+        for i in 0..c.frequency_inputs.len() {
+            let f = c.frequency_inputs[i]
+            let tech = f.technology
+            require(tech == "5g" || tech == "lte","Vyber LTE alebo 5G")?
+            if !selections.contains(tech) {
+                if c.frequency_column_mappings.len() != 0 { fail Problem { message:"${paths[i]} · chýba mapovanie pre $tech" } }
+                let selected = if names.len() == 0 { suggest_input(packed(t.schemas[i].columns),tech == "lte") } else { names.clone() }
+                selections.insert(tech.clone(),move selected)
+            }
+            let .Some(choice) = selections.get_view(tech) else { fail Problem { message:"Neplatná technológia." } }
+            let ids = resolve_input(t.schemas[i].columns,choice,true,f.frequency_column) catch { p => fail message_at(paths[i],p) }
+            t.maps.push(ids)
+        }
+        t.columns = move columns
+        normalize_frequencies(mut t,c,mut summary)?
+    } else {
+        if names.len() == 0 { names = suggest_input(packed(columns),false) }
+        for i in 0..paths.len() {
+            let ids = resolve_input(t.schemas[i].columns,names,false,"") catch { p => fail message_at(paths[i],p) }
+            t.maps.push(ids)
+        }
+        merge_columns(mut t,names)
+        let ids = resolve_input(t.columns,names,false,"")?
+        t.maps = Vec.filled(paths.len(),ids)
+        t.export_columns = t.columns.clone()
+        if paths.len() == 1 {
+            let h = t.schemas[0].header
+            let n = split_input(h,delimiter(h)).ends.len()
+            if n < t.export_columns.len() { t.export_columns.truncate(n) }
+        }
+    }
+    t
+}
+
+fn normalize_frequencies(mut t: Table, c: Config, mut summary: Summary) fails { Problem } {
+    let plmn = Vec.new<Vec<u64>>()
+    for i in 0..t.schemas.len() {
+        let f = c.frequency_inputs[i]
+        let cols = Vec.new<u64>()
+        for name in t.schemas[i].columns {
+            let role = channel_role(name,col_key(name),f.plmn_column)
+            if role == 1 { cols.push(find_name(t.schemas[i].columns,[name.clone()])) }
+            if role == 2 { fail Problem { message:"Rezervovaný názov stĺpca $name" } }
+        }
+        if f.plmn_column.len() != 0 && cols.len() == 0 { fail Problem { message:"V ${f.file_path} chýba stĺpec PLMN" } }
+        plmn.push(move cols)
+    }
+    let valid = Vec.filled(t.schemas.len(),false)
+    let changes = Vec.new<Edit>()
+    for r in mut t.rows {
+        let i = r.source
+        let m = t.maps[i]
+        let f = c.frequency_inputs[i]
+        let ids = [m[4],m[5],m[3],m[2],m[0],m[1]]
+        let v = FrequencyFields.default()
+        let code = frequency_fields(r.text,r.ends,r.wide,ids,plmn[i],yes(f.plmn_column.len() != 0),mut v)
+        if code == 1 { fail Problem { message:"Neplatná hodnota PLMN ${trimmed(r.get(v.invalid))} v ${f.file_path} na riadku ${r.original}" } }
+        if code == 2 { fail Problem { message:"Rôzne PLMN na riadku ${r.original}. Vyber konkrétny stĺpec." } }
+        if code == 3 { fail Problem { message:"Neplatná súradnica v ${f.file_path} na riadku ${r.original}" } }
+        summary.corrected_mnc += v.corrected.to_u64()
+        if v.valid != 0 { valid[i] = true }
+        if v.change != 0 {
+            changes.clear()
+            let values = [v.mcc,v.mnc,v.pci]
+            for j in 0..3 {
+                if (v.change & (1u8 << j.to_u8())) == 0 { continue }
+                let x = values[j]
+                let text = if std.f64.is_finite(x) { raw_number(x) } else { "" }
+                if !std.bytes.eq(r.raw(ids[j]),text) { changes.push(Edit { index:ids[j], text }) }
+            }
+            r.edit(changes)
+        }
+    }
+    for i in 0..valid.len() {
+        if !valid[i] { fail Problem { message:"${c.frequency_inputs[i].file_path} neobsahuje platnú frekvenciu v Hz" } }
+    }
+}
+
+fn number_rows(mut t: Table, c: Config, multi: bool) fails { Problem } {
+    let pos = for i in 0..t.columns.len() { if t.columns[i] == "original_excel_row" { break i } } else { NO_COLUMN }
+    let skipped = c.excluded_original_rows.clone()
+    skipped.sort_unstable()
+    let numbers = Vec.filled(std.num.min(4096u64,t.rows.len()),InputNumber.default())
+    let first = if multi { 1u64 } else { t.schemas[0].header_line+1 }
+    let at = 0u64
+    let keep = 0u64
+    while at < t.rows.len() {
+        let count = std.num.min(4096u64,t.rows.len()-at)
+        let labels = Names.default()
+        if pos != NO_COLUMN && !multi {
+            for i in at..at+count { let _ = labels.add(t.rows[i].raw(pos)) }
+        }
+        let err = input_numbers(labels.data,labels.ends,first+at,std.u64.MAX,skipped,mut numbers[..count])
+        require(err == 0,"Neplatná hodnota original_excel_row")?
+        for i in 0..count {
+            let x = numbers[i]
+            if x.skip != 0 { continue }
+            if at+i != keep { t.rows.swap(keep,at+i) }
+            t.rows[keep].original = x.original
+            if pos != NO_COLUMN && x.update != 0 { t.rows[keep].edit([Edit { index:pos,text:"${x.original}" }]) }
+            keep += 1
+        }
+        at += count
+    }
+    t.rows.truncate(keep)
+}
+
+fn clock_columns(cols: [str]) -> [u64;3] {
+    let n = packed(cols)
+    let ids = [NO_COLUMN;3]
+    time_fields(n.data,n.ends,mut ids)
+    ids
+}
+
+fn stamp_rows(mut t: Table, per_source: bool) {
+    let columns = Vec.new<[u64;3]>()
+    for s in t.schemas { columns.push(if per_source { clock_columns(s.columns) } else { clock_columns(t.columns) }) }
+    let zone = calendar()
+    for r in mut t.rows {
+        if r.time != std.i64.MIN { continue }
+        let m = columns[r.source]
+        let local = local_ms(mut zone,r.raw(m[0]),r.raw(m[1]))
+        r.time = if local == std.i64.MIN { instant(mut zone,r.raw(m[2])) } else { local }
+    }
+}
+
+fn sort_by_time(mut rows: Vec<Row>) {
+    let order = Vec.with_capacity<TimeOrder>(rows.len())
+    for i in 0..rows.len() {
+        let t = rows[i].time
+        order.push(TimeOrder { time:if t == std.i64.MIN { std.i64.MAX } else { t }, index:i })
+    }
+    chronology(mut order)
+    for start in 0..order.len() {
+        let at = start
+        loop {
+            let from = order[at].index
+            order[at].index = at
+            if from == start { break }
+            rows.swap(at,from)
+            at = from
+        }
+    }
+}

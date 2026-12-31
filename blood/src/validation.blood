@@ -21,7 +21,7 @@ const RR_SCH: u64 = 14
 const RR_PAIRS: u64 = 15
 const RR_CHANNEL_KIND: u64 = 27
 
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct RadioRequest {
     present: u16, technology: u8, validate: u8, require_quality: u8, require_both: u8
 }
@@ -119,7 +119,6 @@ fn rr_override_pair(keys: [str], selected: [str], request: RadioRequest, mut out
 
 // Return 1..10 for a missing field, 11..18 for a duplicate mapping,
 // 21 for incompatible NR families and 23 for incomplete GSM powers.
-@export("measure_radio_columns")
 pub fn radio_columns(data: [u8], ends: [u64], request: RadioRequest, mut out: [u64]) -> u64 {
     let width = if request.validate != 0 { ends.len()-10 } else { ends.len() }
     let keys = col_keys(data,ends[..width])
@@ -164,12 +163,11 @@ pub fn radio_columns(data: [u8], ends: [u64], request: RadioRequest, mut out: [u
     0
 }
 
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct RadioSource {
     technology: u8, primary: u8, mode: u8, report: u8, filter: u8, speed_limit: u8,
     has_speed: u8, has_flag: u8, has_hz: u8, previous: u8, kind: u8
 }
-@export("measure_source_warnings")
 pub fn source_warnings(s: RadioSource) -> u8 {
     let flags = 0u8
     if s.speed_limit != 0 && s.has_speed == 0 { flags = flags | 1 }

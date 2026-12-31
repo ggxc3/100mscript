@@ -1,0 +1,142 @@
+namespace measure
+
+// ID zero is reserved for absent labels, even if a recording uses "0".
+// Numeric order has a lexical tiebreaker to keep original CSV spellings.
+@derive(std.Default)
+struct Labels { ids:Map<str,u32> }
+
+fn Labels.id(mut labels:Labels, s:[u8]) -> u32 {
+    if s.len() == 0 { return 0 }
+    if labels.ids.lookup_bytes(s) is .Some(i) { return i }
+    let i = (labels.ids.len()+1).to_u32()
+    labels.ids.insert(utf(s),i)
+    i
+}
+
+fn Labels.name(labels:Labels,id:u32) -> str {
+    if id == 0 { return "" }
+    labels.ids.keys_view()[id.to_u64()-1].clone()
+}
+
+fn Labels.ranks(labels:Labels) -> Vec<Label> {
+    let names = labels.ids.keys_view()
+    let order = Vec.with_capacity<u64>(names.len())
+    for i in 0..names.len() { order.push(i) }
+    order.sort_unstable_by { a,b => label_order(names[a],names[b]) }
+    let result = Vec.filled(names.len()+1,Label.default())
+    for i in 0..order.len() {
+        let j = order[i]
+        result[j+1] = Label { numeric:number(names[j]),rank:i }
+    }
+    result
+}
+
+fn integer_text(bytes:[u8]) -> str {
+    let x = number(bytes)
+    if std.f64.is_finite(x) { raw_number(x) } else { utf(input_trim(bytes)) }
+}
+
+fn label_coord(v:f64) -> str {
+    let x = std.f64.abs(v)
+    if x == 0.0 || (x >= 0.0001 && x < 1000000.0) { return raw_number(v) }
+    let t = compact_number(x)
+    let e = std.bytes.find_byte_opt(t,101) ?? t.len()
+    let digits = t[..e].clone().replace(".","")
+    let dot = std.bytes.find_byte_opt(t,46) ?? e
+    let shift = if e < t.len() { std.num.parse_i64(t[e+1..]) ?? 0 } else { 0i64 }
+    let left = 0u64
+    while left < digits.len() && digits.byte(left) == 48 { left += 1 }
+    let right = digits.len()
+    while right > left+1 && digits.byte(right-1) == 48 { right -= 1 }
+    let exponent = shift+dot.to_i64()-left.to_i64()-1
+    let res = if v < 0.0 { "-" } else { "" }
+    res.push(digits[left..left+1])
+    if right > left+1 { res.push(".")
+        res.push(digits[left+1..right]) }
+    res.push(if exponent < 0 { "e-" } else { "e+" })
+    let scale = if exponent < 0 { -exponent } else { exponent }
+    if scale < 10 { res.push("0") }
+    res.push("$scale")
+    res
+}
+
+fn CellKey.label(key:CellKey, c:Config) -> str {
+    if c.zone_mode == "segments" { return "segment_${key.x}" }
+    "${label_coord(key.x.to_f64()*c.zone_size_m)}_${label_coord(key.y.to_f64()*c.zone_size_m)}"
+}
+
+struct CsvWriter { buf:Vec<u8>, data:Vec<u8>, names:Names }
+
+fn csv_writer() -> CsvWriter {
+    CsvWriter { buf:Vec.filled(1024,0u8),data:Vec.new<u8>(),names:Names.default() }
+}
+
+fn CsvWriter.fields(mut w:CsvWriter,fields:[str]) {
+    w.names.data.clear()
+    w.names.ends.clear()
+    for s in fields { let _ = w.names.add(s) }
+}
+
+fn CsvWriter.store(mut w:CsvWriter,n:u64) -> bool {
+    if n > w.buf.len() {
+        w.buf = Vec.filled(n,0u8)
+        return false
+    }
+    w.data.push_bytes(w.buf[..n])
+    true
+}
+
+fn CsvWriter.line(mut w:CsvWriter,fields:[str],legacy:bool) {
+    w.fields(fields)
+    loop {
+        let n = csv_text(w.names.data,w.names.ends,yes(legacy),mut w.buf)
+        if w.store(n) { break }
+    }
+}
+
+fn CsvWriter.zone(mut w:CsvWriter,cols:[LegacyColumn],row:Row,fields:[str],generated:bool) {
+    w.fields(fields)
+    loop {
+        let n = legacy_csv(row.text,row.ends,row.wide,cols,w.names.data,w.names.ends,yes(generated),mut w.buf)
+        if w.store(n) { break }
+    }
+}
+
+fn CsvWriter.channel(mut w:CsvWriter,cols:[u64],row:Row,fields:[str]) {
+    w.fields(fields)
+    loop {
+        let n = channel_csv(row.text,row.ends,row.wide,cols,w.names.data,w.names.ends,mut w.buf)
+        if w.store(n) { break }
+    }
+}
+
+fn CsvWriter.report(mut w:CsvWriter,mut cells:[ReportCell],fields:[str]) {
+    w.fields(fields)
+    for cell in mut cells {
+        if cell.kind != 5 { continue }
+        let x = std.f64.from_bits(cell.payload)
+        if std.f64.abs(x) > 9007199254740991.0 || x.to_i64().to_f64() != x {
+            cell.payload = w.names.add(raw_number(x))
+            cell.kind = 6
+        }
+    }
+    loop {
+        let n = report_csv(cells,w.names.data,w.names.ends,mut w.buf)
+        if w.store(n) { break }
+    }
+}
+
+test "zones keep historical coordinate spellings and numeric ranks" {
+    assert label_coord(1234600.0) == "1.2346e+06"
+    assert label_coord(-1000000.0) == "-1e+06"
+    assert label_coord(0.00000813) == "8.13e-06"
+    assert label_coord(0.0001) == "0.0001"
+    let labels = Labels.default()
+    assert labels.id("02") == 1
+    assert labels.id("10") == 2
+    assert labels.id("02") == 1
+    assert labels.id("2") == 3
+    assert labels.id("") == 0
+    assert labels.name(2) == "10"
+    assert labels.ranks()[3].rank == 1
+}

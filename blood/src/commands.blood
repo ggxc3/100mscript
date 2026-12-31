@@ -7,7 +7,7 @@ fn slug(t: u8) -> str {
 // The host handles platform-specific paths, extension replacement, following
 // symbolic links, file dialogs and atomic renames. Names are identical in
 // WASI, desktop preview, the eventual destination and the CLI.
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct Filename {
     task: u8, tech: u8, mobile: u8, sqc: u8, db: u8
 }
@@ -32,21 +32,18 @@ fn named_suffix(c: Filename, raw: str, index: u8) -> str {
     "${tail}_${ext}.csv"
 }
 
-@export("measure_filename")
 pub fn filename(c: Filename, raw: [u8], index: u8, mut out: [u8]) -> u64 {
     let name = named_suffix(c,std.text.from_utf8_slice(raw) ?? "",index)
     assert name.len() <= out.len()
     copy_text(name,mut out)
 }
 
-@export("measure_confirmation")
 pub fn confirmation(unassigned: u64, invalid: u64, outside: u64, warnings: u64) -> u8 {
     yes(unassigned > 0 || invalid > 0 || outside > 0 || warnings > 0)
 }
 
 // 0: reject, 1: render response, 2: inspect sources, 3: read a JSON file,
 // 4: read stdin. A literal empty file name is distinct from no argument.
-@export("measure_cli")
 pub fn cli(arg: [u8], n: u64, version: [u8], mut action: u8, mut out: [u8]) -> u64 {
     let first = std.text.from_utf8_slice(arg) ?? ""
     action = 0
@@ -102,7 +99,6 @@ fn editor_number(data: [u8]) -> f64 {
     if std.f64.is_finite(x) { x } else { std.f64.NAN }
 }
 
-@export("measure_editor_number")
 pub fn parse_editor(data: [u8]) -> f64 { editor_number(data) }
 
 test "desktop edited thresholds accept an exponent and a Unicode minus" {

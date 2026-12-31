@@ -1,0 +1,21 @@
+namespace wasm_link
+
+// The compiler invokes BLOOD_WASM_LD as an executable. Forward the real
+// argument vector (including paths with spaces) and append the pinned math
+// archive. Only referenced libm objects are pulled into the browser module.
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let .Some(linker) = std.sys.Env.var_non_empty("MEASURE_WASM_LD") else { return 1 }
+        let .Some(library) = std.sys.Env.var_non_empty("MEASURE_WASM_LIBM") else { return 1 }
+        let command = std.sys.command(linker)
+        command.args = std.os.args()
+        command.args.push(library)
+        command.stdout = .Inherit
+        command.stderr = .Inherit
+        let child = std.sys.Process.run_status(command) catch { e => {
+            std.sys.Stdio.eprintln("wasm-ld: ${e.kind.message()}")
+            return 1
+        } }
+        if child.status is .Code { code } { code } else { 1u8 }
+    }
+}

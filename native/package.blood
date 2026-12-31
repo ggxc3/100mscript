@@ -1,0 +1,6 @@
+Package {
+    name: "native"
+    entry: "native.main"
+    caps: [.Fs, .Stdio, .Env]
+    deps: [Dep { name: "measure", allow_ffi: true, caps: [.Fs] }]
+}

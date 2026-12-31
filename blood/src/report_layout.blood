@@ -38,13 +38,6 @@ fn pdf_book(r: PdfRequest, data: [str], widths: [PdfGlyph]) -> PdfBook {
         commands: Vec.new<PdfPaint>(), text: Vec.new<u8>()
     }
 }
-fn pdf_export(b: PdfBook, mut size: PdfSize, mut points: [PdfPaint], mut bytes: [u8]) {
-    size.count = b.commands.len()
-    size.bytes = b.text.len()
-    if points.len() < size.count || bytes.len() < size.bytes { return }
-    for i in 0..size.count { points[i] = b.commands[i] }
-    for i in 0..size.bytes { bytes[i] = b.text[i] }
-}
 fn pdf_width(b: PdfBook, value: str, style: PdfStyle) -> f32 {
     let total = 0.0f32
     for ch in value.chars() {
@@ -240,7 +233,7 @@ fn pdf_draw(mut b: PdfBook, table: PdfTable) {
 
 // A map is prepared only when its snapshot is available. The host can
 // discard its raw image and point subset before requesting the next map.
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct PdfMap { aspect: f32, index: u64, page: u64, total: u64 }
 fn pdf_landscape(aspect: f32) -> bool {
     aspect*(PDF_WIDTH-105.0-10.0-43.0-93.0) > PDF_SPACE
@@ -277,14 +270,6 @@ fn pdf_map_frame(mut b: PdfBook, r: PdfRequest, m: PdfMap, data: [str]) {
     }
     pdf_text(mut b,PDF_M,b.h-62.0,"© Freemap Slovakia   ·   © OpenStreetMap contributors   ·   ODbL 1.0   ·   www.openstreetmap.org/copyright",pdf_style(8.2,false,PDF_GRAY))
     pdf_footer(mut b,m.page,m.total)
-}
-@export("measure_pdf_map")
-pub fn pdf_map(r: PdfRequest, m: PdfMap, data: [u8], ends: [u64], glyphs: [PdfGlyph],
-               mut size: PdfSize, mut points: [PdfPaint], mut bytes: [u8]) {
-    let fields = pdf_text_pool(data,ends)
-    let book = pdf_book(r,fields,glyphs)
-    pdf_map_frame(mut book,r,m,fields)
-    pdf_export(book,mut size,mut points,mut bytes)
 }
 
 test "only wide maps gain space in landscape at the fixed legend height" {

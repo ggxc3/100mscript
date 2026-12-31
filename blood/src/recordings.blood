@@ -1,0 +1,114 @@
+namespace measure
+
+fn has_extension(path: str, suffix: str) -> bool {
+    let ext = std.path.extension(path) ?? return false
+    std.bytes.eq_ignore_ascii_case(ext,0,ext.len(),suffix)
+}
+fn is_sqc(path: str) -> bool { has_extension(path,"sqc") }
+
+fn supported(info: ScannerInfo, device: u16) fails { Problem } {
+    let msg = [0u8;512]
+    let n = scanner_check(info,device,mut msg)
+    verify_buffer(n,msg)?
+}
+
+fn recording_start(h: ScannerInfo) -> i64 fails { Problem } {
+    require(h.year <= 9999 && h.month <= 12 && h.day <= 31 && h.hour < 24 && h.minute < 60 && h.second < 60,
+        "Neplatný čas začiatku SQC.")?
+    let sec = civil_second(WallClock { year:h.year.to_i16(), month:h.month.to_i8(), day:h.day.to_i8(),
+        hour:h.hour.to_i8(), minute:h.minute.to_i8(), second:h.second.to_i8(), ms:0 })
+    require(sec != std.i64.MIN,"Neplatný čas začiatku SQC.")?
+    sec*1000+h.ms.to_i64()
+}
+
+fn recording_schema(cal: Calendar, info: ScannerInfo, device: u16) -> Schema fails { Problem } {
+    supported(info,device)?
+    let nr = device == NR_DEVICE
+    let header = scanner_schema(nr)
+    let (day,_) = local_fields(cal,recording_start(info)?,false)?
+    let columns = header.split(";")
+    Schema { columns, header_line:0, header, encoding:"sqc",
+        technology:if nr { "5g" } else { "lte" }, sample_date:.Some(day) }
+}
+
+fn sqc_catalog(path: str) -> Vec<Schema> needs { Files, GeoMath } fails { Problem } {
+    let s = Scanner { device:0 }
+    let progress = FileProgress.default()
+    let info = scan_frames(path,true,mut s,mut progress)?
+    let cal = calendar()
+    let list = Vec.new<Schema>()
+    if info.lte > 0 { list.push(recording_schema(cal,info,LTE_DEVICE)?) }
+    if info.nr > 0 { list.push(recording_schema(cal,info,NR_DEVICE)?) }
+    require(list.len() > 0,"V SQC chýba podporovaný skener LTE alebo 5G NR.")?
+    list
+}
+
+fn parse_sqc(path: str, tech: u8, source: u64, preview: bool, mut rows: Vec<Row>,mut progress:FileProgress) -> Schema
+    needs { Files, GeoMath } fails { Problem } {
+    require(tech != GSM,"SQC sa dá načítať pre LTE a 5G NR. Pre GSM vyberte samostatné meranie CSV.")?
+    let device = if tech == LTE { LTE_DEVICE } else { NR_DEVICE }
+    let scanner = Scanner { device }
+    let info = scan_frames(path,preview,mut scanner,mut progress)?
+    let cal = calendar()
+    let schema = recording_schema(cal,info,device)?
+    if preview { return schema }
+    let start = recording_start(info)?
+    let scans = Vec.filled(512,ScannerRow.default())
+    let stride = if tech == LTE { 4u64 } else { 24u64 }
+    let signals = Vec.filled(scans.len()*stride,0i16)
+    let batch = ScannerBatch.default()
+    let second = std.i64.MIN
+    let day = ""
+    let clock = ""
+    let data = [0u8;512]
+    let ends = [0u32;43]
+    let line = 0u64
+    while batch.done == 0 {
+        progress.advance(0.7+0.3*batch.progress)
+        read_scans(mut scanner,mut scans,mut signals,mut batch) catch { RomesError { message } => fail Problem { message } }
+        for i in 0..batch.rows {
+            let when = start+scans[i].ms.to_i64()
+            let epoch = std.i64.div_floor(when,1000)
+            if epoch != second {
+                let (d,t) = local_fields(cal,when,false)?
+                day = move d
+                clock = move t
+                second = epoch
+            }
+            let count = scanner_record(scans[i],signals[i*stride..(i+1)*stride],day,clock,second,
+                (when-second*1000).to_u16(),mut data,mut ends)
+            require(count > 0,"Neúplný riadok výstupu SQC.")?
+            line += 1
+            rows.push(record(data[..ends[count-1].to_u64()],ends[..count],source,line,when))
+        }
+    }
+    if line == 0 {
+        let radio = if tech == LTE { "LTE" } else { "5G NR" }
+        fail Problem { message:"SQC neobsahuje merania $radio." }
+    }
+    schema
+}
+
+fn source_rows(path: str, encoding: u8, tech: u8, source: u64, preview: bool, mut rows: Vec<Row>,mut progress:FileProgress) -> Schema
+    needs { Files, GeoMath } fails { Problem } {
+    try {
+        if is_sqc(path) { parse_sqc(path,tech,source,preview,mut rows,mut progress)? }
+        else { parse_csv(path,encoding,source,preview,mut rows,mut progress)? }
+    } catch { p => fail message_at(path,p) }
+}
+
+fn preview_schemas(path: str, encoding: str) -> Vec<Schema> needs { Files, GeoMath } fails { Problem } {
+    if is_sqc(path) { return sqc_catalog(path) catch { p => fail message_at(path,p) } }
+    let unused = Vec.new<Row>()
+    let progress = FileProgress.default()
+    [source_rows(path,charset(encoding)?,LTE,0,true,mut unused,mut progress)?]
+}
+
+pub fn preview_lines(path: str) -> str needs { Files, GeoMath } fails { Problem } {
+    let text = ""
+    for s in preview_schemas(path,"auto")? {
+        text.push(std.json.encode(s))
+        text.push("\n")
+    }
+    text
+}

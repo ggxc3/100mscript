@@ -2,13 +2,13 @@ namespace measure
 
 // QGIS schema for the detailed rows and the summary. All indices are
 // zero-based, with 0 (the reserved ID field) also denoting an absent group.
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct ReportSchema {
     power_missing: f64, quality_missing: f64, gsm_missing: f64,
     width: u64, stats: u64, grid: u64, indication: u64, route: u64, gsm: u64, beam: u64,
     segmented: u8, extended: u8
 }
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct ReportSource { power: u64, quality: u64, channel: u8, tech: u8 }
 
 fn report_text(bytes: [u8], ends: [u64], i: u64) -> str {
@@ -37,7 +37,6 @@ fn report_signal(mut columns: Vec<str>, start: u64, metric: str, name: str) -> u
     columns.len()-1
 }
 
-@export("measure_report_schema")
 pub fn report_schema(limits: Thresholds, mut layout: ReportSchema, names: [u8], ends: [u64],
                      mut sources: [ReportSource], mut text: [u8], mut offsets: [u64]) -> u64 {
     let columns = "ID|Technology|MCC|MNC|X_SJTSK|Y_SJTSK|Latitude|Longitude|PCI|Frequency|Channel|RSRP|SINR|5G NR|Samples|Generated|Outside|Inside|LTE_Outside|LTE_Inside|Date|Time|Source|Row|Power_column|SINR_column|Power_threshold|SINR_threshold|Antenna_dB|Building_dB|Use_SINR".split("|")
@@ -130,20 +129,20 @@ test "report aliases, protected names and optional quality" {
 // Column values cross the boundary as scalars. Only presentation (decimal
 // formatting and CSV escaping) is delegated to the host. Text IDs borrow
 // existing, correctly encoded names, timestamps, and grid metadata.
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct ReportCell { payload: u64, kind: u8 }
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct ReportSite {
     x: f64, y: f64, latitude: f64, longitude: f64,
     residents: u32, east: i32, north: i32, route: u64, local: u64
 }
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct ReportDatum {
     network: u32, pci: u32, hz: f64, frequency: u64, power: f64, quality: f64,
     samples: u64, row: u64, measured: u64, outside: u64, inside: u64,
     nr: u8, pass: u8, anchor: u8, indication: u8, combined: u8
 }
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct ReportDisplay { nr: u8, anchor: u8, derived: u8, combined: u8 }
 fn report_display(tech: u8, combined: u8, indication: u8) -> ReportDisplay {
     let derived = if tech == LTE { indication } else { 0u8 }
@@ -154,7 +153,6 @@ fn report_display(tech: u8, combined: u8, indication: u8) -> ReportDisplay {
         combined: if combined == 0 { 0 } else { 1 + derived },
     }
 }
-@export("measure_report_map")
 pub fn report_map(tech: u8, combined: u8, indication: u8, mut display: ReportDisplay) {
     display = report_display(tech,combined,indication)
 }
@@ -181,7 +179,6 @@ fn report_check(mask: u8, mut cells: [ReportCell], i: u64) {
     cells[i+1] = report_flag(mask & INSIDE != 0)
 }
 
-@export("measure_report_row")
 pub fn report_row(schema: ReportSchema, p: Thresholds, src: ReportSource, site: ReportSite,
                   v: ReportDatum, extra: [f64], mut cells: [ReportCell]) {
     for cell in mut cells { cell = report_empty() }
@@ -259,7 +256,6 @@ pub fn report_row(schema: ReportSchema, p: Thresholds, src: ReportSource, site: 
     }
 }
 
-@export("measure_report_total")
 pub fn report_total(schema: ReportSchema, t: Totals, network: u32, scope: u8, mut cells: [ReportCell]) {
     for cell in mut cells { cell = report_empty() }
     cells[0] = report_ref(0) // technology

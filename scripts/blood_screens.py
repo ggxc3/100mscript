@@ -1,70 +1,111 @@
-"""Replay both production web builds against identical local browser actions."""
+"""Replay a local reference in Chrome, then check every screenshot and export.
+
+Requires Pillow, pypdf, openpyxl and Poppler. Inputs are synthetic. A
+reference is a complete, already built static folder, never a remote site.
+"""
+import argparse
 from collections import Counter
 import os
 from pathlib import Path
-import shutil
 import subprocess
-from tempfile import TemporaryDirectory, mkdtemp
-from zipfile import ZipFile
+from tempfile import TemporaryDirectory
+import warnings
 
-from blood_reference import ROOT, TARGET, extract
+from PIL import Image, ImageChops, ImageStat
+from openpyxl import load_workbook
+from pypdf import PdfReader
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
-def run(root, env, *args):
-    subprocess.run(["npm", "--prefix", "web", "run", *args], cwd=root, env=env, check=True)
+def capture(dist, output):
+    env = dict(os.environ, MEASURE_BROWSER="chromium", MEASURE_CHANNEL="chrome",
+               MEASURE_COMPARE_PIXELS="1", MEASURE_TEST_OFFLINE="full",
+               MEASURE_TEST_BUILD=str(dist.resolve()), MEASURE_COMPARE_OUTPUT=str(output))
+    env.pop("MEASURE_TEST_URL", None)
+    subprocess.run(["node", "--test", "web/tests/browser.mjs"], cwd=ROOT, env=env, check=True)
 
 
-def contents(path):
-    if path.suffix == ".xlsx":
-        with ZipFile(path) as book:
-            return {k: book.read(k) for k in book.namelist()}
-    return path.read_bytes()
+def sheet(path):
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="Workbook contains no .*style.*")
+        book = load_workbook(path)
+    return {s.title: (sorted(map(str, s.merged_cells.ranges)), {
+        c.coordinate: (c.value, c.data_type, c.number_format) for row in s for c in row if c.value is not None
+    }) for s in book}
+
+
+def document(path):
+    reader = PdfReader(path)
+    words = subprocess.check_output(["pdftotext", "-layout", path, "-"]).decode()
+    text = [part.split() for part in words.split("\f")]
+    bookmarks = [(item.title, reader.get_destination_page_number(item)) for item in reader.outline]
+    # Compare each embedded map at original resolution, even if multiple
+    # pages in one file reuse the same underlying image.
+    pictures = [[(image.image.size, image.data) for image in page.images] for page in reader.pages]
+    return reader.metadata.title, reader.metadata.author, text, bookmarks, pictures
+
+
+def render(path, prefix):
+    subprocess.run(["pdftoppm", "-scale-to", "1200", path, prefix], check=True)
+    return sorted(prefix.parent.glob(prefix.name + "-*.ppm"))
+
+
+def verify(before, after):
+    names = {p.name for p in before.iterdir()}
+    if names != {p.name for p in after.iterdir()}:
+        raise SystemExit("Different screenshots or downloads")
+    counts = Counter(Path(name).suffix for name in names)
+    if not all(counts[ext] for ext in (".pdf", ".csv", ".xlsx", ".png")):
+        raise SystemExit("Incomplete browser comparison")
+    worst = 0.0
+    pages = 0
+    maps = 0
+    for name in sorted(names):
+        a, b = before / name, after / name
+        if a.suffix == ".xlsx":
+            if sheet(a) != sheet(b):
+                raise SystemExit("Different Excel data, formulas, merges or number formats in " + name)
+        elif a.suffix == ".pdf":
+            left, right = document(a), document(b)
+            if left != right:
+                raise SystemExit("Different PDF text, bookmarks or map content in " + name)
+            maps += sum(map(len, left[-1]))
+            with TemporaryDirectory() as tmp:
+                old = render(a, Path(tmp) / "old")
+                new = render(b, Path(tmp) / "new")
+                if len(old) != len(new):
+                    raise SystemExit("Different page count in " + name)
+                for i, (x, y) in enumerate(zip(old, new)):
+                    with Image.open(x) as original, Image.open(y) as actual:
+                        if original.size != actual.size:
+                            raise SystemExit("Different page dimensions in " + name)
+                        diff = ImageChops.difference(original, actual)
+                        error = sum(ImageStat.Stat(diff).mean) / (3 * 255)
+                        worst = max(worst, error)
+                        pages += 1
+                        if error > 0.001:
+                            raise SystemExit(f"Mean channel difference {error:.4%} in {name}, page {i + 1}")
+        elif a.read_bytes() != b.read_bytes():
+            raise SystemExit("Different pixels or CSV bytes in " + name)
+    print("Matching browser outputs", dict(sorted(counts.items())))
+    print(f"{pages} PDF pages, {maps} original-resolution maps, max page mean channel difference {worst:.4%}")
 
 
 def main():
-    env = dict(os.environ, MEASURE_BROWSER="chromium", MEASURE_CHANNEL="chrome",
-               MEASURE_COMPARE_PIXELS="1", MEASURE_TEST_OFFLINE="full")
-    env.pop("MEASURE_TEST_URL", None)
-    if os.name == "nt":
-        raise SystemExit("Run the local pixel comparison on a Mac or Linux with Chrome.")
-    with TemporaryDirectory(prefix="screen-check-", dir=TARGET) as tmp:
-        folder = Path(tmp).resolve()
-        source = folder / "reference"
-        source.mkdir()
-        extract(source, web=True)
-        for directory in ("web/node_modules", "web/dist/atlas"):
-            target = source / directory
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.symlink_to((ROOT / directory).resolve(strict=True), target_is_directory=True)
-        local = source / "target"
-        wasm = local / "wasm32-wasip1/browser/measure-web.wasm"
-        wasm.parent.mkdir(parents=True)
-        shutil.copyfile(TARGET / "baseline/measure.wasm", wasm)
-        run(source, dict(env, CARGO_TARGET_DIR=str(local)), "build", "--", "--ui-only")
-
-        # Only the test driver is shared. The reference app has already
-        # been built from the pinned commit, including its original worker.
-        program = "web/tests/browser.mjs"
-        shutil.copyfile(ROOT / program, source / program)
-        before, after = folder / "before", folder / "after"
-        run(source, dict(env, MEASURE_COMPARE_OUTPUT=str(before),
-                         CARGO_TARGET_DIR=str(TARGET / "rust-reference-build")), "test:browser")
-        run(ROOT, dict(env, MEASURE_COMPARE_OUTPUT=str(after)), "test:browser")
-
-        names = {p.name for p in before.iterdir()}
-        if names != {p.name for p in after.iterdir()}:
-            raise SystemExit("Different screenshots or downloads")
-        counts = Counter(Path(name).suffix for name in names)
-        if not all(counts[ext] for ext in (".pdf", ".csv", ".xlsx", ".png")):
-            raise SystemExit("Incomplete browser comparison")
-        changed = [name for name in sorted(names) if contents(before / name) != contents(after / name)]
-        if changed:
-            audit = Path(mkdtemp(prefix="changed-screens-", dir=TARGET))
-            for name in changed:
-                shutil.copyfile(before / name, audit / ("rust-" + name))
-                shutil.copyfile(after / name, audit / ("blood-" + name))
-            raise SystemExit(f"Different content in {audit.name}: " + ", ".join(changed))
-        print("Identical captures and downloads", dict(sorted(counts.items())))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("reference", type=Path)
+    parser.add_argument("candidate", type=Path, nargs="?", default=ROOT / "web/dist")
+    parser.add_argument("--captures", action="store_true", help="Compare existing capture directories")
+    args = parser.parse_args()
+    if args.captures:
+        verify(args.reference, args.candidate)
+        return
+    with TemporaryDirectory(prefix="screen-check-", dir=ROOT / "target") as tmp:
+        before, after = Path(tmp) / "before", Path(tmp) / "after"
+        capture(args.reference, before)
+        capture(args.candidate, after)
+        verify(before, after)
 
 
 if __name__ == "__main__":

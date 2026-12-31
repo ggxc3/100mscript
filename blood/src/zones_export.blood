@@ -1,0 +1,261 @@
+namespace measure
+
+struct ZoneExport {
+    names:Labels, rows:Vec<LegacyRow>, order:Vec<LegacyChoice>, areas:Vec<LegacyArea>,
+    operators:Vec<LegacyOperator>, totals:LegacyReport, projection:Krovak
+}
+
+fn zone_export(ds:Dataset,c:Config,nr:u64) -> ZoneExport needs { Files,GeoMath } {
+    let names = Labels.default()
+    let rows = Vec.with_capacity<LegacyRow>(ds.samples.len())
+    for i in 0..ds.samples.len() {
+        if i%4096 == 0 && i != 0 && 8*i/ds.samples.len() != 8*(i-4096)/ds.samples.len() { Files.progress("Vyhodnotenie zón",80+(8*i/ds.samples.len()).to_u8()) }
+        let s = ds.samples[i]
+        let .Some(r) = ds.table.rows.get_view(s.index) else { continue }
+        let m = ds.table.maps[r.source]
+        let v = LegacyRow.default()
+        v.x = s.cell.x
+        v.y = s.cell.y
+        v.mcc = names.id(input_trim(r.raw(m[4])))
+        v.mnc = names.id(input_trim(r.raw(m[5])))
+        v.pci = names.id(input_trim(r.raw(m[3])))
+        v.channel = names.id(input_trim(r.raw(m[2])))
+        v.power = s.power
+        v.quality = s.quality
+        v.nr = yes(nr_flag(r.raw(nr)) == 2)
+        rows.push(v)
+    }
+    let custom = Vec.new<LegacyOperator>()
+    for op in c.custom_operators {
+        let v = LegacyOperator.default()
+        v.mcc = names.id(input_trim(op.mcc))
+        v.mnc = names.id(input_trim(op.mnc))
+        v.pci = names.id(input_trim(op.pci))
+        custom.push(v)
+    }
+    let labels = names.ranks()
+    let totals = LegacyReport.default()
+    totals.fill = yes(c.include_empty_zones)
+    totals.add_custom = yes(c.add_custom_operators)
+    totals.segments = yes(c.zone_mode == "segments")
+    totals.original = yes(c.zone_mode == "original")
+    totals.mobile = yes(c.mobile_mode_enabled)
+    zones(mut rows,labels,c.rsrp_threshold,c.sinr_threshold,mut totals)
+    let text = Vec.new<u8>()
+    let order = Vec.with_capacity<LegacyChoice>(totals.measured)
+    for i in 0..rows.len() {
+        let v = rows[i]
+        if v.count == 0 { continue }
+        let choice = LegacyChoice.default()
+        choice.index = i
+        choice.begin = text.len()
+        text.push_bytes(ds.samples[i].cell.label(c))
+        text.push(0)
+        text.push_bytes(names.name(v.mcc))
+        text.push(95)
+        text.push_bytes(names.name(v.mnc))
+        choice.end = text.len()
+        order.push(choice)
+    }
+    let operators = Vec.filled(totals.networks,LegacyOperator.default())
+    operators.append_cloned(custom)
+    let areas = Vec.new<LegacyArea>()
+    if totals.fill != 0 && totals.segments != 0 {
+        let keys = ds.points.keys()
+        keys.sort_unstable()
+        for k in keys { areas.push(LegacyArea { x:k.x,y:k.y,head:0 }) }
+    } else { areas = Vec.filled(std.num.min(order.len(),ds.points.len()),LegacyArea.default()) }
+    legacy_plan(rows,labels,text,mut order,mut areas,mut operators,mut totals)
+    areas.truncate(totals.sites)
+    operators.truncate(totals.networks+totals.extra)
+    ZoneExport { names,rows,order,areas,operators,totals,projection:krovak() }
+}
+
+fn ZoneExport.marker(d:ZoneExport, ds:Dataset, size:f64, area:LegacyArea, original:Option<MapXY>) -> LegacyMarker
+    needs { GeoMath } fails { Problem } {
+    let cell = ds.points.get(CellKey { x:area.x,y:area.y }) ?? fail Problem { message:"Chýba poloha zóny." }
+    let p = LegacyMarker.default()
+    p.cell_x = cell.x
+    p.cell_y = cell.y
+    if original is .Some(xy) { p.x = xy.x
+        p.y = xy.y }
+    legacy_marker(d.projection,d.totals,area,size,yes(original is .None),mut p)
+    p
+}
+
+fn ZoneExport.summarize(d:ZoneExport,c:Config,mut out:Summary) {
+    let t = d.totals
+    out.unique_zones = t.unique
+    out.unique_operators = d.operators.len()
+    out.total_zone_rows = t.measured+t.extra
+    out.generated_rows = t.generated
+    out.exported_rows = t.measured+t.generated
+    if out.exported_rows != 0 { out.exported_zones = d.areas.len() }
+    if t.unique == 0 || t.segments != 0 { return }
+    let b = LegacyBounds.default()
+    legacy_bounds(d.areas,c.zone_size_m,mut b)
+    out.min_x = .Some(b.x0)
+    out.max_x = .Some(b.x1)
+    out.min_y = .Some(b.y0)
+    out.max_y = .Some(b.y1)
+    out.range_x_m = .Some(b.width)
+    out.range_y_m = .Some(b.height)
+    out.theoretical_total_zones = .Some(b.cells)
+    out.coverage_percent = .Some(b.percentage)
+}
+
+fn ZoneExport.stats(d:ZoneExport,c:Config,mut out:Summary) -> Vec<u8> {
+    if d.operators.len() == 0 { return [10u8] }
+    let good = "RSRP >= ${raw_number(c.rsrp_threshold)}"
+    let bad = "RSRP < ${raw_number(c.rsrp_threshold)}"
+    if d.totals.quality != 0 {
+        good.push(" a SINR >= ${raw_number(c.sinr_threshold)}")
+        bad.push(" alebo SINR < ${raw_number(c.sinr_threshold)}")
+    }
+    if d.totals.mobile != 0 {
+        good.push(" a 5G NR = yes")
+        bad.push(" alebo 5G NR != yes")
+    }
+    let w = csv_writer()
+    w.line(["MNC","MCC",good,bad],false)
+    out.operator_stats = Vec.filled(d.operators.len(),OperatorStats { mcc:"",mnc:"",good:0,bad:0 })
+    for op in d.operators {
+        out.operator_stats[op.stat] = OperatorStats { mcc:integer_text(d.names.name(op.mcc)),mnc:integer_text(d.names.name(op.mnc)),
+            good:op.good,bad:op.bad }
+    }
+    for op in out.operator_stats { w.line([op.mnc.clone(),op.mcc.clone(),"${op.good}","${op.bad}"],false) }
+    w.data
+}
+
+fn zone_columns(t:Table,nr:u64) -> (Vec<str>,Vec<LegacyColumn>) {
+    let m = t.maps[0]
+    let names = Labels.default()
+    let all = Vec.new<u32>()
+    for s in t.columns { all.push(names.id(s)) }
+    let header = t.export_columns.clone()
+    let requested = Vec.new<u32>()
+    for s in header { requested.push(names.id(s)) }
+    let mapped = [m[4],m[5],m[3],m[6],m[7],m[0],m[1],nr]
+    let cols = Vec.filled(header.len()+1,LegacyColumn.default())
+    let n = legacy_columns(all,requested,mapped,mut cols)
+    cols.truncate(n)
+    if n > header.len() { header.push(t.columns[nr].clone()) }
+    let tokens = Vec.new<str>()
+    for name in header { tokens.push(col_key(name)) }
+    let suffix = Vec.filled(header.len(),0u64)
+    legacy_annotation_names(std.text.join(tokens,"|"),mut suffix)
+    for i in 0..header.len() {
+        if suffix[i] != 0 { header[i].push("_${suffix[i]}") }
+    }
+    header.push("Riadky_v_zone")
+    header.push("Frekvencie_v_zone")
+    (header,cols)
+}
+
+fn ZoneExport.measured(d:ZoneExport, ds:Dataset, c:Config, nr:u64, columns:[LegacyColumn],
+        mut writer:CsvWriter,mut map:Collector) needs { Files,GeoMath } fails { Problem } {
+    let m = ds.table.maps[0]
+    for i in 0..d.order.len() {
+        if i%1024 == 0 && i != 0 && 4*i/d.order.len() != 4*(i-1024)/d.order.len() { Files.progress("Export zón",90+(4*i/d.order.len()).to_u8()) }
+        let first = d.order[i].index
+        let s = ds.samples[first]
+        let .Some(r) = ds.table.rows.get_view(s.index) else { continue }
+        let v = d.rows[first]
+        let area = LegacyArea { x:v.x,y:v.y,head:0 }
+        let point = d.marker(ds,c.zone_size_m,area,.Some(s.xy))?
+        let mcc = integer_text(r.raw(m[4]))
+        let mnc = integer_text(r.raw(m[5]))
+        let pci = integer_text(r.raw(m[3]))
+        let power = std.text.fmt_f64_fixed_ties_even(v.power,2)
+        let sinr:Option<f64> = if std.f64.is_nan(v.quality) { .None } else { .Some(v.quality) }
+        let quality = if sinr is .Some(q) { std.text.fmt_f64_fixed_ties_even(q,2) } else { utf(input_trim(r.raw(m[7]))) }
+        let lat = if point.raw != 0 { integer_text(r.raw(m[0])) } else { coord_text(point.lat) }
+        let lon = if point.raw != 0 { integer_text(r.raw(m[1])) } else { coord_text(point.lon) }
+        let flag = if v.nr != 0 { "yes" } else { "no" }
+        if map.active {
+            let detail = MarkerDetail.default()
+            detail.samples = v.count
+            let n = std.num.parse_u64(pci) ?? 65536
+            if n < 65536 { detail.pci = .Some(n.to_u16()) }
+            if nr < ds.table.columns.len() { detail.nr = .Some(v.nr != 0) }
+            map.record(mcc,mnc,"",Marker { cell:s.cell,xy:MapXY { x:point.x,y:point.y },heading:ds.heading(s.index),detail,
+                reading:.Signal { rsrp:v.power,sinr,good:v.pass & 1 != 0 } })
+        }
+        let ids = ""
+        let j = first
+        for k in 0..v.count {
+            if k != 0 { ids.push(",") }
+            ids.push("${ds.table.rows[ds.samples[j].index].original}")
+            j = d.rows[j].next
+        }
+        let detail = "${utf(input_trim(r.raw(m[2])))} # Meraní: ${v.count}"
+        writer.zone(columns,r,[mcc,mnc,pci,power,quality,lat,lon,flag,ids,detail],false)
+    }
+}
+
+struct GapTemplate { row:u64, mcc:str, mnc:str, pci:str }
+
+fn ZoneExport.gaps(d:ZoneExport, ds:Dataset, c:Config, columns:[LegacyColumn],
+        mut writer:CsvWriter,mut map:Collector) needs { GeoMath } fails { Problem } {
+    let totals = d.totals
+    if totals.generated == 0 { return }
+    let power = "${totals.empty_power}"
+    let quality = "${totals.empty_quality}"
+    let emitted = 0u64
+    for manual in [false,true] {
+        let start = if manual { totals.networks } else { 0u64 }
+        let end = if manual { d.operators.len() } else { totals.networks }
+        if start == end { continue }
+        let comment = if totals.segments != 0 {
+            if manual { " # Prázdny úsek - vlastný operátor" } else { " # Prázdny úsek - automaticky vygenerovaný" }
+        } else {
+            if manual { " # Prázdna zóna - vlastný operátor" } else { " # Prázdna zóna - automaticky vygenerovaná" }
+        }
+        let templates = Vec.new<GapTemplate>()
+        for op in d.operators[start..end] {
+            let row = ds.samples[op.template].index
+            let pci = if manual { integer_text(d.names.name(op.pci)) }
+                else { integer_text(ds.table.rows[row].raw(ds.table.maps[0][3])) }
+            templates.push(GapTemplate { row,mcc:integer_text(d.names.name(op.mcc)),mnc:integer_text(d.names.name(op.mnc)),pci })
+        }
+        let mask = Vec.filled(templates.len(),0u8)
+        for i in 0..d.areas.len() {
+            legacy_gaps(d.areas[i..i+1],d.order,templates.len(),yes(manual),mut mask)
+            if std.bytes.find_byte_opt(mask,1) is .None { continue }
+            let site = d.areas[i]
+            let point = d.marker(ds,c.zone_size_m,site,.None)?
+            let lat = coord_text(point.lat)
+            let lon = coord_text(point.lon)
+            for k in 0..templates.len() {
+                if mask[k] == 0 { continue }
+                let t = templates[k]
+                map.record(t.mcc,t.mnc,"",Marker { cell:CellKey { x:site.x,y:site.y },xy:MapXY { x:point.x,y:point.y },
+                    reading:.Generated,heading:Heading.default(),detail:MarkerDetail.default() })
+                writer.zone(columns,ds.table.rows[t.row],
+                    [t.mcc.clone(),t.mnc.clone(),t.pci.clone(),power.clone(),quality.clone(),lat.clone(),lon.clone(),"no","",comment.clone()],true)
+                emitted += 1
+            }
+        }
+    }
+    require(emitted == totals.generated,"Nesúhlasí počet riadkov prázdnych zón.")?
+    if totals.extra != 0 { writer.data.push(10) }
+}
+
+fn save_zones(ds:Dataset,c:Config,synced:u64,mut out:Summary,mut map:Collector) -> Vec<Vec<u8>>
+        needs { Files,GeoMath } fails { Problem } {
+    let nr = if synced != NO_COLUMN { synced } else {
+        find_name(ds.table.columns,[c.mobile_nr_column_name.clone(),"5G NR","NR"])
+    }
+    let d = zone_export(ds,c,nr)
+    let (header,columns) = zone_columns(ds.table,nr)
+    Files.progress("Export zón",90)
+    let w = csv_writer()
+    w.line(header,true)
+    d.measured(ds,c,nr,columns,mut w,mut map)?
+    if d.totals.fill != 0 { Files.progress("Export zón",94) }
+    d.gaps(ds,c,columns,mut w,mut map)?
+    d.summarize(c,mut out)
+    Files.progress("Export štatistík",97)
+    let stats = d.stats(c,mut out)
+    [w.data,stats]
+}

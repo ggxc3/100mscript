@@ -1,0 +1,113 @@
+namespace measure
+
+// Resolve Europe/Bratislava identically on Windows, macOS and offline web
+// clients, regardless of the host's timezone or bundled tzdata version.
+struct Calendar {
+    zone: time.TimeZone
+    wall: i64 = std.i64.MIN
+    utc_base: i64 = 0
+}
+
+fn calendar() -> Calendar {
+    let tz = std.enc.base64_decode_vec(BRATISLAVA_TZIF,.Standard) ?? Vec.new<u8>()
+    Calendar { zone: time.TimeZone.parse(tz) ?? time.TimeZone.utc() }
+}
+
+fn civil_second(c: WallClock) -> i64 {
+    if c.month < 1 || c.month > 12 || c.day < 1 || c.day > 31 ||
+        c.hour < 0 || c.hour >= 24 || c.minute < 0 || c.minute >= 60 || c.second < 0 || c.second >= 60 { return std.i64.MIN }
+    let d = std.time.date(c.year.to_i32(),std.time.Month(c.month.to_u8()),std.time.Day(c.day.to_u8())) ?? return std.i64.MIN
+    std.time.days_from_civil(d)*86400 + c.hour.to_i64()*3600 + c.minute.to_i64()*60 + c.second.to_i64()
+}
+
+fn resolve_clock(mut cal: Calendar, c: WallClock) -> i64 {
+    let wall = civil_second(c)
+    if wall == std.i64.MIN { return wall }
+    if wall != cal.wall {
+        // Preserve the later instant on repeated hours and shift gaps forward.
+        let offset = match cal.zone.resolve_local(wall) {
+            .Unique(x) => x.offset_secs,
+            .Ambiguous { later, .. } => later.offset_secs,
+            .Gap { before, .. } => before.offset_secs,
+        }
+        cal.wall = wall
+        cal.utc_base = (wall - offset.to_i64()) * 1000
+    }
+    cal.utc_base + c.ms.to_i64()
+}
+
+fn local_ms(mut cal: Calendar, day: [u8], clock: [u8]) -> i64 {
+    let c = WallClock.default()
+    if parse_clock(day,clock,mut c) == 0 { return std.i64.MIN }
+    resolve_clock(mut cal,c)
+}
+
+fn date_time(mut cal: Calendar, raw: [u8]) -> i64 {
+    let s = input_trim(raw)
+    if s.len() == 0 { return std.i64.MIN }
+    if s.len() >= 16 {
+        let iso = utf(s)
+        if iso.byte(10) == 32 { iso = "${iso[..10]}T${iso[11..]}" }
+        if (try std.time.parse_rfc3339(iso)) is .Ok(t) { return std.i64.div_floor(t.ns,1000000) }
+    }
+    let c = WallClock.default()
+    if split_clock(s,mut c) == 0 { return std.i64.MIN }
+    resolve_clock(mut cal,c)
+}
+
+fn instant(mut cal: Calendar, raw: [u8]) -> i64 {
+    let t = numeric_time(raw)
+    if t != std.i64.MIN { t } else { date_time(mut cal,raw) }
+}
+
+fn windows(list: [TimeWindow]) -> Vec<Interval> fails { Problem } {
+    let spans = Vec.new<Interval>()
+    if list.len() == 0 { return spans }
+    let cal = calendar()
+    for w in list {
+        let start = date_time(mut cal,w.start)
+        if start == std.i64.MIN { fail Problem { message:"Neplatný začiatok intervalu „${w.start}“" } }
+        let t = date_time(mut cal,w.end)
+        if t == std.i64.MIN { fail Problem { message:"Neplatný koniec intervalu „${w.end}“" } }
+        let end = window_end(w.end,t)
+        require(end >= start,"Koniec intervalu musí byť po začiatku.")?
+        spans.push(Interval { start,end })
+    }
+    spans
+}
+
+fn two_digits(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+fn local_fields(cal: Calendar, ms: i64, unambiguous: bool) -> (str,str) fails { Problem } {
+    let sec = std.i64.div_floor(ms,1000)
+    require(sec >= -377705116800 && sec <= 253402207199,"Čas merania je mimo rozsahu.")?
+    let offset = cal.zone.offset_at(sec).offset_secs.to_i64()
+    let wall = sec+offset
+    let day = std.i64.div_floor(wall,86400)
+    let date = std.time.civil_from_days(day)
+    let d = two_digits(date.day.to_i64())
+    let m = two_digits(date.month.to_i64())
+    let rem = wall-day*86400
+    let frac = ms-sec*1000+1000
+    let millis = "$frac"
+    let clock = "${two_digits(rem/3600)}:${two_digits(rem/60%60)}:${two_digits(rem%60)}.${millis[1..]}"
+    if unambiguous && cal.zone.resolve_local(wall) is .Ambiguous { .. } {
+        clock.push("+${two_digits(offset/3600)}:${two_digits(offset/60%60)}")
+        return (std.time.format_date(date),clock)
+    }
+    ("$d.$m.${date.year}",clock)
+}
+
+test "fold and gap use the later instant and preserve milliseconds" {
+    let c = calendar()
+    let later = date_time(mut c,"2026-10-25T02:12:30.128+01:00")
+    let earlier = date_time(mut c,"2026-10-25T02:12:30.128+02:00")
+    assert later-earlier == 3600000
+    assert local_ms(mut c,"25.10.2026","02:12:30,128987654") == later
+    assert local_ms(mut c,"29.3.2026","02:12:30.128") == date_time(mut c,"2026-03-29T01:12:30.128Z")
+    let (a,t) = local_fields(c,earlier,true)?
+    assert a == "2026-10-25" && t == "02:12:30.128+02:00"
+    let (b,u) = local_fields(c,later,false)?
+    assert b == "25.10.2026" && u == "02:12:30.128"
+    assert date_time(mut c,"29.2.2026 10:11") == std.i64.MIN
+}

@@ -17,18 +17,17 @@ fn display_id(raw: [u8]) -> u32 {
     id
 }
 
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct PlotPoint {
     x: f64, y: f64, lon: f64, lat: f64, frequency: f64,
     power: f32, quality: f32, mcc: u32, mnc: u32, pci: u32
 }
 
-@export("measure_observation")
-pub fn observation(text: [u8], ends: [u16], wide: [u32], columns: [u64], params: Krovak, mut p: PlotPoint) -> u8 {
+pub fn observation(text: [u8], ends: [u16], wide: [u32], columns: [u64], params: Krovak, mut p: PlotPoint) -> u8 needs { GeoMath } {
     p.lon = value(field(text,ends,wide,columns[1]))
     p.lat = value(field(text,ends,wide,columns[0]))
     if !(std.f64.abs(p.lon) <= 180.0 && std.f64.abs(p.lat) <= 90.0) || (p.lon == 0.0 && p.lat == 0.0) { return 0 }
-    let xy = provide { GeoMath } { sjtsk(params,p.lon,p.lat) }
+    let xy = sjtsk(params,p.lon,p.lat)
     if !std.f64.is_finite(xy.0) || !std.f64.is_finite(xy.1) { return 0 }
     p.x = xy.0
     p.y = xy.1
@@ -41,7 +40,6 @@ pub fn observation(text: [u8], ends: [u16], wide: [u32], columns: [u64], params:
     1
 }
 
-@export("measure_square")
 pub fn square(x: i64, y: i64, size: f64, mut out: [f64]) {
     let east = x.to_f64()*size
     let north = y.to_f64()*size
@@ -55,14 +53,13 @@ pub fn square(x: i64, y: i64, size: f64, mut out: [f64]) {
     out[7] = north+size
 }
 
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct ChannelReading {
     power: f64, samples: u64, count: u64, center: u64, bandwidth: u64
 }
 
 // The angle comes from the first channel at maximum power. The CSV still
 // contains all channels and the map also keeps their full list for detail.
-@export("measure_add_channel")
 pub fn add_channel(mut summary: ChannelReading, power: f64, samples: u64, center: u8, bandwidth: u8) -> u8 {
     let replace = summary.count == 0 || power > summary.power
     if replace { summary.power = power }

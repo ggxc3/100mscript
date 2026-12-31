@@ -1,0 +1,182 @@
+namespace measure
+
+const INDICATION:str = "NR z LTE"
+const SURVEY_CHUNK:u64 = 4096
+
+struct Winner { stamp:Stamp, data:RadioRow, pci:Option<u16>, hz:f64, extra:Vec<f64> }
+
+struct Survey {
+    profile:Profile, paths:Vec<str>, sites:Map<CellKey,Site>, keys:Vec<CellKey>, operators:Vec<u32>,
+    winners:Map<SiteKey,Winner>, sources:Vec<Vec<str>>
+}
+
+fn network_key(k:CellKey,operator:u32) -> SiteKey {
+    SiteKey { x:k.x,y:k.y,network:operator }
+}
+
+fn configured_networks(c:Config) -> Set<u32> fails { Problem } {
+    let labels = Names.default()
+    if c.add_custom_operators {
+        for v in c.custom_operators { let _ = labels.add(v.mcc)
+            let _ = labels.add(v.mnc) }
+    }
+    let ids = Vec.filled(4+labels.ends.len()/2,0u32)
+    let code = coverage_operators(labels.data,labels.ends,mut ids)
+    require(code != -1,"Neplatné MCC")?
+    require(code != -2,"Neplatné MNC")?
+    require(code == 0,"Neplatný kód operátora.")?
+    let result = Set.new<u32>()
+    for id in ids { let _ = result.insert(id) }
+    result
+}
+
+fn survey_sources(b:Batch) -> Vec<Vec<str>> {
+    let result = Vec.new<Vec<str>>()
+    for i in 0..b.columns.len() {
+        let titles = Vec.new<str>()
+        let cols = b.ds.table.schemas[i].columns
+        for key in [6u64,7u64,2u64] {
+            let at = b.columns[i].mapping[key]
+            titles.push(if at < cols.len() { cols[at].clone() } else { "" })
+        }
+        result.push(move titles)
+    }
+    result
+}
+
+fn survey(c:Config,move p:Profile,paths:[str],move b:Batch,move sites:Map<CellKey,Site>,aux:[Survey]) -> Survey
+        fails { Problem } {
+    let operators = configured_networks(c)?
+    let columns = Vec.new<u64>()
+    for col in b.columns { for k in 13..27 { columns.push(col.ids[k]) } }
+    let slots = [0u64;12]
+    let width = 0u64
+    let active = extra_plan(p.tech,mut columns,mut slots,mut width)
+    let index = CoverageIndex { p:p.limits,width:active }
+    let capacity = std.num.min(b.ds.samples.len(),SURVEY_CHUNK)
+    let rows = Vec.filled(capacity,RadioRow.default())
+    let extras = Vec.filled(capacity*active,std.f64.NAN)
+    let groups = 0u64
+    let start = 0u64
+    while start < b.ds.samples.len() {
+        let count = std.num.min(capacity,b.ds.samples.len()-start)
+        for i in 0..count {
+            let s = b.ds.samples[start+i]
+            let d = b.data[s.datum]
+            if active != 0 {
+                let r = b.ds.table.rows[s.index]
+                let at = r.source*14
+                extra_channels(r.text,r.ends,r.wide,columns[at..at+active],mut extras[i*active..(i+1)*active])
+            }
+            let v = RadioRow.default()
+            v.x = s.cell.x
+            v.y = s.cell.y
+            v.network = d.network
+            if d.pci is .Some(pci) { v.pci = pci.to_u32()+1 }
+            v.frequency = d.frequency
+            v.power = s.power
+            v.quality = s.quality
+            v.nr = yes(d.nr)
+            v.sample = start+i
+            if aux.len() > 0 && aux[0].winners.get_view(network_key(s.cell,d.network)) is .Some(previous) {
+                v.indication = previous.data.indication
+                v.flag = previous.data.flag
+            }
+            rows[i] = v
+        }
+        groups = coverage_push(mut index,rows[..count],extras[..count*active])
+        start += count
+    }
+    require(coverage_decide(mut index,0,groups) != 0,"Neplatný priemer meraní.")?
+    let winners = Map.new<SiteKey,Winner>()
+    let cal = calendar()
+    start = 0
+    while start < groups {
+        let count = coverage_emit(index,start,mut rows,mut extras)
+        for i in 0..count {
+            let v = rows[i]
+            let s = b.ds.samples[v.sample]
+            let d = b.data[s.datum]
+            let _ = operators.insert(d.network)
+            let extra = Vec.filled(width,std.f64.NAN)
+            for k in 0..active { extra[slots[k]] = extras[i*active+k] }
+            winners.insert(network_key(s.cell,d.network),Winner { stamp:b.stamp(s,mut cal),data:v,pci:d.pci,hz:d.hz,extra })
+        }
+        start += capacity
+    }
+    let network_ids = operators.items()
+    network_ids.sort_unstable()
+    let keys = sites.keys()
+    keys.sort_unstable()
+    Survey { profile:p,paths:paths.to_vec(),sites,keys,operators:network_ids,winners,sources:survey_sources(b) }
+}
+
+fn Survey.select(s:Survey,key:CellKey,indication:bool,mut rows:Vec<RadioRow>) -> Selection {
+    rows.clear()
+    for op in s.operators {
+        if s.winners.get_view(network_key(key,op)) is .Some(w) { rows.push(w.data) }
+    }
+    let selected = Selection.default()
+    selection(rows,yes(indication),mut selected)
+    selected
+}
+
+fn coverage_totals(t:Totals,label:str) -> CoverageTotals {
+    let v = CoverageTotals { technology:label.clone(),zones:t.zones,missing:t.missing,outside:t.outside,inside:t.inside,
+        residents:t.people,residents_outside:t.outside_people,residents_inside:t.inside_people,
+        outside_percent:t.pct_out,inside_percent:t.pct_in,residents_outside_percent:.None,residents_inside_percent:.None }
+    if t.people != 0 {
+        v.residents_outside_percent = .Some(t.pct_out_people)
+        v.residents_inside_percent = .Some(t.pct_in_people)
+    }
+    v
+}
+
+fn Survey.stats(s:Survey,indication:bool,grid:Grid,mut out:Summary) {
+    let label = if indication { INDICATION } else { tech_label(s.profile.tech) }
+    let n = s.operators.len()
+    let towns = Map.new<str,u64>()
+    let totals = Vec.filled(n+1,Totals.default())
+    let flags = Vec.new<u8>()
+    let population = Vec.new<u64>()
+    let codes = Vec.new<u64>()
+    for i in 0..s.keys.len() {
+        let k = s.keys[i]
+        let .Some(site) = s.sites.get_view(k) else { continue }
+        if site.cell is .Some(cell) {
+            let code = grid.labels[cell.metadata.to_u64()][1]
+            let index = towns.lookup_str(code) ?? towns.len()
+            if index == towns.len() { towns.insert(code.clone(),index)
+                totals.push(Totals.default()) }
+            codes.push(index)
+            population.push(cell.residents.to_u64())
+        } else {
+            codes.push(NO_COLUMN)
+            population.push(0)
+        }
+        for op in s.operators {
+            if s.winners.get_view(network_key(k,op)) is .Some(w) {
+                flags.push(w.data.pass | 4 | (w.data.indication << 3))
+            } else { flags.push(0) }
+        }
+        if codes.len() != SURVEY_CHUNK && i+1 != s.keys.len() { continue }
+        statistics(n,yes(indication),codes,population,flags,mut totals)
+        flags.clear()
+        population.clear()
+        codes.clear()
+    }
+    statistics_finish(mut totals)
+    for i in 0..n {
+        let op = s.operators[i]
+        out.coverage_stats.push(CoverageStats { mcc:(op/1000).to_u16(),mnc:(op%1000).to_u16(),
+            totals:coverage_totals(totals[i],label) })
+    }
+    out.overall_coverage.push(coverage_totals(totals[n],label))
+    if towns.len() == 0 || (towns.len() == 1 && towns.contains_str("")) { return }
+    let names = towns.keys()
+    names.sort_unstable()
+    for code in names {
+        let i = towns.get_str(code) ?? continue
+        out.municipal_coverage.push(MunicipalCoverage { code:code.clone(),totals:coverage_totals(totals[n+1+i],label) })
+    }
+}

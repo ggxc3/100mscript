@@ -1,0 +1,232 @@
+namespace measure
+
+fn unique_paths(paths: [str], fallback: str) -> Vec<str> {
+    let v = Vec.new<str>()
+    let seen = Set.new<str>()
+    for path in paths {
+        let p = trimmed(path)
+        if p.len() != 0 && seen.insert(p.clone()) { v.push(move p) }
+    }
+    if v.len() == 0 && input_trim(fallback).len() > 0 { v.push(trimmed(fallback)) }
+    v
+}
+
+fn rules_for(c: Config) -> Vec<str> {
+    if c.filter_paths is .Some(paths) { return unique_paths(paths,"") }
+    if task_of(c) != JOB_FREQUENCIES { return [] }
+    let names = Vec.new<str>()
+    if c.frequency_lte_filter_paths is .Some(paths) { names.append_cloned(paths) }
+    if c.frequency_5g_filter_paths is .Some(paths) { names.append_cloned(paths) }
+    unique_paths(names,"")
+}
+
+@derive(std.Json)
+struct FilterCondition { field: str, lo: f64, hi: f64 }
+@derive(std.Json)
+struct Rule { name: str, groups: Vec<Vec<FilterCondition>>, set: Map<str,Vec<f64>> }
+
+fn parse_filter(path: str, data: [u8]) -> Rule fails { Problem } {
+    let terms = Vec.filled(64,FilterTerm.default())
+    let n = filter_terms(data,mut terms)
+    if n > 64 {
+        terms = Vec.filled(n.to_u64(),FilterTerm.default())
+        n = filter_terms(data,mut terms)
+    }
+    if n <= 0 {
+        let f = terms[0]
+        let message = match n {
+            -1 => "Chýbajú podmienky filtra",
+            -2 => "Neplatný filter. Skontroluj názvy polí a číselné hodnoty.",
+            -3 => "Nadbytočná zátvorka filtra",
+            -4 => "Neuzavretá zátvorka filtra",
+            -5 => "Neplatná hodnota priradenia",
+            -6 => "Neplatný začiatok rozsahu",
+            -7 => "Neplatný koniec rozsahu",
+            -8 => "Neplatná podmienka poľa ${utf(data[f.first..f.end])}",
+            -10 => "Vo filtri sú podmienky mimo skupín v zátvorkách.",
+            _ => "Neplatný filter",
+        }
+        fail Problem { message }
+    }
+    let groups = Vec.new<Vec<FilterCondition>>()
+    let set = Map.new<str,Vec<f64>>()
+    for t in terms[..n.to_u64()] {
+        let field = utf(data[t.first..t.end])
+        if t.group == 0 {
+            let at = set.ensure_str(field,[])
+            if !set.values_view()[at].contains(t.low) { set.push_at(at,t.low) }
+        } else {
+            if t.group > groups.len() { groups.push([]) }
+            groups[t.group-1].push(FilterCondition { field, lo:t.low, hi:t.high })
+        }
+    }
+    let name = std.path.file_name(path) ?? ""
+    Rule { name, groups, set }
+}
+
+fn inspect_filter(path: str) -> Rule needs { Files } fails { Problem } {
+    let bytes = read_file(path,std.u64.MAX)?
+    let text = decode_block(move bytes,4)?
+    parse_filter(path,text)?
+}
+
+fn load_rules(paths: [str]) -> Vec<Rule> needs { Files } fails { Problem } {
+    let result = Vec.new<Rule>()
+    for path in paths {
+        let rule = inspect_filter(path) catch { p => fail message_at(path,p) }
+        result.push(move rule)
+    }
+    result.sort_by { a,b => a.name.cmp(b.name) }
+    result
+}
+
+@derive(std.Default)
+struct Rules {
+    sets: Vec<Map<u64,Vec<f64>>>, tests: Vec<Predicate>,
+    assignments: Vec<Assignment>, source_hz: Vec<u64>
+}
+
+fn source_frequencies(t: Table) -> Vec<u64> {
+    let ids = Vec.new<u64>()
+    for i in 0..t.schemas.len() {
+        let labels = packed(t.columns)
+        for col in t.schemas[i].columns { let _ = labels.add(col) }
+        let mapping: [u64] = if i < t.maps.len() { t.maps[i][..] } else { labels.ends[..0] }
+        ids.push(source_hz(labels.data,labels.ends,t.columns.len(),mapping))
+    }
+    ids
+}
+
+fn resolve_rules(t: Table, rules: [Rule], source: u64) -> Rules fails { Problem } {
+    let result = Rules.default()
+    if rules.len() == 0 { return result }
+    let physical = source != NO_COLUMN
+    let labels = if physical { packed(t.schemas[source].columns) } else { packed(t.columns) }
+    let width = labels.ends.len()
+    if physical { for name in t.columns { let _ = labels.add(name) } }
+    let config = FilterColumns { width, global_width:labels.ends.len()-width, physical:yes(physical), multiple:yes(t.schemas.len()>1) }
+    let from = if physical { source } else { 0u64 }
+    for i in 0..rules.len() {
+        result.sets.push(Map.new<u64,Vec<f64>>())
+        for g in rules[i].groups {
+            for cond in g {
+                let col = labels.add(cond.field)
+                result.tests.push(Predicate { rule:i, count:g.len(), column:col, low:cond.lo, high:cond.hi, kind:0 })
+            }
+        }
+        let keys = rules[i].set.keys()
+        keys.sort_unstable()
+        for name in keys {
+            let id = labels.add(name)
+            if rules[i].set.get_view(name) is .Some(values) {
+                for expected in values { result.assignments.push(Assignment { rule:i,column:id,expected }) }
+            }
+        }
+    }
+    let mapping: [u64] = if from < t.maps.len() { t.maps[from][..] } else { labels.ends[..0] }
+    let bad = bind_filters(labels.data,labels.ends,config,mapping,mut result.tests,mut result.assignments)
+    if bad != 0 {
+        let item = result.tests[bad-1]
+        fail Problem { message:"Filter ${rules[item.rule].name} potrebuje stĺpec ${labels.name(item.column)}" }
+    }
+    for cond in result.tests {
+        if cond.kind == 2 { result.source_hz = source_frequencies(t)
+            break }
+    }
+    result.assignments.retain { a => a.column != NO_COLUMN }
+    for a in result.assignments { result.sets[a.rule].push_entry(a.column,a.expected) }
+    result
+}
+
+fn Rules.choose(r: Rules, row: Row, hz: f64) -> u64 {
+    let col = if row.source < r.source_hz.len() { r.source_hz[row.source] } else { NO_COLUMN }
+    select_rule(row.text,row.ends,row.wide,r.tests,hz,col)
+}
+
+fn combinations(set: Map<u64,Vec<f64>>, columns: [str]) -> Vec<Vec<Edit>> fails { Problem } {
+    if set.len() == 0 { return [[]] }
+    let keys = set.keys()
+    keys.sort_unstable()
+    let names = Names.default()
+    let sizes = Vec.new<u64>()
+    let actions = Vec.new<Edit>()
+    for i in keys {
+        let _ = names.add(columns[i])
+        if set.get_view(i) is .Some(list) {
+            sizes.push(list.len())
+            for x in list { actions.push(Edit { index:i, text:raw_number(x) }) }
+        }
+    }
+    let ids = Vec.filled(16,0u64)
+    let n = filter_combinations(names.data,names.ends,sizes,mut ids)
+    if n > ids.len() {
+        require(n <= 16777216,"Príliš veľa kombinácií filtra.")?
+        ids = Vec.filled(n,0u64)
+        let _ = filter_combinations(names.data,names.ends,sizes,mut ids)
+    }
+    let groups = Vec.new<Vec<Edit>>()
+    let at = 0u64
+    while at < n {
+        let edits = Vec.with_capacity<Edit>(keys.len())
+        for i in ids[at..at+keys.len()] { edits.push(actions[i].clone()) }
+        groups.push(move edits)
+        at += keys.len()
+    }
+    groups
+}
+
+fn apply_rules(mut t: Table, rules: [Rule], keep: bool) fails { Problem } {
+    if rules.len() == 0 { return }
+    let labels = packed(t.columns)
+    let width = t.columns.len()
+    for rule in rules {
+        let keys = rule.set.keys()
+        keys.sort_unstable()
+        for name in keys { let _ = labels.add(name) }
+    }
+    let append = Vec.filled(labels.ends.len()-width,0u8)
+    let map: [u64] = if t.maps.len() != 0 { t.maps[0][..] } else { labels.ends[..0] }
+    filter_columns(labels.data,labels.ends,width,map,mut append)
+    for i in 0..append.len() { if append[i] != 0 { t.columns.push(labels.name(width+i)) } }
+    let bound = resolve_rules(t,rules,NO_COLUMN)?
+    let edits = Vec.new<Vec<Vec<Edit>>>()
+    for set in bound.sets { edits.push(combinations(set,t.columns)?) }
+    let result = Vec.with_capacity<Row>(t.rows.len())
+    let rows = std.mem.replace(mut t.rows,Vec.new<Row>())
+    for row in move rows {
+        let selected = bound.choose(row,0.0)
+        if selected != 0 {
+            if keep { result.push(row.clone()) }
+            let count = edits[selected-1].len()
+            for i in 0..count {
+                if i+1 == count { row.edit(edits[selected-1][i]) }
+                else {
+                    let duplicate = row.clone()
+                    duplicate.edit(edits[selected-1][i])
+                    result.push(move duplicate)
+                }
+            }
+        }
+        result.push(move row)
+    }
+    t.rows = move result
+}
+
+test "only explicit legacy frequency filter paths may be inherited" {
+    let c = Config { frequency_mode_enabled:true, frequency_lte_filter_paths:.Some(["mine.txt"]),
+        frequency_5g_filter_paths:.Some(["mine.txt","b.txt"]) }
+    assert rules_for(c).len() == 2
+    c.filter_paths = .Some([])
+    assert rules_for(c).len() == 0
+}
+
+test "TXT assignment combinations preserve source data and file order" {
+    let f = parse_filter("path/test.txt",r#""MCC"=231 AND "MNC"=2 AND "MNC"=3; ("Frequency"=500-900)"#)?
+    assert f.name == "test.txt" && f.groups.len() == 1
+    let t = Table.default()
+    t.columns = ["MCC","MNC","Frequency"]
+    t.rows.push(record("21700",[1u32,2,5],4,5,0))
+    apply_rules(mut t,[f],true)?
+    assert t.rows.len() == 3 && t.rows[0].get(0) == "2"
+    assert t.rows[1].get(0) == "231" && t.rows[1].get(1) == "2" && t.rows[2].get(1) == "3"
+}

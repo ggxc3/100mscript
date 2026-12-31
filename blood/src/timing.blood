@@ -2,9 +2,9 @@ namespace measure
 
 // IANA offset transitions are resolved by the calendar adapter. A missing
 // instant is represented by i64.MIN, outside all accepted input ranges.
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct Interval { start: i64, end: i64 }
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct DistanceTime { time: i64, distance: f64 }
 
 fn digits(s: [u8], start: u64, end: u64) -> i32 {
@@ -18,10 +18,9 @@ fn digits(s: [u8], start: u64, end: u64) -> i32 {
     n
 }
 
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct WallClock { year: i16, month: i8, day: i8, hour: i8, minute: i8, second: i8, ms: i32 }
 
-@export("measure_time_fields")
 pub fn time_fields(data: [u8], ends: [u64], mut ids: [u64]) {
     let keys = col_keys(data,ends)
     ids[0] = col_index(keys,"date")
@@ -31,7 +30,6 @@ pub fn time_fields(data: [u8], ends: [u64], mut ids: [u64]) {
 
 // Device dates are dd.mm.yyyy or yyyy-mm-dd. Validate all components
 // before attempting to interpret the local clock instead of the UTC field.
-@export("measure_date")
 pub fn parse_date(raw: [u8], mut clock: WallClock) -> u8 {
     let s = input_trim(raw)
     if s.len() < 8 || s.len() > 10 { return 0 }
@@ -58,7 +56,6 @@ pub fn parse_date(raw: [u8], mut clock: WallClock) -> u8 {
     1
 }
 
-@export("measure_local_clock")
 pub fn parse_clock(date: [u8], time: [u8], mut clock: WallClock) -> u8 {
     if parse_date(date,mut clock) == 0 { return 0 }
     let s = input_trim(time)
@@ -91,7 +88,6 @@ pub fn parse_clock(date: [u8], time: [u8], mut clock: WallClock) -> u8 {
 }
 
 // Called only after the ISO parser has checked for an explicit UTC offset.
-@export("measure_split_clock")
 pub fn split_clock(data: [u8], mut clock: WallClock) -> u8 {
     let s = input_trim(data)
     for i in 0..s.len() {
@@ -100,7 +96,6 @@ pub fn split_clock(data: [u8], mut clock: WallClock) -> u8 {
     0
 }
 
-@export("measure_utc")
 pub fn numeric_time(data: [u8]) -> i64 {
     let n = decimal(input_trim(data))
     let a = std.f64.abs(n)
@@ -110,7 +105,6 @@ pub fn numeric_time(data: [u8]) -> i64 {
 
 // The interval editor selects the full final second unless the clock
 // explicitly supplies a fraction. Dots in the Slovak date are not fractions.
-@export("measure_window_end")
 pub fn window_end(raw: [u8], t: i64) -> i64 {
     let i = raw.len()
     while i != 0 {
@@ -121,12 +115,11 @@ pub fn window_end(raw: [u8], t: i64) -> i64 {
     t+999
 }
 
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct TimeOrder { time: i64, index: u64 }
 
 // Stable ordering preserves acquisition order within a millisecond and
 // keeps rows without a timestamp at the end in their original order.
-@export("measure_chronology")
 pub fn chronology(mut rows: [TimeOrder]) {
     std.sort.sort_by_key(mut rows) { r => r.time }
 }
@@ -159,13 +152,12 @@ fn segment(distance: f64, size: f64) -> i64 {
     n.to_i64()
 }
 
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct CutZone { x: i64, y: i64, blocked: u8 }
 
 // Mark only existing segment keys, including interpolated gaps in the
 // recording. Reversals inside one interval can extend either endpoint.
 // Each call adds the current drive's exclusions to those already recorded.
-@export("measure_clip")
 pub fn clip(mut points: [DistanceTime], windows: [Interval], size: f64, mut zones: [CutZone]) {
     if points.len() == 0 { return }
     std.sort.sort_by_key(mut points) { p => p.time }
@@ -201,14 +193,13 @@ pub fn clip(mut points: [DistanceTime], windows: [Interval], size: f64, mut zone
     }
 }
 
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct TimedCell { x: i64, y: i64, time: i64 }
 @derive(Copy, Eq, Hash)
 struct CutKey { x: i64, y: i64 }
 
 // A grid cell disappears only when the last sample is removed. Untimed
 // observations stay visible even when another sample in the cell was cut.
-@export("measure_cut_cells")
 pub fn cut_cells(rows: [TimedCell], windows: [Interval], mut mask: [u8]) -> u64 {
     let cells = Map.new<CutKey,u8>()
     let lost = 0u64
@@ -230,7 +221,6 @@ pub fn cut_cells(rows: [TimedCell], windows: [Interval], mut mask: [u8]) -> u64 
     lost
 }
 
-@export("measure_in_window")
 pub fn in_window(windows: [Interval], t: i64) -> u8 {
     for w in windows {
         if t >= w.start && t <= w.end { return 1 }
@@ -238,7 +228,7 @@ pub fn in_window(windows: [Interval], t: i64) -> u8 {
     0
 }
 
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct Fix { x: f64, y: f64, time: i64, east: f32, north: f32 }
 
 @derive(Copy)
@@ -263,32 +253,29 @@ fn crosses(cuts: [Interval], a: i64, b: i64, same: bool) -> bool {
     false
 }
 
-@export("measure_orient")
-pub fn orient(mut points: [Fix], cuts: [Interval]) {
+pub fn orient(mut points: [Fix], cuts: [Interval]) needs { GeoMath } {
     if points.len() == 0 { return }
-    provide { GeoMath } {
-        let start = 0u64
-        let now = points[0]
-        let incoming = Bearing {}
-        for i in 1..=points.len() {
-            let at_end = i == points.len()
-            let next = if at_end { now } else { points[i] }
-            let same = next.x == now.x && next.y == now.y
-            let split = at_end || crosses(cuts, now.time, next.time, same)
-            if !split && same {
-                if next.time != std.i64.MIN { now.time = next.time }
-                continue
-            }
-            let outgoing = if split { Bearing {} } else { unit(next.x - now.x, next.y - now.y) }
-            let v = tangent(incoming, outgoing)
-            for j in start..i {
-                points[j].east = v.east
-                points[j].north = v.north
-            }
-            incoming = outgoing
-            now = next
-            start = i
+    let start = 0u64
+    let now = points[0]
+    let incoming = Bearing {}
+    for i in 1..=points.len() {
+        let at_end = i == points.len()
+        let next = if at_end { now } else { points[i] }
+        let same = next.x == now.x && next.y == now.y
+        let split = at_end || crosses(cuts, now.time, next.time, same)
+        if !split && same {
+            if next.time != std.i64.MIN { now.time = next.time }
+            continue
         }
+        let outgoing = if split { Bearing {} } else { unit(next.x - now.x, next.y - now.y) }
+        let v = tangent(incoming, outgoing)
+        for j in start..i {
+            points[j].east = v.east
+            points[j].north = v.north
+        }
+        incoming = outgoing
+        now = next
+        start = i
     }
 }
 

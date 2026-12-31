@@ -1,0 +1,196 @@
+namespace measure
+
+enum CellContent { Text(str), Number(f64), Blank }
+struct SheetEdit { col:u32, row:u32, value:CellContent }
+
+@derive(std.Default)
+struct Form { edits:Vec<SheetEdit> }
+fn Form.text(mut f:Form,col:u32,row:u32,value:str) {
+    f.edits.push(SheetEdit { col,row,value:.Text(value.clone()) })
+}
+fn Form.number(mut f:Form,col:u32,row:u32,value:f64) {
+    f.edits.push(SheetEdit { col,row,value:.Number(value) })
+}
+fn Form.blank(mut f:Form,col:u32,row:u32) {
+    f.edits.push(SheetEdit { col,row,value:.Blank })
+}
+
+// Copy everything except the cells selected by the validated sheet plan.
+// New values are typed numeric or inline strings. A title such as "=1+2"
+// remains literal text even when the template uses a shared-string table.
+struct SheetWriter {
+    edits:Vec<SheetEdit>, index:u64 = 0, ns:str = "",
+    out:std.bytes.Bytes = std.bytes.Bytes.new(), copied:u64 = 0
+}
+
+fn sheet_reference(col:u32,row:u32) -> str {
+    let a = [0u8;3]
+    let i = 3u64
+    let x = col
+    while x != 0 && i > 0 {
+        i -= 1
+        x -= 1
+        a[i] = 65u8+(x%26).to_u8()
+        x /= 26
+    }
+    "${utf(a[i..])}$row"
+}
+
+fn SheetWriter.copy_until(mut w:SheetWriter,raw:[u8],at:u64) {
+    w.out.push_bytes(raw[w.copied..at])
+    w.copied = at
+}
+
+fn SheetWriter.emit(mut w:SheetWriter,raw:[u8],existing:Option<xml.Token>) fails { Problem } {
+    let .Some(edit) = w.edits.get_view(w.index) else { fail Problem { message:BAD_SHEET } }
+    let ns = w.ns.clone()
+    if existing is .Some(t) {
+        let end = if t.kind == .EmptyTag { t.end-2 } else { t.end-1 }
+        // Keep the address, style, metadata and any prefix declarations.
+        if t.attr_qualified(raw,"t") is .Some(kind) {
+            w.out.push_bytes(raw[t.start..kind.name_start])
+            w.out.push_bytes(raw[kind.value_end+1..end])
+        } else { w.out.push_bytes(raw[t.start..end]) }
+        if t.prefix(raw).len() > 0 { ns = "${utf(t.prefix(raw))}:" } else { ns = "" }
+    } else {
+        let address = sheet_reference(edit.col,edit.row)
+        w.out.push_str("<${ns}c r=\"$address\"")
+    }
+    match edit.value {
+        .Blank => w.out.push_str("/>"),
+        .Text(s) => {
+            w.out.push_str(" t=\"inlineStr\"><${ns}is><${ns}t xml:space=\"preserve\">")
+            xml.escape_text(mut w.out,s)
+            w.out.push_str("</${ns}t></${ns}is></${ns}c>")
+        },
+        .Number(x) => {
+            require(std.f64.is_finite(x),"Nedá sa zapísať číselná hodnota do zošita.")?
+            w.out.push_str("><${ns}v>${raw_number(x)}</${ns}v></${ns}c>")
+        }
+    }
+    w.index += 1
+}
+
+fn SheetWriter.before_cell(mut w:SheetWriter,raw:[u8],row:u32,col:u32,at:u64) fails { Problem } {
+    while w.index < w.edits.len() && w.edits[w.index].row == row && w.edits[w.index].col < col {
+        w.copy_until(raw,at)
+        w.emit(raw,.None)?
+    }
+}
+
+fn SheetWriter.before_row(mut w:SheetWriter,raw:[u8],row:u32,at:u64) fails { Problem } {
+    while w.index < w.edits.len() && w.edits[w.index].row < row {
+        let r = w.edits[w.index].row
+        w.copy_until(raw,at)
+        w.out.push_str("<${w.ns}row r=\"$r\">")
+        w.before_cell(raw,r,XL_COLUMNS+1,at)?
+        w.out.push_str("</${w.ns}row>")
+    }
+}
+
+fn SheetWriter.dimension(mut w:SheetWriter,raw:[u8],tag:xml.Token) fails { Problem } {
+    let .Some(a) = tag.attr_qualified(raw,"ref") else { return }
+    let range = a.value(raw).split(":")
+    if range.len() < 1 || range.len() > 2 { return }
+    let (left,top) = sheet_address(range[0]) ?? return
+    let (right,bottom) = sheet_address(range[range.len()-1]) ?? return
+    for v in w.edits {
+        left = std.num.min(left,v.col)
+        top = std.num.min(top,v.row)
+        right = std.num.max(right,v.col)
+        bottom = std.num.max(bottom,v.row)
+    }
+    w.copy_until(raw,a.value_start)
+    w.out.push_str("${sheet_reference(left,top)}:${sheet_reference(right,bottom)}")
+    w.copied = a.value_end
+}
+
+fn render_sheet(raw:[u8],move form:Form) -> Vec<u8> fails { Problem } {
+    let w = SheetWriter { edits:form.edits }
+    w.edits.sort_unstable_by { a,b => xl_key(a.row,a.col).cmp(xl_key(b.row,b.col)) }
+    let last = 0u64
+    for edit in w.edits {
+        let key = xl_key(edit.row,edit.col)
+        require(key != last && edit.row > 0 && edit.row <= XL_ROWS && edit.col > 0 && edit.col <= XL_COLUMNS,
+            "Neplatné alebo duplicitné umiestnenie výsledku v šablóne.")?
+        last = key
+    }
+    let doc = sheet_xml(raw)
+    let data = false
+    let x = 0u32
+    let y = 0u32
+    let in_row = false
+    while doc.next()? is .Some(tag) {
+        let open = tag.kind == .StartTag || tag.kind == .EmptyTag
+        if tag.named(raw,"sheetData") {
+            if open {
+                let prefix = tag.prefix(raw)
+                w.ns = if prefix.len() == 0 { "" } else { "${utf(prefix)}:" }
+            } else { w.before_row(raw,XL_ROWS+1,tag.start)? }
+            data = open
+            continue
+        }
+        if !data {
+            if open && tag.named(raw,"dimension") { w.dimension(raw,tag)? }
+            continue
+        }
+        if tag.named(raw,"row") {
+            if open {
+                let row = std.num.parse_u32(sheet_attr(tag,raw,"r")) ?? y+1
+                require(row > y && row <= XL_ROWS,BAD_SHEET)?
+                y = row
+                x = 0
+                w.before_row(raw,y,tag.start)?
+                if tag.kind == .EmptyTag && w.index < w.edits.len() && w.edits[w.index].row == y {
+                    w.copy_until(raw,tag.end-2)
+                    w.out.push_str(">")
+                    w.copied = tag.end
+                    w.before_cell(raw,y,XL_COLUMNS+1,tag.end)?
+                    w.out.push_str("</${utf(tag.qualified(raw))}>")
+                }
+            } else { w.before_cell(raw,y,XL_COLUMNS+1,tag.start)? }
+            in_row = tag.kind == .StartTag
+            continue
+        }
+        if !in_row || !open { continue }
+        if tag.named(raw,"extLst") { w.before_cell(raw,y,XL_COLUMNS+1,tag.start)? }
+        if !tag.named(raw,"c") { continue }
+        let addr = sheet_attr(tag,raw,"r")
+        let col = if addr.len() == 0 { x+1 } else { sheet_address(addr)?.0 }
+        require(col > x && col <= XL_COLUMNS,BAD_SHEET)?
+        x = col
+        w.before_cell(raw,y,x,tag.start)?
+        let replace = w.index < w.edits.len() && w.edits[w.index].row == y && w.edits[w.index].col == x
+        let end = tag.end
+        if tag.kind == .StartTag {
+            let depth = doc.stack.len()
+            while doc.next()? is .Some(t) {
+                if doc.stack.len() < depth { end = t.end
+                    break }
+            }
+        }
+        if replace {
+            w.copy_until(raw,tag.start)
+            w.emit(raw,.Some(tag))?
+            w.copied = end
+        }
+    }
+    require(w.index == w.edits.len(),BAD_SHEET)?
+    w.copy_until(raw,raw.len())
+    std.bytes.Bytes.into_vec(move w.out)
+}
+
+test "prefixed worksheet preserves formatting and creates missing cells in order" {
+    let raw = "<s:worksheet xmlns:s=\"m\"><s:dimension ref=\"A1:C1\"/><s:sheetData><s:row r=\"1\"><s:c r=\"A1\" s=\"7\" t=\"s\"><s:v>0</s:v></s:c><s:c r=\"C1\"><s:f>1+1</s:f></s:c></s:row><s:row r=\"3\"/></s:sheetData></s:worksheet>"
+    let form = Form.default()
+    form.number(28,3,7.5)
+    form.blank(2,2)
+    form.text(2,1,"=Úrad & <obec>")
+    form.number(1,1,42.0)
+    let text = utf(render_sheet(raw,move form)?)
+    assert text.contains("ref=\"A1:AB3\"") && text.contains("s=\"7\"")
+    assert text.contains("<s:v>42</s:v>") && text.contains("<s:f>1+1</s:f>")
+    assert text.contains("=Úrad &amp; &lt;obec&gt;")
+    assert text.contains("<s:row r=\"2\"><s:c r=\"B2\"/></s:row>")
+    assert text.contains("<s:row r=\"3\"><s:c r=\"AB3\"><s:v>7.5</s:v>")
+}

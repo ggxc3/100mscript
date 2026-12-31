@@ -1,0 +1,152 @@
+namespace measure
+
+// The two bundled static Inter instances use long loca offsets and no
+// hinting programs. Keep the glyph IDs (including compound components)
+// stable for CIDToGIDMap. Empty unused outlines and metrics compress away.
+const BAD_FONT:str = "Písmo Inter sa nepodarilo vložiť do PDF."
+
+fn font_table(face:text.font.Face,key:str) -> [u8] from { face } fails { Problem } {
+    let tag = text.font.Tag.from_bytes([key.byte(0),key.byte(1),key.byte(2),key.byte(3)])
+    face.table_bytes(tag) ?? fail Problem { message:BAD_FONT }
+}
+
+fn font_components(part:[u8],mut ids:Vec<u64>,mut used:[u8]) fails { Problem } {
+    if part.len() == 0 { return }
+    require(part.len() >= 10,BAD_FONT)?
+    if std.bytes.load_i16_be(part,0) >= 0 { return }
+    let at = 10u64
+    loop {
+        require(at+4 <= part.len(),BAD_FONT)?
+        let flags = std.bytes.load_u16_be(part,at)
+        let child = std.bytes.load_u16_be(part,at+2).to_u64()
+        require(child < used.len(),BAD_FONT)?
+        if used[child] == 0 { used[child] = 1
+            ids.push(child) }
+        at += if flags & 1 != 0 { 8u64 } else { 6u64 }
+        if flags & 8 != 0 { at += 2 }
+        else if flags & 64 != 0 { at += 4 }
+        else if flags & 128 != 0 { at += 8 }
+        require(at <= part.len(),BAD_FONT)?
+        if flags & 32 == 0 { break }
+    }
+}
+
+fn font_outlines(face:text.font.Face,codes:[u32]) -> (std.bytes.Bytes,std.bytes.Bytes,std.bytes.Bytes)
+        fails { Problem } {
+    let n = face.glyph_count().to_u64()
+    let offsets = font_table(face,"loca")?
+    let glyphs = font_table(face,"glyf")?
+    let metrics = font_table(face,"hmtx")?
+    require(n > 0 && offsets.len() >= 4*(n+1) && metrics.len() == n*4,BAD_FONT)?
+    let used = Vec.filled(n,0u8)
+    let queue:Vec<u64> = [0]
+    used[0] = 1
+    for code in codes {
+        let i = face_glyph(face,code).to_u32().to_u64()
+        if used[i] == 0 { used[i] = 1
+            queue.push(i) }
+    }
+    let at = 0u64
+    while at < queue.len() {
+        let id = queue[at]
+        let first = std.bytes.load_u32_be(offsets,id*4).to_u64()
+        let last = std.bytes.load_u32_be(offsets,id*4+4).to_u64()
+        require(last >= first && last <= glyphs.len(),BAD_FONT)?
+        font_components(glyphs[first..last],mut queue,mut used)?
+        at += 1
+    }
+    let loca = std.bytes.Bytes.new()
+    let glyf = std.bytes.Bytes.new()
+    let hmtx = std.bytes.Bytes.new()
+    for i in 0..n {
+        loca.push_u32_be(glyf.len().to_u32())
+        if used[i] == 0 { hmtx.push_u32_be(0)
+            continue }
+        hmtx.push_bytes(metrics[i*4..(i+1)*4])
+        let first = std.bytes.load_u32_be(offsets,i*4).to_u64()
+        let last = std.bytes.load_u32_be(offsets,i*4+4).to_u64()
+        glyf.push_bytes(glyphs[first..last])
+        if glyf.len()%2 != 0 { glyf.push_byte(0) }
+    }
+    loca.push_u32_be(glyf.len().to_u32())
+    (loca,glyf,hmtx)
+}
+
+// A Unicode format 12 cmap also handles supplementary characters.
+fn font_mapping(face:text.font.Face,codes:[u32]) -> std.bytes.Bytes {
+    let sorted = codes.to_vec()
+    sorted.sort_unstable()
+    let table = std.bytes.Bytes.new()
+    table.push_u32_be(1)
+    table.push_u16_be(3)
+    table.push_u16_be(10)
+    table.push_u32_be(12)
+    table.push_u16_be(12)
+    table.push_u16_be(0)
+    table.push_u32_be((16+12*sorted.len()).to_u32())
+    table.push_u32_be(0)
+    table.push_u32_be(sorted.len().to_u32())
+    for code in sorted {
+        table.push_u32_be(code)
+        table.push_u32_be(code)
+        table.push_u32_be(face_glyph(face,code).to_u32())
+    }
+    table
+}
+
+fn table_sum(data:[u8]) -> u32 {
+    let sum = 0u32
+    for i in 0..(data.len()/4) { sum = sum.wrapping_add(std.bytes.load_u32_be(data,i*4)) }
+    sum
+}
+
+fn subset_inter(face:text.font.Face,enc:ReportEncoding) -> Vec<u8> fails { Problem } {
+    let (loca,glyf,hmtx) = font_outlines(face,enc.codes)?
+    let cmap = font_mapping(face,enc.codes)
+    let tags = ["OS/2","cmap","glyf","head","hhea","hmtx","loca","maxp","name","post"]
+    let sfnt = std.bytes.Bytes.new()
+    sfnt.push_u32_be(0x00010000)
+    sfnt.push_u16_be(tags.len().to_u16())
+    sfnt.push_u16_be(128)
+    sfnt.push_u16_be(3)
+    sfnt.push_u16_be(32)
+    sfnt.resize(12+16*tags.len(),0)
+    let adjust = 0u64
+    for i in 0..tags.len() {
+        let pos = 12+i*16
+        let key = tags[i]
+        let start = sfnt.len()
+        match key {
+            "loca" => sfnt.push_bytes(loca.view_of()),
+            "glyf" => sfnt.push_bytes(glyf.view_of()),
+            "hmtx" => sfnt.push_bytes(hmtx.view_of()),
+            "cmap" => sfnt.push_bytes(cmap.view_of()),
+            "post" => {
+                let post = font_table(face,key)?
+                require(post.len() >= 32,BAD_FONT)?
+                sfnt.push_u32_be(0x00030000)
+                sfnt.push_bytes(post[4..32])
+            },
+            "head" => {
+                let header = font_table(face,key)?
+                require(header.len() >= 54 && std.bytes.load_u16_be(header,50) == 1,BAD_FONT)?
+                sfnt.push_bytes(header)
+                adjust = start+8
+                sfnt.put_u32_be(adjust,0)
+            },
+            _ => sfnt.push_bytes(font_table(face,key)?)
+        }
+        let length = sfnt.len()-start
+        while sfnt.len()%4 != 0 { sfnt.push_byte(0) }
+        let checksum = table_sum(sfnt.view_of()[start..])
+        sfnt.put_u32_be(pos,std.bytes.load_u32_be(key,0))
+        sfnt.put_u32_be(pos+4,checksum)
+        sfnt.put_u32_be(pos+8,start.to_u32())
+        sfnt.put_u32_be(pos+12,length.to_u32())
+    }
+    let checksum = table_sum(sfnt.view_of())
+    sfnt.put_u32_be(adjust,(0xb1b0afbAu32).wrapping_sub(checksum))
+    let out = std.bytes.Bytes.into_vec(move sfnt)
+    text.font.verify_checksums(out) catch { _ => fail Problem { message:BAD_FONT } }
+    out
+}

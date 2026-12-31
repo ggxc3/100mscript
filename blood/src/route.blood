@@ -2,18 +2,13 @@ namespace measure
 
 // Distance axes are inferred solely from acquisition order, times and shape.
 // Source indices group recordings but must never resolve a geometric tie.
-// A synchronous, thread-local read of the host cancellation flag. Do not
-// transfer a callback, an address or any borrowed data across the ABI.
-extern service JobControl {
-    fn stopped() -> u8 = "measurement_poll_stop"
-}
 
 const TOL: f64 = 75.0
 const MAX_SAMPLES: u64 = 2000
 
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct RoutePoint { x: f64, y: f64, time: i64, source: u64, distance: f64, id: i64 }
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct Knot { id: i64, x: f64, y: f64 }
 
 @derive(Copy)
@@ -207,7 +202,7 @@ fn fits(tracks: [Track], known: [Placement], t: Track, p: Placement) -> bool nee
     }
     true
 }
-fn align(tracks: [Track], ids: [u64]) -> Vec<Placement> needs { GeoMath, JobControl } {
+fn align(tracks: [Track], ids: [u64]) -> Vec<Placement> needs { GeoMath } {
     let places = Vec.filled(tracks.len(), Placement {})
     let seed = ids[0]
     for i in ids {
@@ -221,7 +216,7 @@ fn align(tracks: [Track], ids: [u64]) -> Vec<Placement> needs { GeoMath, JobCont
             if places[i].known { continue }
             let best = Fit {}
             for j in ids {
-                if JobControl.stopped() != 0 { return Vec.new<Placement>() }
+
                 if !places[j].known { continue }
                 let f = match_tracks(tracks[j], places[j], tracks[i])
                 if better(f, best) && fits(tracks, places, tracks[i], f.place) { best = f }
@@ -240,9 +235,9 @@ fn endpoint(t: Track, end: bool) -> Vertex {
 
 // Legacy zone reports connect otherwise unplaced recordings at the nearest
 // compatible pair of endpoints. Coverage reports keep separate axes.
-fn extend_legacy(tracks: [Track], size: f64, mut places: [Placement]) needs { GeoMath, JobControl } {
+fn extend_legacy(tracks: [Track], size: f64, mut places: [Placement]) needs { GeoMath } {
     for i in 0..tracks.len() {
-        if JobControl.stopped() != 0 { return }
+
         if places[i].known { continue }
         let best = Placement {}
         let minimum = std.f64.INFINITY
@@ -278,7 +273,7 @@ fn extend_legacy(tracks: [Track], size: f64, mut places: [Placement]) needs { Ge
 }
 struct Group { first: u64, placements: Vec<Placement> }
 
-fn position_tracks(tracks: [Track], size: f64, coverage: bool, mut places: [Placement], mut starts: Vec<i64>) -> bool needs { GeoMath, JobControl } {
+fn position_tracks(tracks: [Track], size: f64, coverage: bool, mut places: [Placement], mut starts: Vec<i64>) -> bool needs { GeoMath } {
     let ids = Vec.new<u64>()
     for i in 0..tracks.len() { ids.push(i) }
     if !coverage {
@@ -331,13 +326,13 @@ fn position_tracks(tracks: [Track], size: f64, coverage: bool, mut places: [Plac
     }
     true
 }
-fn boundaries(a: Vertex, b: Vertex, size: f64, mut knots: Map<i64, Knot>) -> bool needs { JobControl } {
+fn boundaries(a: Vertex, b: Vertex, size: f64, mut knots: Map<i64, Knot>) -> bool {
     if a.d == b.d { return true }
     let low = segment(std.f64.min(a.d, b.d), size)
     let high = segment(std.f64.max(a.d, b.d), size)
     if high == std.i64.MAX || high - low > 10000000 { return false }
     for n in (low + 1)..=high {
-        if (n & 4095) == 0 && JobControl.stopped() != 0 { return false }
+
         if knots.contains(n) { continue }
         let z = lerp(a, b, std.f64.clamp((n.to_f64() * size - a.d) / (b.d - a.d), 0.0, 1.0))
         knots.insert(n, Knot { id: n, x: z.x, y: z.y })
@@ -346,13 +341,13 @@ fn boundaries(a: Vertex, b: Vertex, size: f64, mut knots: Map<i64, Knot>) -> boo
 }
 // Reserve once per acquisition. Repeated geometric growth of interleaved
 // tracks can strand several large allocations in WASM's linear heap.
-fn build_tracks(rows: [RoutePoint], sources: u64, coverage: bool) -> Vec<Track> needs { GeoMath, JobControl } {
+fn build_tracks(rows: [RoutePoint], sources: u64, coverage: bool) -> Vec<Track> needs { GeoMath } {
     let lengths = Vec.filled(sources,0u64)
     for r in rows { lengths[r.source] = lengths[r.source]+1 }
     let indices = Vec.filled(sources,std.u64.MAX)
     let tracks = Vec.new<Track>()
     for i in 0..rows.len() {
-        if (i & 4095) == 0 && JobControl.stopped() != 0 { return Vec.new<Track>() }
+
         let point = rows[i]
         let index = indices[point.source]
         if index == std.u64.MAX {
@@ -395,61 +390,58 @@ fn build_tracks(rows: [RoutePoint], sources: u64, coverage: bool) -> Vec<Track> 
 
 // A positive result is the required number of knots. If the caller's
 // estimate was too small it may retry with exactly that much space.
-@export("measure_route")
-pub fn route(mut rows: [RoutePoint], size: f64, coverage: u8, fill: u8, mut output: [Knot], mut routes: [i64], mut count: u64) -> i64 {
+pub fn route(mut rows: [RoutePoint], size: f64, coverage: u8, fill: u8, mut output: [Knot], mut routes: [i64], mut count: u64) -> i64 needs { GeoMath } {
     if rows.len() == 0 { count = 0
         return 0
     }
-    provide { GeoMath, JobControl } {
-        let tracks = build_tracks(rows,routes.len(),coverage != 0)
-        if tracks.len() == 0 { return -3 }
-        let places = Vec.filled(tracks.len(), Placement {})
-        let starts = Vec.new<i64>()
-        if !position_tracks(tracks, size, coverage != 0, mut places, mut starts) { return -1 }
-        count = starts.len()
-        for i in 0..starts.len() { routes[i] = starts[i] }
-        let knots = Map.new<i64, Knot>()
-        let stitch = tracks.len() > 1 && fill != 0 && coverage == 0
-        let all = Vec.with_capacity<Vertex>(if stitch { rows.len() } else { 0 })
-        for i in 0..tracks.len() {
-            let p = places[i]
-            let id = segment(p.offset, size)
-            if p.offset == 0.0 || (starts.contains(id) && std.f64.abs(p.offset - id.to_f64() * size) <= EPS) {
-                let v = endpoint(tracks[i], p.reverse)
-                if !knots.contains(id) { knots.insert(id, Knot { id, x: v.x, y: v.y }) }
+    let tracks = build_tracks(rows,routes.len(),coverage != 0)
+    if tracks.len() == 0 { return -3 }
+    let places = Vec.filled(tracks.len(), Placement {})
+    let starts = Vec.new<i64>()
+    if !position_tracks(tracks, size, coverage != 0, mut places, mut starts) { return -1 }
+    count = starts.len()
+    for i in 0..starts.len() { routes[i] = starts[i] }
+    let knots = Map.new<i64, Knot>()
+    let stitch = tracks.len() > 1 && fill != 0 && coverage == 0
+    let all = Vec.with_capacity<Vertex>(if stitch { rows.len() } else { 0 })
+    for i in 0..tracks.len() {
+        let p = places[i]
+        let id = segment(p.offset, size)
+        if p.offset == 0.0 || (starts.contains(id) && std.f64.abs(p.offset - id.to_f64() * size) <= EPS) {
+            let v = endpoint(tracks[i], p.reverse)
+            if !knots.contains(id) { knots.insert(id, Knot { id, x: v.x, y: v.y }) }
+        }
+        let previous = Option<Vertex>.None
+        for v in tracks[i].vertices {
+
+            let d = global_d(tracks[i], p, v.d)
+            let now = Vertex { d, ..v }
+            if previous is .Some(a) {
+                if !boundaries(a, now, size, mut knots) { return -2 }
             }
-            let previous = Option<Vertex>.None
-            for v in tracks[i].vertices {
-                if (v.row & 4095) == 0 && JobControl.stopped() != 0 { return -3 }
-                let d = global_d(tracks[i], p, v.d)
-                let now = Vertex { d, ..v }
-                if previous is .Some(a) {
-                    if !boundaries(a, now, size, mut knots) { return -2 }
-                }
-                if stitch { all.push(now) }
-                previous = .Some(now)
-                rows[v.row].distance = d
-                rows[v.row].id = segment(d, size)
-            }
+            if stitch { all.push(now) }
+            previous = .Some(now)
+            rows[v.row].distance = d
+            rows[v.row].id = segment(d, size)
         }
-        all.sort_unstable_by { a, b => vertex_order(a, b) }
-        for i in 1..all.len() {
-            if (i & 4095) == 0 && JobControl.stopped() != 0 { return -3 }
-            if !boundaries(all[i - 1], all[i], size, mut knots) { return -2 }
-        }
-        for t in tracks {
-            for v in t.vertices {
-                if (v.row & 4095) == 0 && JobControl.stopped() != 0 { return -3 }
-                let id = rows[v.row].id
-                if !knots.contains(id) { knots.insert(id, Knot { id, x: v.x, y: v.y }) }
-            }
-        }
-        if output.len() >= knots.len() {
-            let data = knots.values_view()
-            for i in 0..data.len() { output[i] = data[i] }
-        }
-        knots.len().to_i64()
     }
+    all.sort_unstable_by { a, b => vertex_order(a, b) }
+    for i in 1..all.len() {
+
+        if !boundaries(all[i - 1], all[i], size, mut knots) { return -2 }
+    }
+    for t in tracks {
+        for v in t.vertices {
+
+            let id = rows[v.row].id
+            if !knots.contains(id) { knots.insert(id, Knot { id, x: v.x, y: v.y }) }
+        }
+    }
+    if output.len() >= knots.len() {
+        let data = knots.values_view()
+        for i in 0..data.len() { output[i] = data[i] }
+    }
+    knots.len().to_i64()
 }
 
 test "a short diversion cannot hide behind a long shared route" {

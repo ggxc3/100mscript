@@ -1,0 +1,75 @@
+namespace measure
+
+// Keep the CLI summary format independent of the lifetime of preview maps,
+// spreadsheet rows, file handles and editable CSV column selections.
+@derive(std.Json, std.Default)
+struct CoverageTotals {
+    technology: str, zones: u64, missing: u64, outside: u64, inside: u64,
+    residents: u64, residents_outside: u64, residents_inside: u64,
+    outside_percent: f64, inside_percent: f64,
+    residents_outside_percent: Option<f64>, residents_inside_percent: Option<f64>
+}
+
+@derive(std.Json)
+struct CoverageStats {
+    mcc: u16, mnc: u16,
+    @std.Json(flatten: true) totals: CoverageTotals
+}
+
+@derive(std.Json)
+struct MunicipalCoverage {
+    code: str,
+    @std.Json(flatten: true) totals: CoverageTotals
+}
+
+@derive(std.Json)
+enum WorkbookRow {
+    Area { row: u32, stats: CoverageStats }
+    Station {
+        row: u32, station: u64, network: Vec<u16>, measured: bool,
+        power: f64, quality: Option<f64>, mhz: f64, nr: Option<bool>
+    }
+}
+
+@derive(std.Json, std.Default)
+struct Diagnostics {
+    read: u64, invalid: u64, invalid_by_reason: Map<str,u64>,
+    outside_grid: u64, outside_municipality: u64, outside_radius: u64,
+    missing_anchor: u64, empty_segments: u64,
+    @std.Json(omit_empty: true) longest_empty_range: Option<Vec<u64>>,
+    @std.Json(omit_empty: true) route_starts: Vec<u64>,
+    examples: Vec<str>, warnings: Vec<str>
+}
+
+@derive(std.Json)
+struct OperatorStats { mcc: str, mnc: str, good: u64, bad: u64 }
+@derive(std.Json, std.Default)
+struct FrequencyStats { technology: str, rows: u64, matching: u64, matching_bw: u64 }
+
+@derive(std.Json, std.Default)
+struct Summary {
+    @std.Json(omit_empty: true) coverage_stats: Vec<CoverageStats>,
+    @std.Json(omit_empty: true) overall_coverage: Vec<CoverageTotals>,
+    @std.Json(omit_empty: true) municipal_coverage: Vec<MunicipalCoverage>,
+    @std.Json(omit_empty: true) diagnostics: Option<Diagnostics>,
+    @std.Json(omit_empty: true) workbook_file: str,
+    frequency_5g_file: str, frequency_lte_file: str, corrected_mnc: u64,
+    zones_file: str, stats_file: str, include_empty_zones: bool,
+    unique_zones: u64, unique_operators: u64, total_zone_rows: u64,
+    exported_rows: u64, generated_rows: u64, exported_zones: u64,
+    @std.Json(omit_empty: true) operator_stats: Vec<OperatorStats>,
+    @std.Json(omit_empty: true) frequency_stats: Vec<FrequencyStats>,
+    excluded_measurements: u64, excluded_zones: u64,
+    min_x: Option<f64>, max_x: Option<f64>, min_y: Option<f64>, max_y: Option<f64>,
+    range_x_m: Option<f64>, range_y_m: Option<f64>,
+    theoretical_total_zones: Option<f64>, coverage_percent: Option<f64>
+}
+
+test "summary distinguishes optional sections from unknown bounds" {
+    let v = Summary.default()
+    let json = std.json.encode(v)
+    let c = std.json.Cursor.new(json)
+    assert c.get_field("coverage_stats")? is .None
+    assert c.get_field("diagnostics")? is .None
+    assert c.get_field("min_x")? is .Some(_)
+}

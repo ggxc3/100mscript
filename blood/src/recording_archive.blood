@@ -1,0 +1,205 @@
+namespace measure
+
+// The generic zip package owns every compressed member. A scanner recording
+// can be several GiB and contain a second archive we never need. Locate only
+// the RSCMD range by seeking in the central directory, then decode in blocks.
+// No member name is ever interpreted as an output path.
+const BAD_ARCHIVE: str = "Súbor nie je čitateľný archív ROMES SQC."
+const BAD_RECORDING: str = "Záznam ROMES v SQC nie je čitateľný."
+const ZIP_MAX: u64 = 4294967295
+
+@derive(Copy, std.Default)
+struct RecordingEntry {
+    at: u64, compressed: u64, length: u64, crc: u32, method: u16
+}
+
+fn directory(path: str) -> (u64,u64,u64) needs { Files } fails { Problem } {
+    let len = Files.size(path)?
+    require(len >= 22,BAD_ARCHIVE)?
+    let start = len.saturating_sub(65557)
+    let tail = read_part(path,start,len-start)?
+    let i = tail.len()-22
+    loop {
+        if std.bytes.load_u32_le(tail,i) == 0x06054b50 && i+22+std.bytes.load_u16_le(tail,i+20).to_u64() == tail.len() { break }
+        if i == 0 { fail Problem { message:BAD_ARCHIVE } }
+        i -= 1
+    }
+    require(std.bytes.load_u32_le(tail,i+4) == 0,BAD_ARCHIVE)?
+    let count = std.bytes.load_u16_le(tail,i+10).to_u64()
+    let bytes = std.bytes.load_u32_le(tail,i+12).to_u64()
+    let at = std.bytes.load_u32_le(tail,i+16).to_u64()
+    let end = start+i
+    if count == 65535 || bytes == ZIP_MAX || at == ZIP_MAX {
+        require(end >= 76,BAD_ARCHIVE)?
+        let locator = read_part(path,end-20,20)?
+        require(std.bytes.load_u32_le(locator,0) == 0x07064b50 && std.bytes.load_u32_le(locator,4) == 0 &&
+            std.bytes.load_u32_le(locator,16) == 1,BAD_ARCHIVE)?
+        let p = std.bytes.load_u64_le(locator,8)
+        require(p <= end-76,BAD_ARCHIVE)?
+        let h = read_part(path,p,56)?
+        require(std.bytes.load_u32_le(h,0) == 0x06064b50 && std.bytes.load_u64_le(h,16) == 0 &&
+            std.bytes.load_u64_le(h,24) == std.bytes.load_u64_le(h,32),BAD_ARCHIVE)?
+        count = std.bytes.load_u64_le(h,32)
+        bytes = std.bytes.load_u64_le(h,40)
+        at = std.bytes.load_u64_le(h,48)
+        end = p
+    } else {
+        require(std.bytes.load_u16_le(tail,i+8).to_u64() == count,BAD_ARCHIVE)?
+    }
+    require(at <= end && bytes <= end-at && count <= bytes/46,BAD_ARCHIVE)?
+    (at,bytes,count)
+}
+
+fn large_sizes(extra: [u8], mut entry: RecordingEntry) fails { Problem } {
+    if entry.at != ZIP_MAX && entry.compressed != ZIP_MAX && entry.length != ZIP_MAX { return }
+    let i = 0u64
+    while i+4 <= extra.len() {
+        let field_id = std.bytes.load_u16_le(extra,i)
+        let end = i+4+std.bytes.load_u16_le(extra,i+2).to_u64()
+        require(end <= extra.len(),BAD_ARCHIVE)?
+        if field_id == 1 {
+            i += 4
+            if entry.length == ZIP_MAX {
+                require(i+8 <= end,BAD_ARCHIVE)?
+                entry.length = std.bytes.load_u64_le(extra,i)
+                i += 8
+            }
+            if entry.compressed == ZIP_MAX {
+                require(i+8 <= end,BAD_ARCHIVE)?
+                entry.compressed = std.bytes.load_u64_le(extra,i)
+                i += 8
+            }
+            if entry.at == ZIP_MAX {
+                require(i+8 <= end,BAD_ARCHIVE)?
+                entry.at = std.bytes.load_u64_le(extra,i)
+            }
+            return
+        }
+        i = end
+    }
+    fail Problem { message:BAD_ARCHIVE }
+}
+
+fn recording_entry(path: str) -> RecordingEntry needs { Files } fails { Problem } {
+    let (begin,size,count) = directory(path)?
+    let end = begin+size
+    let at = begin
+    let found = false
+    let e = RecordingEntry.default()
+    for _ in 0..count {
+        require(46 <= end-at,BAD_ARCHIVE)?
+        let h = read_part(path,at,46)?
+        require(std.bytes.load_u32_le(h,0) == 0x02014b50,BAD_ARCHIVE)?
+        let name_size = std.bytes.load_u16_le(h,28).to_u64()
+        let extra = std.bytes.load_u16_le(h,30).to_u64()
+        let step = 46+name_size+extra+std.bytes.load_u16_le(h,32).to_u64()
+        require(step <= end-at,BAD_ARCHIVE)?
+        let name = read_part(path,at+46,name_size)?
+        at += step
+        if name_size < 7 || !std.bytes.eq_ignore_ascii_case(name,name_size-6,name_size,".rscmd") { continue }
+        require(!found,"SQC obsahuje viac záznamov .rscmd. Pre tento formát použite CSV.")?
+        found = true
+        let flags = std.bytes.load_u16_le(h,8)
+        e.method = std.bytes.load_u16_le(h,10)
+        require((e.method == 0 || e.method == 8) && (flags & 0x2041) == 0 && std.bytes.load_u16_le(h,34) == 0,BAD_RECORDING)?
+        e.at = std.bytes.load_u32_le(h,42).to_u64()
+        e.compressed = std.bytes.load_u32_le(h,20).to_u64()
+        e.length = std.bytes.load_u32_le(h,24).to_u64()
+        e.crc = std.bytes.load_u32_le(h,16)
+        large_sizes(read_part(path,at-step+46+name_size,extra)?,mut e)?
+        require(e.length <= 4294967296,"Záznam v SQC presahuje 4 GiB. Rozdeľte meranie na kratšie časti.")?
+        require(e.at <= begin && 30 <= begin-e.at && (e.method != 0 || e.compressed == e.length),BAD_RECORDING)?
+        let local = read_part(path,e.at,30)?
+        require(std.bytes.load_u32_le(local,0) == 0x04034b50 && std.bytes.load_u16_le(local,6) == flags &&
+            std.bytes.load_u16_le(local,8) == e.method && std.bytes.load_u16_le(local,26).to_u64() == name_size,BAD_RECORDING)?
+        let prefix = 30+name_size+std.bytes.load_u16_le(local,28).to_u64()
+        require(prefix <= begin-e.at && std.bytes.eq(name,read_part(path,e.at+30,name_size)?),BAD_RECORDING)?
+        e.at += prefix
+        require(e.compressed <= begin-e.at,BAD_RECORDING)?
+    }
+    require(found,"V SQC chýba záznam .rscmd. Použite pôvodný súbor ROMES alebo CSV.")?
+    e
+}
+
+// Give the standard incremental DEFLATE decoder its gzip envelope. The raw
+// ZIP data, declared size and CRC are unchanged. Only the framing differs.
+// The CRC and length are verified by Decoder.finish at end of stream.
+struct FrameStream {
+    entry: RecordingEntry, preview: bool, pos: u64 = 0, info: ScannerInfo,
+    data: Vec<u8> = [], stored_crc: u32 = 0, next_report:u64 = 0
+}
+
+fn FrameStream.drain(mut stream: FrameStream, mut s: Scanner,mut progress:FileProgress) -> bool needs { GeoMath, Files } fails { Problem } {
+    let from = 0u64
+    while stream.data.len()-from >= 8 {
+        if stream.pos >= stream.next_report {
+            progress.advance(0.7*stream.pos.to_f64()/stream.entry.length.to_f64())
+            stream.next_report = stream.pos+524288
+        }
+        let n = scanner_prefix(stream.data[from..],stream.entry.length-stream.pos)
+        if n == 0 { fail Problem { message:"Neplatný blok ROMES na pozícii ${stream.pos}." } }
+        if n > stream.data.len()-from { break }
+        push_frame(mut s,stream.data[from..from+n],stream.pos,mut stream.info) catch {
+            RomesError { message } => {
+                if stream.pos == 0 { fail Problem { message:"Neplatná alebo nepodporovaná hlavička ROMES. $message" } }
+                fail Problem { message:"Blok ROMES na pozícii ${stream.pos}: $message" }
+            }
+        }
+        if stream.pos == 0 {
+            let _ = recording_start(stream.info)?
+            if s.device != 0 { supported(stream.info,s.device)? }
+            if stream.preview { return true }
+        }
+        stream.pos += n
+        from += n
+    }
+    let left = stream.data.len()-from
+    if left != 0 && from != 0 { stream.data.copy_within(0,from,left) }
+    stream.data.truncate(left)
+    false
+}
+
+fn scan_frames(path: str, preview: bool, mut s: Scanner,mut progress:FileProgress) -> ScannerInfo needs { Files, GeoMath } fails { Problem } {
+    let entry = recording_entry(path)?
+    require(entry.length > 0,"SQC neobsahuje záznam ROMES.")?
+    let stream = FrameStream { entry, preview, info:ScannerInfo.default() }
+    let step = if preview { 16384u64 } else { 262144u64 }
+    let at = 0u64
+    if entry.method == 0 {
+        while at < entry.length {
+            let n = std.num.min(step,entry.length-at)
+            let block = read_part(path,entry.at+at,n)?
+            stream.stored_crc = std.hash.crc32_from(stream.stored_crc,block)
+            stream.data.push_bytes(block)
+            if stream.drain(mut s,mut progress)? { return stream.info }
+            at += n
+        }
+        require(stream.stored_crc == entry.crc,"Nesúhlasí kontrolný súčet záznamu ROMES.")?
+    } else {
+        let d = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out:entry.length })
+        let header = [31u8,139,8,0,0,0,0,0,0,255]
+        let tail = [0u8;8]
+        std.bytes.store_u32_le_slice(mut tail,0,entry.crc)
+        std.bytes.store_u32_le_slice(mut tail,4,(entry.length & ZIP_MAX).to_u32())
+        let _ = d.push_bounded(header,step,mut stream.data) ?? fail Problem { message:BAD_RECORDING }
+        while at < entry.compressed {
+            let n = std.num.min(step,entry.compressed-at)
+            let block = read_part(path,entry.at+at,n)?
+            let (_,n_out) = d.push_bounded(block,step,mut stream.data) catch { e => fail Problem { message:"$BAD_RECORDING ($e)" } }
+            if stream.drain(mut s,mut progress)? { return stream.info }
+            let written = n_out
+            while written == step {
+                let (_,more) = d.push_bounded([],step,mut stream.data) catch { e => fail Problem { message:"$BAD_RECORDING ($e)" } }
+                if stream.drain(mut s,mut progress)? { return stream.info }
+                written = more
+            }
+            at += n
+        }
+        let _ = d.push_bounded(tail,step,mut stream.data) catch { e => fail Problem { message:"$BAD_RECORDING ($e)" } }
+        let _ = d.finish(mut stream.data) catch { e => fail Problem { message:"$BAD_RECORDING ($e)" } }
+        require(d.members() == 1,BAD_RECORDING)?
+        if stream.drain(mut s,mut progress)? { return stream.info }
+    }
+    require(stream.pos == entry.length && stream.data.len() == 0,"Nesúhlasí veľkosť záznamu ROMES.")?
+    stream.info
+}

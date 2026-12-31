@@ -1,0 +1,55 @@
+namespace engine
+
+// This is the entire browser boundary. Only explicitly mounted files and
+// caller-owned buffers are visible. All decoding and evaluation runs in Blood.
+extern service Browser {
+    fn emit(kind: u32, data: [u8]) = "host_emit"
+    fn size(path: [u8]) -> i64 = "host_size"
+    fn modified(path: [u8]) -> i64 = "host_modified"
+    fn read(path: [u8], offset: u64, mut data: [u8]) -> u8 = "host_read"
+    fn write(path:[u8], bytes:[u8]) = "host_write"
+    fn points(data: [f64]) = "host_points"
+}
+
+layer Local: measure.Files needs { Browser } {
+    fn size(path: str) -> u64 fails { measure.Problem } {
+        let n = Browser.size(path)
+        if n < 0 { fail measure.Problem { message:"Nenašiel sa vstupný súbor: $path" } }
+        n.to_u64()
+    }
+    fn identity(path: str) -> str fails { measure.Problem } {
+        if Browser.size(path) < 0 { fail measure.Problem { message:path.clone() } }
+        std.path.normalize("/$path")
+    }
+    fn version(path: str) -> str fails { measure.Problem } {
+        let n = Browser.size(path)
+        if n < 0 { fail measure.Problem { message:"Nenašiel sa vstupný súbor: $path" } }
+        "$n/${Browser.modified(path)}"
+    }
+    fn read(path: str, offset: u64, mut dst: [u8]) fails { measure.Problem } {
+        if Browser.read(path,offset,mut dst) == 0 { fail measure.Problem { message:"Súbor sa počas čítania zmenil: $path" } }
+    }
+    fn progress(phase: str, percent: u8) {
+        let name = std.json.encode(phase)
+        Browser.emit(1,"{\"phase\":$name,\"percent\":$percent}")
+    }
+    fn source(path: str) {
+        let name = std.json.encode(path)
+        Browser.emit(1,"{\"file\":$name}")
+    }
+    fn output(path:str,bytes:[u8]) fails { measure.Problem } { Browser.write(path,bytes) }
+    fn points(data: [f64]) { Browser.points(data) }
+}
+
+@export("engine_create")
+pub fn create() -> u64 { std.hot.box_new(measure.Session.default()) }
+
+@export("engine_execute")
+pub fn execute(id: u64, query: [u8]) {
+    provide { Browser, Local, measure.GeoMath } {
+        let s = std.hot.box_take<measure.Session>(id)
+        let reply = measure.answer(mut s,query)
+        std.hot.box_put(id,move s)
+        Browser.emit(0,reply)
+    }
+}

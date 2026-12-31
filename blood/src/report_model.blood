@@ -1,0 +1,102 @@
+namespace measure
+
+@derive(std.Json)
+struct ProtocolInfo {
+    organization:str = "",author:str = "",reference:str = "",location:str = "",measured:str = "",
+    issued:str = "",sources:bool = false,scope:str = "operators"
+}
+@derive(std.Json)
+struct LegendItem { color:u32,label:str,value:u64,shape:str,ratio:Option<f32> = .None }
+@derive(std.Json)
+struct Snapshot { title:str,description:str,counts:str,aspect:f32,legend:Vec<LegendItem> }
+
+@derive(std.Default)
+struct ReportData {
+    fields:Vec<str>,keys:Vec<PdfKey>,totals:Vec<Totals>,stations:Vec<PdfStation>,
+    stats:Vec<PdfLegacy>,files:Vec<PdfFile>
+}
+
+fn report_fields(info:ProtocolInfo,code:str) -> Vec<str> {
+    [info.organization.clone(),info.author.clone(),info.reference.clone(),info.location.clone(),
+     info.measured.clone(),info.issued.clone(),VERSION,code.clone()]
+}
+
+fn ReportData.add(mut d:ReportData,field:str) -> u64 {
+    let i = d.fields.len()
+    d.fields.push(field.clone())
+    i
+}
+
+fn ReportData.total(mut d:ReportData,kind:u8,mcc:u16,mnc:u16,area:str,stats:CoverageTotals) {
+    let technology = d.add(stats.technology)
+    let code = d.add(area)
+    d.keys.push(PdfKey { kind,mcc,mnc,technology,code })
+    d.totals.push(totals_for(stats))
+}
+
+fn ReportData.source(mut d:ReportData,name:str,kind:u8) {
+    let path = d.add(name)
+    d.files.push(PdfFile { path,kind,sqc:yes(is_sqc(name)) })
+}
+
+// Source names are resolved by the same layout for desktop and WebAssembly.
+// Only the filename can be printed, even with mixed path separators.
+fn ReportData.sources(mut d:ReportData,c:Config) {
+    d.source(c.file_path,0)
+    for path in c.input_file_paths { d.source(path,1) }
+    for f in c.frequency_inputs { d.source(f.file_path,if f.technology == "5g" { 3u8 } else { 2u8 }) }
+    for path in c.coverage.lte.input_file_paths { d.source(path,4) }
+    for path in c.mobile_nsa_lte_file_paths { d.source(path,5) }
+    d.source(c.mobile_nsa_lte_file_path,6)
+    for path in c.coverage.gsm.input_file_paths { d.source(path,7) }
+    d.source(c.coverage.grid_file_path,8)
+    d.source(c.coverage.template_path,9)
+    if c.filter_paths is .Some(filters) { for path in filters { d.source(path,10) } }
+}
+
+fn ReportData.results(mut d:ReportData,s:Summary,rows:[WorkbookRow]) {
+    for stat in s.coverage_stats { d.total(PDF_OPERATOR,stat.mcc,stat.mnc,"",stat.totals) }
+    for stat in s.overall_coverage { d.total(PDF_TOTAL,0,0,"",stat) }
+    for town in s.municipal_coverage { d.total(PDF_TOWN,0,0,town.code,town.totals) }
+    for entry in rows {
+        if entry is .Station { row,station,network,measured,power,quality,mhz,nr } {
+            d.stations.push(PdfStation { station,power,quality:quality ?? std.f64.NAN,mhz,
+                mcc:network[0],mnc:network[1],measured:yes(measured),nr:if nr is .Some(flag) { yes(flag) } else { 2u8 } })
+        }
+    }
+    for stat in s.operator_stats {
+        let first = d.add(stat.mcc)
+        let second = d.add(stat.mnc)
+        d.stats.push(PdfLegacy { first,second,good:stat.good,other:stat.bad,rows:0,frequency:0 })
+    }
+    for stat in s.frequency_stats {
+        let first = d.add(stat.technology)
+        d.stats.push(PdfLegacy { first,second:0,rows:stat.rows,good:stat.matching,other:stat.matching_bw,frequency:1 })
+    }
+}
+
+fn report_request(c:Config,s:Summary,info:ProtocolInfo,maps:u64,em:u16) -> PdfRequest fails { Problem } {
+    let rules = if c.filter_paths is .Some(filters) { filters.len() > 0 } else { false }
+    PdfRequest { zones:s.exported_zones,operators:s.unique_operators,rows:s.exported_rows,maps,em,
+        mode:task_of(c),segments:yes(c.zone_mode == "segments"),tech:tech_code(c.coverage.technology),
+        scope:scope_code(info.scope)?,sources:yes(info.sources),filters:yes(rules),mobile:yes(c.mobile_mode_enabled),
+        stream:yes(c.sqc_technology == "5g") }
+}
+
+fn report_advance(face:text.font.Face,code:u32) -> u16 {
+    if face.glyph_id(code) is .Some(id) { face.advance_width(id) } else { face.metrics().units_per_em }
+}
+
+fn report_widths(fields:[str],regular:text.font.Face,bold:text.font.Face) -> Vec<PdfGlyph> {
+    let codes = Set.new<u32>()
+    for i in 32..384 { let _ = codes.insert(i.to_u32()) }
+    let _ = codes.insert(0x2013)
+    let _ = codes.insert(0x2212)
+    for field in fields { for ch in field.chars() { let code:u32 = ch
+        let _ = codes.insert(code) } }
+    let widths = Vec.with_capacity<PdfGlyph>(codes.len())
+    for c in codes.items() {
+        widths.push(PdfGlyph { code:c,normal:report_advance(regular,c),bold:report_advance(bold,c) })
+    }
+    widths
+}

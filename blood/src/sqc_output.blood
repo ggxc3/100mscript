@@ -15,7 +15,6 @@ fn scanner_schema(nr: bool) -> str {
     }
     labels
 }
-@export("measure_scanner_schema")
 pub fn scanner_schema_bytes(nr: u8, mut text: [u8]) -> u64 {
     let labels = scanner_schema(nr != 0)
     if labels.len() > text.len() { return 0 }
@@ -56,7 +55,6 @@ fn sqc_db(mut out: [u8], at: u64, v: i16) -> u64 {
     p+3
 }
 
-@export("measure_scanner_record")
 pub fn scanner_record(r: ScannerRow, vals: [i16], date: [u8], time: [u8], second: i64, millis: u16, mut out: [u8], mut ends: [u32]) -> u64 {
     let nr = vals.len() == 24
     let columns = if nr {43u64} else {22u64}

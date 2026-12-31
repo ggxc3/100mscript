@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const root = fileURLToPath(new URL('../../', import.meta.url))
-export const build = join(root, 'web', 'dist')
+export const build = resolve(root, process.env.MEASURE_TEST_BUILD || 'web/dist')
 export const temp = mkdtempSync(join(tmpdir(), 'measure-web-'))
 export function browserOptions(target) {
   const options = { headless: true }
@@ -24,32 +24,21 @@ export function browserOptions(target) {
   return options
 }
 export const fixture = join(temp, 'cases')
-export const bin = resolve(
-  root,
-  process.env.CARGO_TARGET_DIR || 'target',
-  'debug',
-  process.platform === 'win32' ? 'measure.exe' : 'measure',
-)
+export const bin = resolve(root, 'target', 'release', process.platform === 'win32' ? 'measure.exe' : 'measure')
+export function fonts() {
+  const files = {}
+  for (const weight of [440, 675]) {
+    const name = 'InterReport-' + weight + '.ttf'
+    files['fonts/' + name] = readFileSync(join(build, name))
+  }
+  return files
+}
 export const example = (name) => join(root, 'examples', name)
 export const sample = (name) => join(fixture, name)
 export const config = (name) => JSON.parse(readFileSync(example(name + '.json')))
 export function generate() {
-  execFileSync(
-    'cargo',
-    [
-      'test',
-      '--quiet',
-      '--locked',
-      '--no-default-features',
-      '--test',
-      'regression',
-      'web_workbook_parity_fixtures',
-    ],
-    {
-      cwd: root,
-      env: { ...process.env, MEASURE_WEB_FIXTURES: fixture },
-    },
-  )
+  const python = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3')
+  execFileSync(python, [join(root, 'tests/synthetic.py'), fixture], { cwd: root })
 }
 export function dispose() {
   rmSync(temp, { recursive: true, force: true, maxRetries: 4 })

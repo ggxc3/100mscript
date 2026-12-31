@@ -1,49 +1,20 @@
 // Static, same-origin build. Only explicitly named resources can enter dist.
-import './panel.mjs'
 import { build } from 'esbuild'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { homedir } from 'node:os'
 import { resolve } from 'node:path'
 
 process.chdir(fileURLToPath(new URL('../', import.meta.url)))
 const fast = process.argv.includes('--ui-only')
 const run = (bin, args) => execFileSync(bin, args, { stdio: 'inherit' })
-const version = readFileSync('../Cargo.toml', 'utf8').match(/^version = "([^"]+)"/m)[1]
-const wasm = resolve('..', process.env.CARGO_TARGET_DIR || 'target', 'wasm32-wasip1/browser/measure-web.wasm')
-// Rust panics can contain absolute file! paths from dependencies. Keep local
-// build directories and developer usernames out of the public binary.
-const flags =
-  process.env.CARGO_ENCODED_RUSTFLAGS?.split('\x1f') ?? (process.env.RUSTFLAGS || '').split(/\s+/).filter(Boolean)
-for (const [dir, to] of [
-  [homedir(), '/home/build'],
-  [process.env.CARGO_HOME, '/cargo'],
-  [resolve('..'), '/100mscript'],
-]) {
-  if (dir) flags.push('--remap-path-prefix=' + dir + '=' + to)
-}
-// WASM SIMD is available in all supported modern browsers.
-flags.push('-C', 'target-feature=+simd128')
-process.env.CARGO_ENCODED_RUSTFLAGS = flags.join('\x1f')
-if (!fast || !existsSync(wasm)) {
-  run('cargo', [
-    'build',
-    '--locked',
-    '--target',
-    'wasm32-wasip1',
-    '--no-default-features',
-    '--features',
-    'web',
-    '--bin',
-    'measure-web',
-    '--profile',
-    'browser',
-  ])
-}
+const version = readFileSync('../blood/src/version.blood', 'utf8').match(/VERSION:\s*str\s*=\s*"([^"]+)"/)[1]
+const wasm = resolve('.cache/measure.wasm')
+const python = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3')
+if (!fast || !existsSync(wasm) || !existsSync('.cache/panel.wasm')) run(python, ['../scripts/build.py', 'wasm'])
 mkdirSync('dist', { recursive: true })
-if (!fast || !existsSync('dist/atlas/index.json')) run(process.env.PYTHON || 'python3', ['build/atlas.py'])
+if (!fast || !existsSync('dist/atlas/index.json')) run(python, ['build/atlas.py'])
 copyFileSync(wasm, 'dist/measure.wasm')
 // The tab icon does not need the 1024 px desktop artwork. Reuse its
 // existing 256 px PNG from the multi-resolution app icon without resizing
@@ -69,8 +40,11 @@ const assets = [
   'hills.svg',
   'tunely.json',
   'fonts/InterVariable.ttf',
+  'fonts/InterReport-440.ttf',
+  'fonts/InterReport-675.ttf',
   'fonts/Inter-LICENSE',
   'Blood-LICENSE.txt',
+  '../licenses/geographiclib.txt',
 ]
 for (const name of assets) copyFileSync('../assets/' + name, 'dist/' + name.split('/').pop())
 const common = {

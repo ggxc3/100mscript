@@ -306,11 +306,8 @@ fn pdf_legacy(mut b: PdfBook, r: PdfRequest, data: [str], stats: [PdfLegacy]) {
     }
 }
 
-@export("measure_pdf_plan")
-pub fn pdf_plan(r: PdfRequest, data: [u8], ends: [u64], glyphs: [PdfGlyph],
-                keys: [PdfKey], totals: [Totals], stations: [PdfStation], stats: [PdfLegacy], files: [PdfFile],
-                mut size: PdfSize, mut points: [PdfPaint], mut bytes: [u8]) {
-    let fields = pdf_text_pool(data,ends)
+fn pdf_plan(r:PdfRequest,fields:[str],glyphs:[PdfGlyph],keys:[PdfKey],totals:[Totals],
+            stations:[PdfStation],stats:[PdfLegacy],files:[PdfFile]) -> PdfBook {
     let book = pdf_book(r,fields,glyphs)
     pdf_cover(mut book,r,fields,keys)
     if r.mode >= PDF_COVERAGE { pdf_coverage(mut book,r,fields,keys,totals,stations) }
@@ -329,5 +326,5 @@ pub fn pdf_plan(r: PdfRequest, data: [u8], ends: [u64], glyphs: [PdfGlyph],
         book.page = i+1
         pdf_footer(mut book,i+1,count+r.maps)
     }
-    pdf_export(book,mut size,mut points,mut bytes)
+    book
 }

@@ -3,23 +3,23 @@ namespace measure
 // Row indices refer to the unchanged, post-filter sample buffer. A custom
 // operator contributes one historical statistics row, regardless of how
 // many cells are generated. Measured sites exclude fully empty route gaps.
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct LegacyReport {
     measured: u64, networks: u64, unique: u64, sites: u64, extra: u64, generated: u64,
     fill: u8, add_custom: u8, mobile: u8, segments: u8, original: u8, quality: u8,
     empty_power: i16, empty_quality: i16
 }
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct LegacyChoice {
     index: u64, begin: u64, end: u64, operator: u64, next: u64
 }
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct LegacyArea { x: i64, y: i64, head: u64 }
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct LegacyOperator {
     mcc: u32, mnc: u32, pci: u32, template: u64, good: u64, bad: u64, stat: u64
 }
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct LegacyBounds {
     x0: f64, y0: f64, x1: f64, y1: f64, width: f64, height: f64, cells: f64, percentage: f64
 }
@@ -151,7 +151,6 @@ fn legacy_templates(rows: [LegacyRow], labels: [Label],
     if rows.len() != 0 { report.generated = report.generated + report.sites * report.extra }
 }
 
-@export("measure_legacy_plan")
 pub fn legacy_plan(rows: [LegacyRow], labels: [Label], text: [u8], mut order: [LegacyChoice],
                    mut areas: [LegacyArea], mut ops: [LegacyOperator], mut report: LegacyReport) {
     report.empty_power = -174
@@ -161,7 +160,6 @@ pub fn legacy_plan(rows: [LegacyRow], labels: [Label], text: [u8], mut order: [L
     legacy_templates(rows,labels,mut ops,mut report)
 }
 
-@export("measure_legacy_bounds")
 pub fn legacy_bounds(sites: [LegacyArea], size: f64, mut out: LegacyBounds) {
     if sites.len() == 0 { return }
     out.x0 = sites[0].x.to_f64()*size
@@ -184,7 +182,6 @@ pub fn legacy_bounds(sites: [LegacyArea], size: f64, mut out: LegacyBounds) {
 
 // The output can have millions of gaps. Stream the cross product in small
 // slices. A zone's linked list contains only measured operator winners.
-@export("measure_legacy_gaps")
 pub fn legacy_gaps(sites: [LegacyArea], order: [LegacyChoice], width: u64,
                    custom: u8, mut mask: [u8]) {
     for i in 0..sites.len() {
@@ -199,15 +196,14 @@ pub fn legacy_gaps(sites: [LegacyArea], order: [LegacyChoice], width: u64,
     }
 }
 
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct LegacyMarker {
     x: f64, y: f64, cell_x: f64, cell_y: f64, lon: f64, lat: f64, raw: u8
 }
 // "Original" refers only to the winning measurement. Generated square
 // cells have no observation of their own and always use their center.
-@export("measure_legacy_marker")
 pub fn legacy_marker(map: Krovak, report: LegacyReport, area: LegacyArea, size: f64,
-                     gap: u8, mut point: LegacyMarker) {
+                     gap: u8, mut point: LegacyMarker) needs { GeoMath } {
     point.raw = 0
     if gap == 0 && report.original != 0 {
         point.raw = 1
@@ -220,19 +216,16 @@ pub fn legacy_marker(map: Krovak, report: LegacyReport, area: LegacyArea, size: 
         point.x = point.cell_x
         point.y = point.cell_y
     }
-    provide { GeoMath } {
-        let (lon,lat) = wgs84(map,point.x,point.y)
-        point.lon = lon
-        point.lat = lat
-    }
+    let (lon,lat) = wgs84(map,point.x,point.y)
+    point.lon = lon
+    point.lat = lat
 }
 
 // Column roles are assigned only to the actual selected source indices.
 // A similarly named RSRP/SINR or 5GNR column must remain unchanged.
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct LegacyColumn { source: u64, measured: u8, generated: u8 }
 
-@export("measure_legacy_columns")
 pub fn legacy_columns(all: [u32], requested: [u32], mapped: [u64], mut columns: [LegacyColumn]) -> u64 {
     let source = Map.new<u32,u64>()
     for i in 0..all.len() {
@@ -269,7 +262,6 @@ pub fn legacy_columns(all: [u32], requested: [u32], mapped: [u64], mut columns: 
 
 // A previous CSV export is a valid new input. The two current annotation
 // names are always reserved and existing columns get the first free suffix.
-@export("measure_legacy_annotation_names")
 pub fn legacy_annotation_names(tokens: [u8], mut suffixes: [u64]) {
     if suffixes.len() == 0 { return }
     let text = std.text.from_utf8_slice(tokens) ?? ""

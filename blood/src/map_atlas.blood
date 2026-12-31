@@ -2,7 +2,7 @@ namespace measure
 
 // The offline atlas has one label and a delta-coded S-JTSK path for each
 // feature. The host owns the ZIP, UTF-8 strings and GPUI image allocation.
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct MapFeature {
     x0: f64, y0: f64, x1: f64, y1: f64, offset: u64, count: u64,
     label: u64, kind: u8, size: u8
@@ -10,7 +10,6 @@ pub struct MapFeature {
 
 // The common path decodes into a reusable buffer. On status 6 the host
 // grows it to the declared path length and retries at the same offset.
-@export("measure_map_decode")
 pub fn map_decode(data: [u8], x: i32, y: i32, size: f64, units: i32, kinds: u64,
                   mut feature: MapFeature, mut path: [MapXY]) -> u8 {
     let f = cartography.Feature { at:feature.offset }
@@ -47,24 +46,20 @@ pub fn map_decode(data: [u8], x: i32, y: i32, size: f64, units: i32, kinds: u64,
     0
 }
 
-@export("measure_map_levels")
 pub fn map_levels(scale: f64, mut levels: [u8]) -> u64 {
     cartography.map_levels(scale,mut levels)
 }
 
-@export("measure_map_relief_level")
 pub fn map_relief_level(scale: f64, mut national: u8) -> u8 {
     cartography.map_relief_level(scale,mut national)
 }
 
-@export("measure_map_tiles")
 pub fn map_tiles(area: MapBox, country: MapBox, side: f64, mut ranges: [i32]) -> u8 {
     if !map_valid(area) || !map_valid(country) { return 0 }
     cartography.map_tiles([area.x0,area.y0,area.x1,area.y1],
                           [country.x0,country.y0,country.x1,country.y1],side,mut ranges)
 }
 
-@export("measure_map_texture")
 pub fn map_texture(samples: [u8], colors: [u32], mut bgra: [u8]) -> u8 {
     cartography.texture(samples,colors,false,mut bgra)
 }

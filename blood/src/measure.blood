@@ -37,7 +37,6 @@ fn decimal(raw: [u8]) -> f64 {
     std.num.parse_f64_bytes(input) ?? std.f64.NAN
 }
 
-@export("measure_number")
 pub fn number(input: [u8]) -> f64 { decimal(input) }
 
 test "decimal comma, fractions and exponents" {

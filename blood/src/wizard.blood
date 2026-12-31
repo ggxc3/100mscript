@@ -11,7 +11,6 @@ fn tolerance_ms(raw: [u8]) -> i64 {
     if n < 0 { -1 } else { n }
 }
 
-@export("measure_editor_issue")
 pub fn editor_issue(raw: [u8], kind: u8) -> u8 {
     if kind == 3 { return if tolerance_ms(raw) < 0 { 4 } else { 0 } }
     if kind == 2 && raw.len() == 0 { return 0 }
@@ -22,15 +21,13 @@ pub fn editor_issue(raw: [u8], kind: u8) -> u8 {
     0
 }
 
-@export("measure_tolerance")
 pub fn tolerance(raw: [u8]) -> i64 { tolerance_ms(raw) }
 
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct OperatorToken { start: u64, first: u64, second: u64, end: u64 }
 
 // Never round or coerce the user's spelling. A validation error includes
 // the precise token, even in a list pasted from a Unicode document.
-@export("measure_editor_operators")
 pub fn editor_operators(data: [u8], mut tokens: [OperatorToken]) -> i64 {
     let n = 0u64
     let pos = 0u64
@@ -65,12 +62,10 @@ pub fn editor_operators(data: [u8], mut tokens: [OperatorToken]) -> i64 {
     if n == 0 { -1 } else { n.to_i64() }
 }
 
-@export("measure_editor_lte")
 pub fn editor_lte(task: u8, tech: u8, report: u8) -> u8 {
     yes(workflow.needs_lte(workflow.task(task,report != 0),tech,false))
 }
 
-@export("measure_editor_scanner")
 pub fn editor_scanner(task: u8, tech: u8, choice: [u8]) -> u8 {
     if task == JOB_FREQUENCIES {
         let selected = std.text.from_utf8_slice(choice) ?? ""
@@ -81,7 +76,6 @@ pub fn editor_scanner(task: u8, tech: u8, choice: [u8]) -> u8 {
 
 // Quick column selection protects the actual signal pair for the run, not
 // every similarly named scanner field in the original file.
-@export("measure_editor_basic")
 pub fn editor_basic(name: [u8], key: [u8], table: u8, signal: u8, combined: u8) -> u8 {
     let k = std.text.from_utf8_slice(key) ?? ""
     if table == 0 && signal != 0 {
@@ -130,13 +124,13 @@ fn form_value(data: [u8], ends: [u64], id: u64, title: str) -> f64 fails { FormE
     v
 }
 
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct EditSurvey {
     task: u8, tech: u8, report: u8, sinr: u8, lte_sinr: u8, db: u8,
     segments: u8, continuous: u8, prefer: u8, grid: u8, sheet: u8, gsm: u8,
     count: u64, companions: u64
 }
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct SurveySettings {
     rsrp: f64, sinr: f64, antenna: f64, building: f64, speed: f64, radius: f64,
     gsm_power: f64, lte_power: f64, lte_quality: f64, tolerance: i64,
@@ -195,7 +189,6 @@ fn survey_settings(f: EditSurvey, data: [u8], ends: [u64], mut s: SurveySettings
     }
 }
 
-@export("measure_editor_survey")
 pub fn editor_survey(f: EditSurvey, data: [u8], ends: [u64], mut s: SurveySettings, mut out: [u8]) -> u64 {
     try {
         survey_settings(f,data,ends,mut s)?
@@ -203,7 +196,6 @@ pub fn editor_survey(f: EditSurvey, data: [u8], ends: [u64], mut s: SurveySettin
     } catch { FormError { message } => copy_text(message,mut out) }
 }
 
-@export("measure_editor_common")
 pub fn editor_common(task: u8, data: [u8], ends: [u64], mut values: [f64], mut out: [u8]) -> u64 {
     try {
         values[0] = if task == JOB_AREA || task == JOB_POINTS { 100.0 } else { form_value(data,ends,0,"Veľkosť")? }

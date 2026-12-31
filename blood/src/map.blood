@@ -2,16 +2,16 @@ namespace measure
 
 // Metric world coordinates stay double precision through clipping. Point
 // positions are rounded once into the same f32 pixels used by GPUI and PDF.
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct MapXY { x: f64, y: f64 }
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct MapBox { x0: f64, y0: f64, x1: f64, y1: f64 }
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct MapView {
     x: f64, y: f64, scale: f64, ox: f32, oy: f32,
     left: f32, top: f32, right: f32, bottom: f32
 }
-shareable extern service MapMath {
+pub shareable extern service MapMath {
     fn hypotf(x: f32, y: f32) -> f32 = "hypotf"
     fn fmod(x: f64, y: f64) -> f64 = "fmod"
 }
@@ -37,7 +37,6 @@ fn map_pad(mut a: MapBox, margin: f64) {
 }
 fn map_span(a: MapBox) -> f64 { std.f64.max(a.x1-a.x0,a.y1-a.y0) }
 
-@export("measure_map_fit")
 pub fn map_fit(mut a: MapBox, reference: MapBox, square: f64, raw: u8) {
     if map_valid(a) {
         let span = if raw != 0 { 100.0 } else { 30.0 }
@@ -61,7 +60,6 @@ pub fn map_fit(mut a: MapBox, reference: MapBox, square: f64, raw: u8) {
     if map_span(all) <= map_span(a)*1.75 { a = all }
 }
 
-@export("measure_map_scale")
 pub fn map_scale(bounds: MapBox, width: f64, height: f64, zoom: f64) -> f64 {
     map_view_scale(bounds,width,height,zoom)
 }
@@ -75,12 +73,10 @@ fn map_min_zoom(bounds: MapBox, country: MapBox, width: f64, height: f64, zoom: 
     std.f64.min(1.0,base*zoom/map_view_scale(bounds,width,height,zoom))
 }
 
-@export("measure_map_can_zoom")
 pub fn map_can_zoom(bounds: MapBox, country: MapBox, width: f64, height: f64, zoom: f64) -> u8 {
     if zoom > map_min_zoom(bounds,country,width,height,zoom)*(1.0+1e-10) { 1 } else { 0 }
 }
 
-@export("measure_map_zoom")
 pub fn map_zoom(bounds: MapBox, country: MapBox, width: f64, height: f64, dx: f64, dy: f64,
                 factor: f64, mut x: f64, mut y: f64, mut zoom: f64) {
     let before = map_view_scale(bounds,width,height,zoom)
@@ -93,7 +89,6 @@ pub fn map_zoom(bounds: MapBox, country: MapBox, width: f64, height: f64, dx: f6
     y = y + ((y-dy/before)-(y-dy/after))
 }
 
-@export("measure_map_pan")
 pub fn map_pan(scale: f64, dx: f64, dy: f64, mut x: f64, mut y: f64) {
     x = x-dx/scale
     y = y+dy/scale
@@ -105,20 +100,17 @@ fn map_on_screen(v: MapView, x: f32, y: f32) -> bool {
     x >= v.left && x < v.right && y >= v.top && y < v.bottom
 }
 
-@export("measure_map_screen")
 pub fn map_screen(v: MapView, x: f64, y: f64, mut sx: f32, mut sy: f32) {
     let (a,b) = map_pixel(v,x,y)
     sx = a
     sy = b
 }
-@export("measure_map_world")
 pub fn map_world(v: MapView, sx: f32, sy: f32, mut x: f64, mut y: f64) {
     x = v.x+(sx-v.ox).to_f64()/v.scale
     y = v.y-(sy-v.oy).to_f64()/v.scale
 }
 
 // Convex projected cells. The first reading can be off-centre.
-@export("measure_map_contains")
 pub fn map_contains(x: f64, y: f64, corners: [MapXY]) -> u8 {
     if corners.len() != 4 { return 0 }
     for i in 0..4 {
@@ -129,7 +121,6 @@ pub fn map_contains(x: f64, y: f64, corners: [MapXY]) -> u8 {
     1
 }
 
-@export("measure_map_clip_segment")
 pub fn map_clip_segment(clip: MapBox, mut line: MapBox) -> u8 {
     let dx = line.x1-line.x0
     let dy = line.y1-line.y0
@@ -161,7 +152,6 @@ fn map_side(p: MapXY, edge: u64, clip: MapBox) -> f64 {
 
 // Sutherland-Hodgman. The input and result share caller storage. Report
 // the exact required capacity if a highly concave path gains many points.
-@export("measure_map_clip_polygon")
 pub fn map_clip_polygon(clip: MapBox, mut points: [MapXY], count: u64) -> u64 {
     if count < 3 { return 0 }
     let data = Vec.with_capacity<MapXY>(count+4)
@@ -195,15 +185,13 @@ pub fn map_clip_polygon(clip: MapBox, mut points: [MapXY], count: u64) -> u64 {
     data.len()
 }
 
-@export("measure_map_scale_bar")
-pub fn map_scale_bar(scale: f64) -> f64 {
+pub fn map_scale_bar(scale: f64) -> f64 needs { GeoMath } {
     let target = 52.0/scale
-    let base = provide { GeoMath } { GeoMath.pow(10.0,std.f64.floor(GeoMath.log10(target))) }
+    let base = GeoMath.pow(10.0,std.f64.floor(GeoMath.log10(target)))
     for n in [1.0f64,2.0,5.0,10.0] { if n*base >= target { return n*base } }
     base
 }
-@export("measure_map_axis_start")
-pub fn map_axis_start(length: f64, offset: f64, interval: f64) -> f64 {
-    let first = provide { MapMath } { MapMath.fmod(length/2.0+offset,interval) }
+pub fn map_axis_start(length: f64, offset: f64, interval: f64) -> f64 needs { MapMath } {
+    let first = MapMath.fmod(length/2.0+offset,interval)
     if first < 0.0 { first + interval } else { first }
 }

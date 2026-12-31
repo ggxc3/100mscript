@@ -1,0 +1,162 @@
+namespace measure
+
+const PREVIEW_SIZE: u64 = 1048576
+
+fn charset(label: str) -> u8 fails { Problem } {
+    match label {
+        "auto" => 4,
+        "utf-8" | "utf8" => 3,
+        "cp1250" | "windows-1250" => 0,
+        "iso-8859-2" | "latin2" => 2,
+        "iso-8859-1" | "latin1" => 1,
+        _ => fail Problem { message:"Neznáme kódovanie: $label" },
+    }
+}
+fn charset_name(code: u8) -> str {
+    match code { 0 => "cp1250", 1 => "iso-8859-1", 2 => "iso-8859-2", _ => "utf-8" }
+}
+
+fn decode_block(move data: Vec<u8>, requested: u8) -> Vec<u8> fails { Problem } {
+    let code = if requested == 4 { detect_charset(data) } else { requested }
+    if code == 3 {
+        require(std.bytes.is_valid_utf8(data),"Neplatné znaky pre UTF-8")?
+        return move data
+    }
+    if std.bytes.find_non_ascii(data,0,data.len()) == data.len() { return move data }
+    let raw = Vec.filled(data.len()*3,0u8)
+    let size = decode_legacy(data,code,mut raw)
+    if size == NO_COLUMN { fail Problem { message:"Neplatné znaky pre ${charset_name(code)}" } }
+    raw.truncate(size)
+    raw
+}
+
+fn no_bom(data: [u8]) -> [u8] from { data } {
+    let at = 0u64
+    while std.bytes.starts_with(data[at..],b"\xef\xbb\xbf") { at += 3 }
+    data[at..]
+}
+
+// Keep complete physical lines, including a split CRLF or UTF-8 scalar.
+// A preview cannot expand beyond its first MiB. Full reads extend to LF.
+fn line_block(path: str, offset: u64, size: u64, preview: bool) -> Vec<u8> needs { Files } fails { Problem } {
+    let bytes = read_part(path,offset,std.num.min(size-offset,PREVIEW_SIZE))?
+    if offset+bytes.len() == size || bytes[bytes.len()-1] == 10 { return bytes }
+    if preview {
+        let lf = std.bytes.rfind_byte(bytes,10) ?? fail Problem { message:"Hlavička je väčšia ako 1 MiB" }
+        bytes.truncate(lf+1)
+        return bytes
+    }
+    while offset+bytes.len() < size {
+        let old = bytes.len()
+        let n = std.num.min(size-offset-old,65536u64)
+        bytes.resize_u8(old+n,0)
+        Files.read(path,offset+old,mut bytes[old..])?
+        let lf = std.bytes.find_byte(bytes,old,bytes.len(),10)
+        if lf < bytes.len() { bytes.truncate(lf+1)
+            break }
+    }
+    bytes
+}
+
+struct CsvState {
+    sep: u8, width: u64, line: u64, source: u64,
+    date: u64 = NO_COLUMN, sample_date: Option<str> = .None,
+    data: Vec<u8> = Vec.filled(65536,0u8),
+    offsets: Vec<u32> = Vec.filled(16384,0u32),
+    spans: Vec<InputRow> = Vec.filled(512,InputRow { line:0, bytes:0, fields:0 })
+}
+
+fn display_date(raw: [u8]) -> Option<str> {
+    let c = WallClock.default()
+    if parse_date(raw,mut c) == 0 { return .None }
+    .Some("${two_digits(c.day.to_i64())}.${two_digits(c.month.to_i64())}.${c.year}")
+}
+
+fn CsvState.parse(mut s: CsvState, block: [u8], preview: bool, mut rows: Vec<Row>) {
+    let at = 0u64
+    while at < block.len() {
+        let b = InputBatch.default()
+        input_batch(block[at..],s.sep,mut s.data,mut s.offsets,mut s.spans,mut b)
+        s.width = std.num.max(s.width,b.width)
+        if !preview || (s.date != NO_COLUMN && s.sample_date is .None) {
+            let from = 0u64
+            let pos = 0u64
+            for i in 0..b.count {
+                let v = s.spans[i]
+                let raw = s.data[pos..v.bytes]
+                let ends = s.offsets[from..v.fields]
+                if preview {
+                    s.sample_date = display_date(field(raw,[],ends,s.date))
+                    if s.sample_date is .Some(_) { break }
+                } else {
+                    rows.push(record(raw,ends,s.source,s.line+v.line,std.i64.MIN))
+                }
+                pos = v.bytes
+                from = v.fields
+            }
+        }
+        if b.need_text > s.data.len() { s.data.resize_u8(b.need_text,0) }
+        if b.need_ends > s.offsets.len() { s.offsets = Vec.filled(b.need_ends,0u32) }
+        s.line += b.lines
+        at += b.consumed
+    }
+}
+
+fn parse_csv(path: str, encoding: u8, source: u64, preview: bool, mut rows: Vec<Row>,mut progress:FileProgress) -> Schema
+    needs { Files } fails { Problem } {
+    let size = Files.size(path)?
+    let first = line_block(path,0,size,preview)?
+    let offset = first.len()
+    let scanned = 0.0f64
+    let selected = if encoding == 4 { detect_charset(first) } else { encoding }
+    // A long ASCII preamble need not have the same encoding as later rows.
+    if encoding == 4 && !preview {
+        let scan = offset
+        while selected == 3 && scan < size {
+            let part = line_block(path,scan,size,false)?
+            selected = detect_charset(part)
+            scan += part.len()
+            scanned = 0.15*(scan.to_f64()/size.to_f64())
+            progress.advance(scanned)
+        }
+    }
+    let bytes = decode_block(move first,selected)?
+    let text = no_bom(bytes)
+    require(text.len() > 0 && !input_blank(bytes),"CSV je prázdne")?
+    let info = InputHeader.default()
+    input_header(text,mut info)
+    let header = text[info.first..info.end]
+    let names = split_input(input_trim(header),info.separator)
+    let s = CsvState { sep:info.separator, width:names.ends.len(), line:info.line+1, source }
+    if preview {
+        for i in 0..s.width {
+            if col_key(col_bytes(names.data,names.ends,i)) == "date" { s.date = i
+                break }
+        }
+    } else {
+        let lines = std.bytes.count_byte(text[info.next..],10)
+        rows.reserve(std.num.min(1000000u64,size.saturating_mul(lines)/offset))
+    }
+    s.parse(text[info.next..],preview,mut rows)
+    while !preview && offset < size {
+        progress.advance(scanned+(1.0-scanned)*(offset.to_f64()/size.to_f64()))
+        let block = line_block(path,offset,size,false)?
+        offset += block.len()
+        let data = decode_block(move block,selected)?
+        s.parse(data,false,mut rows)
+    }
+    let (columns,technology) = names.finish(s.width)?
+    Schema { columns, header_line:info.line, header:utf(header), encoding:charset_name(selected),
+        technology, sample_date:s.sample_date.clone() }
+}
+
+test "CSV sample recognizes quoted dates, fixes an isolated wide row and counts blank lines" {
+    let s = CsvState { sep:59, width:1, line:1, source:3, date:0 }
+    let rows = Vec.new<Row>()
+    s.parse("\r\n\"26.12.2025\";X\n",true,mut rows)
+    assert s.sample_date == .Some("26.12.2025") && rows.len() == 0
+    let bytes = Vec.filled(80000,97u8)
+    bytes.push_bytes(";z\n\nc;d")
+    s.parse(bytes,false,mut rows)
+    assert rows.len() == 2 && rows[0].raw(0).len() == 80000 && rows[1].original == 6
+}

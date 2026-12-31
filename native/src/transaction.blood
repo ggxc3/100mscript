@@ -1,0 +1,132 @@
+namespace native
+
+// All checks and temporary files live on the destination filesystem. Stage
+// every output before the first rename. Roll back earlier replacements if a
+// later one fails, including the optional workbook.
+@derive(Eq)
+struct Approved { path:str, id:str, version:str }
+
+fn file_id(s:std.sys.Stat) -> str { "${s.dev}/${s.inode_hi}/${s.inode}" }
+
+fn inspect_destination(path:str) -> Approved needs { std.sys.Fs } fails { measure.Problem } {
+    let dir = std.path.parent(path) ?? "."
+    if dir.len() == 0 { dir = "." }
+    let fail_dir = measure.Problem { message:"Priečinok pre výstup neexistuje: $path" }
+    let parent = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(dir)) ?? fail fail_dir
+    if parent.kind != .Dir { fail fail_dir }
+    let leaf = std.path.file_name(path) ?? fail measure.Problem { message:"Chýba názov súboru" }
+    let name = if std.os.macos() || std.os.windows() { std.text.lower(leaf) } else { leaf.clone() }
+    let full = "${file_id(parent)}/$name"
+    let stat = std.sys.Fs.stat(path) catch { e => {
+        if e.kind == .NotFound { return Approved { path:full,id:"",version:"" } }
+        fail io_error(e)
+    } }
+    if stat.kind != .File { fail measure.Problem { message:"Výstup musí byť bežný súbor: $path" } }
+    Approved { path:full,id:file_id(stat),version:"${stat.len}/${stat.modified.ns}/${stat.changed.ns}" }
+}
+
+fn check_paths(dest:[str], inputs:[str], config:str) -> Vec<Approved> needs { std.sys.Fs } fails { measure.Problem } {
+    let protected = Map.new<str,str>()
+    for input in inputs { protected.insert(file_id(metadata(input)?),input.clone()) }
+    let cfg = if config.len() == 0 { "" } else { file_id(metadata(config)?) }
+    let list = Vec.new<Approved>()
+    for path in dest {
+        let v = inspect_destination(path)?
+        if v.id.len() != 0 {
+            if v.id == cfg { fail measure.Problem { message:"Výstup nesmie prepísať konfiguráciu $config" } }
+            if protected.lookup_str(v.id) is .Some(input) {
+                fail measure.Problem { message:"Výstup nesmie prepísať vstupný súbor $input" }
+            }
+        }
+        for earlier in list {
+            if earlier.path == v.path || (v.id.len() != 0 && earlier.id == v.id) {
+                fail measure.Problem { message:"Zvoľte rôzne výstupné súbory. Skontrolujte cestu $path." }
+            }
+        }
+        list.push(move v)
+    }
+    list
+}
+
+fn forget(path:str) needs { std.sys.Fs } {
+    if path.len() == 0 { return }
+    std.sys.Fs.remove(path) catch { _ => () }
+}
+
+fn stage(dest:str,data:[u8]) -> str needs { std.sys.Fs } fails { measure.Problem } {
+    let f = std.sys.AtomicFile.create(dest,384) catch { e => fail io_error(e) }
+    let (path,fd) = std.sys.AtomicFile.into_parts(move f)
+    let tmp = path.to_str_lossy()
+    try {
+        std.sys.Fs.write_all(fd,data)?
+        std.sys.Fs.sync(fd,.Ordered)?
+    } catch { e => {
+        std.sys.Fs.close_quiet(move fd)
+        forget(tmp)
+        fail io_error(e)
+    } }
+    std.sys.Fs.close(move fd) catch { e => {
+        forget(tmp)
+        fail io_error(e)
+    } }
+    tmp
+}
+
+struct Pending { path:str, tmp:str, backup:str }
+
+fn clean(items:[Pending]) needs { std.sys.Fs } {
+    for f in items { forget(f.tmp)
+        forget(f.backup) }
+}
+
+fn restore(mut items:Vec<Pending>,committed:u64) -> str needs { std.sys.Fs } {
+    let note = ""
+    let i = committed
+    while i != 0 {
+        i -= 1
+        if items[i].backup.len() != 0 {
+            let from = items[i].backup.clone()
+            let to = items[i].path.clone()
+            std.sys.Fs.rename(from,to) catch { _ => {
+                note.push(" Nepodarilo sa obnoviť $to. Záloha zostala v $from.")
+            } }
+            items[i].backup = ""
+        } else {
+            let to = items[i].path.clone()
+            std.sys.Fs.remove(to) catch { _ => { note.push(" Nepodarilo sa odstrániť nový výstup $to.") } }
+        }
+    }
+    note
+}
+
+fn publish(paths:[str],files:[Vec<u8>],inputs:[str],config:str,initial:[Approved]) needs { std.sys.Fs } fails { measure.Problem } {
+    if paths.len() != files.len() || paths.len() != initial.len() { fail measure.Problem { message:"Nesúhlasí počet výstupov." } }
+    let items = Vec.new<Pending>()
+    let committed = 0u64
+    try {
+        for i in 0..paths.len() {
+            let path = paths[i]
+            let tmp = stage(path,files[i])?
+            items.push(Pending { path:path.clone(),tmp,backup:"" })
+            if i+1 < paths.len() && initial[i].id.len() != 0 {
+                let backup = stage(path,[])?
+                items[i].backup = backup.clone()
+                let _ = std.sys.Fs.copy_file(path,backup) catch { e => fail io_error(e) }
+            }
+        }
+        let current = check_paths(paths,inputs,config)?
+        for i in 0..paths.len() {
+            if initial[i] != current[i] { fail measure.Problem { message:"Výstup sa počas výpočtu zmenil: ${paths[i]}" } }
+        }
+        for i in 0..items.len() {
+            std.sys.Fs.rename(items[i].tmp,items[i].path) catch { e => fail io_error(e) }
+            committed += 1
+            items[i].tmp = ""
+        }
+    } catch { measure.Problem { message } => {
+        let note = restore(mut items,committed)
+        clean(items)
+        fail measure.Problem { message:"$message$note" }
+    } }
+    clean(items)
+}

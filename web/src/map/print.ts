@@ -19,6 +19,13 @@ export async function snapshots(result: Result, dark: boolean, update: (value: P
     f = result.form
   const pages = m.pages(f.scope, f.choice)
   const inputs: Inputs = {}
+  // Static, versioned shell resources, cached with the application for offline use.
+  await Promise.all([440, 675].map(async (weight) => {
+    const name = 'InterReport-' + weight + '.ttf'
+    const response = await fetch('./' + name)
+    if (!response.ok) throw Error('Písmo pre protokol sa nepodarilo načítať.')
+    inputs['fonts/' + name] = await response.blob()
+  }))
   const maps: object[] = []
   if (!pages.length) return { maps, inputs }
   update({ phase: 'Pripravujem výrez mapy', percent: 3 })

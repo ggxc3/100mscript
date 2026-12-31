@@ -8,7 +8,6 @@ const GSM_PART: u8 = 2
 const GRID_PART: u8 = 3
 const TEMPLATE_PART: u8 = 4
 
-@export("measure_editor_parts")
 pub fn editor_parts(task: u8, anchor: u8, mut parts: [u8]) -> u64 {
     let n = 1u64
     parts[0] = PRIMARY_PART
@@ -32,12 +31,10 @@ fn has_grid(keys: [str]) -> bool {
     true
 }
 
-@export("measure_editor_grid")
 pub fn editor_grid(data: [u8], ends: [u64]) -> u8 { yes(has_grid(col_keys(data,ends))) }
 
 // The detected technology is a hint, not a veto. Combined scanner files
 // can contain an explicit signal for the other technology too.
-@export("measure_editor_primary")
 pub fn editor_primary(data: [u8], ends: [u64], inferred: [u8], tech: u8) -> u8 {
     let keys = col_keys(data,ends)
     if has_grid(keys) { return 1 }
@@ -55,14 +52,13 @@ pub fn editor_primary(data: [u8], ends: [u64], inferred: [u8], tech: u8) -> u8 {
     message
 }
 
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct ProtocolList {
     main: u64, gsm: u64, lte: u64, task: u8, anchor: u8, embedded: u8
 }
 
 // Paths are grouped as main, LTE, GSM and grid. A shared file is only
 // allowed when the LTE recorder selects a second scanner of an SQC.
-@export("measure_editor_duplicate")
 pub fn editor_duplicate(part: u8, f: ProtocolList, data: [u8], ends: [u64],
                         recordings: [u8], mut index: u64) -> u8 {
     if part == LTE_PART && f.embedded != 0 { return 0 }

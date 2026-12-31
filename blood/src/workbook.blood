@@ -3,15 +3,15 @@ namespace measure
 // The spreadsheet reader lends the first sheet as sparse UTF-8 cells. The
 // plan below is the sole source of coordinates for both review and writing.
 // An entire station matrix takes one slot per operator, not one per cell.
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct SheetCell { start: u64, end: u64, row: u32, column: u32, formula: u8 }
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct SheetMerge { left: u32, top: u32, right: u32, bottom: u32 }
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct SheetSlot {
     row: u32, column: u32, network: u32, width: u8, role: u8, tech: u8
 }
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct SheetPlan { stations: u64, count: u64, points: u8, tech: u8, db: u8, review: u8 }
 
 const XL_TOWN: u8 = 0
@@ -343,7 +343,6 @@ fn xl_layout(cells: [SheetCell], bytes: [u8], merged: [SheetMerge], plan: SheetP
     xl_validate_area(slots,cells,merged)?
     slots
 }
-@export("measure_workbook_layout")
 pub fn workbook_layout(cells: [SheetCell], bytes: [u8], merged: [SheetMerge], mut plan: SheetPlan,
                        mut slots: [SheetSlot], mut error: [u8]) -> u64 {
     plan.count = 0
@@ -382,7 +381,6 @@ test "a section total never leaks from the next table" {
 
 // The template's order and the actual network order can be independent.
 // Missing template columns are a warning; unknown networks are an error.
-@export("measure_workbook_bind")
 pub fn workbook_bind(slots: [SheetSlot], networks: [u32], mut indices: [u64], mut included: [u8], mut error: [u8]) -> u64 {
     let ids = Map.new<u32,u64>()
     for i in 0..networks.len() {
@@ -407,9 +405,8 @@ pub fn workbook_bind(slots: [SheetSlot], networks: [u32], mut indices: [u64], mu
     0
 }
 
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct SheetStation { power: f64, quality: f64, frequency: f64, measured: u8, nr: u8 }
-@export("measure_workbook_station")
 pub fn workbook_station(slots: [SheetSlot], mut values: [SheetStation], missing_power: f64,
                         missing_quality: f64, mut error: [u8]) -> u64 {
     for i in 0..slots.len() {
@@ -433,9 +430,8 @@ pub fn workbook_station(slots: [SheetSlot], mut values: [SheetStation], missing_
     0
 }
 
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct SheetDate { source: u64, row: u64, tech: u8 }
-@export("measure_workbook_date")
 pub fn workbook_date(dates: [SheetDate], target: u8) -> u64 {
     let best = dates.len()
     let rank = 3u8
@@ -457,7 +453,6 @@ fn xl_ratio(n: u64, total: u64) -> f64 {
 }
 // Store fractions for Excel's percentage format. DB uses the uncovered
 // indoor complement and entirely different column positions.
-@export("measure_workbook_area")
 pub fn workbook_area(t: Totals, mut values: [f64]) {
     if values.len() == 6 {
         values[0] = xl_ratio(t.zones-t.inside,t.zones)

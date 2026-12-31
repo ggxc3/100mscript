@@ -1,0 +1,90 @@
+namespace measure
+
+fn anchor_columns(columns: [str], message: str) -> [u64;3] fails { Problem } {
+    let labels = packed(columns)
+    let ids = [NO_COLUMN;3]
+    require(mobile_fields(labels.data,labels.ends,mut ids) != 0,message)?
+    ids
+}
+
+fn register_events(mut timeline: MobileIndex, lte: Table, ids: [u64;3], keep: bool, mut usable: [u8]) {
+    let fields = Names.default()
+    let anchors = Vec.with_capacity<MobileSample>(4096)
+    let at = 0u64
+    while at < lte.rows.len() {
+        let end = std.num.min(lte.rows.len(),at+4096)
+        anchors.clear()
+        fields.data.clear()
+        fields.ends.clear()
+        for row in lte.rows[at..end] {
+            for i in ids { let _ = fields.add(row.raw(i)) }
+            anchors.push(MobileSample { time:row.time, source:row.source, flag:0 })
+        }
+        mobile_anchors(mut timeline,fields.data,fields.ends,anchors,yes(keep),mut usable)
+        at = end
+    }
+}
+
+fn mobile_timeline(c: Config, files: [str], rules: [Rule]) -> MobileIndex needs { Files, GeoMath } fails { Problem } {
+    require(files.len() > 0,"Pridaj meranie NSA LTE v CSV alebo SQC.")?
+    let lte = read_sources(files,c,.Some(LTE),"Synchronizácia NSA LTE",45,48)?
+    for i in 0..files.len() {
+        let cols = anchor_columns(lte.schemas[i].columns,"${files[i]} potrebuje MCC, MNC a 5G NR.")?
+        lte.schemas[i].columns[cols[2]] = "5G NR"
+    }
+    merge_columns(mut lte,Map.new<str,str>())
+    stamp_rows(mut lte,false)
+    let columns = anchor_columns(lte.columns,"NSA LTE potrebuje MCC, MNC a 5G NR.")?
+    let usable = Vec.filled(files.len(),0u8)
+    let timeline = MobileIndex {}
+    register_events(mut timeline,lte,columns,rules.len() == 0,mut usable)
+    for i in 0..files.len() {
+        if usable[i] == 0 { fail Problem { message:"${files[i]} nemá použiteľný čas, MCC, MNC a 5G NR v rovnakom riadku." } }
+    }
+    apply_rules(mut lte,rules,c.keep_original_rows)?
+    Files.progress("Synchronizácia NSA LTE",49)
+    if rules.len() != 0 { register_events(mut timeline,lte,columns,true,mut usable) }
+    require(mobile_ready(mut timeline) != 0,"V NSA LTE sa nenašlo 5G NR = yes.")?
+    timeline
+}
+
+fn synchronize(mut t: Table, c: Config, paths: [str], files: [str], rules: [Rule]) -> u64
+    needs { Files, GeoMath } fails { Problem } {
+    let timeline = mobile_timeline(c,files,rules)?
+    let name = trimmed(c.mobile_nr_column_name)
+    if name.len() == 0 { name = "5G NR" }
+    let id = for i in 0..t.columns.len() { if t.columns[i] == name { break i } } else { t.columns.len() }
+    if id == t.columns.len() { t.columns.push(move name) }
+    let hit = Vec.filled(paths.len(),0u8)
+    let tol = std.num.max(0i64,c.mobile_time_tolerance_ms)
+    Files.progress("Synchronizácia NSA LTE",50)
+    let fields = Names.default()
+    let probes = Vec.with_capacity<MobileSample>(4096)
+    let at = 0u64
+    while at < t.rows.len() {
+        let end = std.num.min(t.rows.len(),at+4096)
+        fields.data.clear()
+        fields.ends.clear()
+        probes.clear()
+        for row in t.rows[at..end] {
+            let m = t.maps[row.source]
+            let _ = fields.add(row.raw(m[4]))
+            let _ = fields.add(row.raw(m[5]))
+            probes.push(MobileSample { time:row.time, source:row.source, flag:0 })
+        }
+        mobile_match(mut timeline,fields.data,fields.ends,mut probes,tol,mut hit)
+        for i in at..end {
+            let flag = if probes[i-at].flag == 2 { "yes" } else { "no" }
+            if id < t.rows[i].width() { t.rows[i].edit([Edit { index:id,text:flag }]) }
+            else {
+                while t.rows[i].width() < id { t.rows[i].add("") }
+                t.rows[i].add(flag)
+            }
+        }
+        at = end
+    }
+    for i in 0..hit.len() {
+        if hit[i] == 0 { fail Problem { message:"Pre ${paths[i]} sa nenašla zhoda s NSA LTE. Skontroluj čas, MCC/MNC a toleranciu ±$tol ms." } }
+    }
+    id
+}

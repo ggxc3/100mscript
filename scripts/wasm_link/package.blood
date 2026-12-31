@@ -1,0 +1,5 @@
+Package {
+    name: "wasm_link"
+    entry: "wasm_link.main"
+    caps: [.Process, .Stdio, .Env]
+}

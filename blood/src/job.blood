@@ -12,7 +12,7 @@ const PROTOCOL: u8 = 2
 
 fn yes(v: bool) -> u8 { if v { 1 } else { 0 } }
 
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct JobSpec {
     task: u8, target: u8, tech: u8, combined: u8,
     frequency: u8, mobile: u8, empty: u8, custom: u8, excluded: u8, timed: u8,
@@ -27,7 +27,7 @@ pub struct JobSpec {
 
 // A job may suspend for external IO at two points: discovery of the scanners
 // and opening the supplied files. Never reorder errors across those points.
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct Workflow {
     frequency: u8, coverage: u8, expand_scanners: u8, segments: u8,
     lte_source: u8, grid: u8, stations: u8, reporting: u8,
@@ -37,7 +37,6 @@ pub struct Workflow {
     require_time: u8, diagnose_nsa: u8, count_anchors: u8
 }
 
-@export("measure_job_start")
 pub fn job_start(c: JobSpec, zone: [u8], mut w: Workflow, mut error: [u8]) -> u64 {
     let coverage = c.task >= JOB_COVERAGE
     let frequency = c.task == JOB_FREQUENCIES
@@ -75,7 +74,6 @@ pub fn job_start(c: JobSpec, zone: [u8], mut w: Workflow, mut error: [u8]) -> u6
     0
 }
 
-@export("measure_job_inputs")
 pub fn job_inputs(c: JobSpec, count: u64, sqc: u8, mut w: Workflow, mut error: [u8]) -> u64 {
     if count == 0 { return copy_text("Pridaj vstupné meranie CSV alebo SQC.",mut error) }
     if w.coverage == 0 {
@@ -169,7 +167,6 @@ pub fn job_inputs(c: JobSpec, count: u64, sqc: u8, mut w: Workflow, mut error: [
     0
 }
 
-@export("measure_job_output")
 pub fn job_output(w: Workflow, mut error: [u8]) -> u64 {
     if w.emit_csv == 0 {
         if w.emit_xlsx == 0 || (w.grid == 0 && w.stations == 0) {

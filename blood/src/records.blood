@@ -1,0 +1,193 @@
+namespace measure
+
+const COLUMN_KEYS: [str;10] = ["latitude","longitude","frequency","pci","mcc","mnc","rsrp","sinr","nr","speed"]
+
+@derive(std.Json, std.Default)
+struct Schema {
+    columns: Vec<str>, header_line: u64, header: str, encoding: str, technology: str,
+    @std.Json(omit_empty: true) sample_date: Option<str>
+}
+
+@derive(std.Json)
+struct Preview {
+    schema: Schema,
+    legacy: Map<str,str>, frequency: Map<str,str>, lte: Map<str,str>,
+    @std.Json(rename: "5g_sa") sa: Map<str,str>,
+    @std.Json(rename: "5g_nsa") nsa: Map<str,str>,
+    gsm: Map<str,str>
+}
+
+@derive(std.Default)
+struct Names { data: Vec<u8>, ends: Vec<u64> }
+
+fn Names.add(mut names: Names, label: [u8]) -> u64 {
+    let i = names.ends.len()
+    names.data.push_bytes(label)
+    names.ends.push(names.data.len())
+    i
+}
+
+fn Names.name(names: Names, i: u64) -> str { col_name(names.data,names.ends,i) }
+
+fn packed(labels: [str]) -> Names {
+    let names = Names.default()
+    for label in labels { let _ = names.add(label) }
+    names
+}
+
+fn Names.finish(names: Names, width: u64) -> (Vec<str>,str) fails { Problem } {
+    let buf = Vec.filled(names.data.len()+48*width,0u8)
+    let ends = Vec.filled(width,0u64)
+    let code = finalize_columns(names.data,names.ends,mut buf,mut ends)
+    let columns = Vec.with_capacity<str>(width)
+    for i in 0..width {
+        let name = col_name(buf,ends,i)
+        if code == i+4 { fail Problem { message:"Nejednoznačné stĺpce pri názve $name" } }
+        columns.push(move name)
+    }
+    let technology = match code { 1 => "gsm", 2 => "lte", 3 => "5g", _ => "unknown" }
+    (columns,technology)
+}
+
+fn column_names(names: Names, ids: [u64]) -> Map<str,str> {
+    let out = Map.new<str,str>()
+    for i in 0..FIELD_COUNT {
+        if ids[i] < names.ends.len() { out.insert(COLUMN_KEYS[i].clone(),names.name(ids[i])) }
+    }
+    out
+}
+
+fn suggest_input(names: Names, lte: bool) -> Map<str,str> {
+    let ids = [NO_COLUMN;8]
+    suggest_columns(names.data,names.ends,yes(lte),mut ids)
+    column_names(names,ids)
+}
+
+fn suggest_radio(names: Names, tech: u8) -> Map<str,str> {
+    let ids = [NO_COLUMN;28]
+    let req = RadioRequest.default()
+    req.technology = tech
+    let _ = radio_columns(names.data,names.ends,req,mut ids)
+    column_names(names,ids)
+}
+
+fn preview_entry(move schema: Schema) -> Preview {
+    let n = packed(schema.columns)
+    let frequency = suggest_input(n,schema.technology == "lte")
+    Preview { schema, legacy:suggest_input(n,false), frequency, lte:suggest_radio(n,LTE),
+        sa:suggest_radio(n,SA), nsa:suggest_radio(n,NSA), gsm:suggest_radio(n,GSM) }
+}
+
+// A field boundary fits u16 for most measurement rows. Keep wide offsets
+// only for exceptionally long diagnostic lines or expanded edited records.
+struct Row {
+    text: Vec<u8> = [], ends: Vec<u16> = [], wide: Vec<u32> = [],
+    source: u64 = 0, original: u64 = 0, time: i64 = std.i64.MIN
+}
+
+fn record(data: [u8], offsets: [u32], source: u64, original: u64, time: i64) -> Row {
+    let row = Row { text:data.to_vec(), source, original, time }
+    if data.len() > 65535 {
+        row.wide = offsets.to_vec()
+    } else {
+        row.ends = Vec.with_capacity<u16>(offsets.len())
+        for end in offsets { row.ends.push(end.to_u16()) }
+    }
+    row
+}
+
+fn Row.raw(row: Row, i: u64) -> [u8] from { row } { field(row.text,row.ends,row.wide,i) }
+fn Row.get(row: Row, i: u64) -> str { utf(row.raw(i)) }
+fn Row.width(row: Row) -> u64 { row.ends.len()+row.wide.len() }
+
+fn Row.add(mut row: Row, bytes: [u8]) {
+    row.text.push_bytes(bytes)
+    if row.text.len() <= 65535 { row.ends.push(row.text.len().to_u16()) }
+    else {
+        if row.ends.len() > 0 {
+            row.wide.reserve(row.ends.len()+1)
+            for x in row.ends { row.wide.push(x.to_u32()) }
+            row.ends = []
+        }
+        row.wide.push(row.text.len().to_u32())
+    }
+}
+
+fn Row.blank(row: Row, width: u64) -> Row {
+    Row { text:Vec.with_capacity_u8(row.text.len()+32), ends:Vec.with_capacity<u16>(width),
+        source:row.source, original:row.original, time:row.time }
+}
+
+struct Edit { index: u64, text: str }
+fn Row.edit(mut row: Row, edits: [Edit]) {
+    if edits.len() == 0 { return }
+    let width = row.width()
+    let same = true
+    for e in edits {
+        if e.index == NO_COLUMN { continue }
+        width = std.num.max(width,e.index+1)
+        if row.raw(e.index).len() != e.text.len() { same = false }
+    }
+    if same && width == row.width() {
+        for e in edits {
+            if e.index >= width { continue }
+            let at = if e.index == 0 { 0u64 } else if row.ends.len() != 0 { row.ends[e.index-1].to_u64() } else { row.wide[e.index-1].to_u64() }
+            let _ = std.slice.copy_bytes(mut row.text[at..],e.text)
+        }
+        return
+    }
+    let next = row.blank(width)
+    for i in 0..width {
+        let set = for e in edits {
+            if e.index == i { next.add(e.text)
+                break true }
+        } else { false }
+        if !set { next.add(row.raw(i)) }
+    }
+    row = move next
+}
+
+fn split_input(data: [u8], sep: u8) -> Names {
+    let n = Names { data:Vec.filled(data.len(),0u8), ends:[] }
+    let ends = Vec.filled(std.bytes.count_byte(data,sep)+1,0u32)
+    let count = csv_line(data,sep,mut n.data,mut ends)
+    for i in 0..count { n.ends.push(ends[i].to_u64()) }
+    n.data.truncate(if count == 0 { 0 } else { n.ends[count-1] })
+    n
+}
+
+test "record edit preserves wider rows and physical numbering" {
+    let r = record("abcdefghij",[1u32,8,10],2,5,0)
+    r.edit([Edit { index:1,text:"1234567" }])
+    assert r.get(1) == "1234567" && r.get(2) == "ij"
+    let many = Vec.filled(70000,65u8)
+    r.edit([Edit { index:1,text:utf(many) },Edit { index:4,text:"Ž" }])
+    assert r.raw(1).len() == 70000 && r.get(2) == "ij" && r.get(3) == "" && r.get(4) == "Ž"
+    assert r.width() == 5 && r.source == 2 && r.original == 5
+}
+
+// Device identifiers and raw CSV numbers never acquire a decimal ".0".
+// Keep full precision even when the shortest representation is scientific.
+fn compact_number(x: f64) -> str {
+    let v = ""
+    std.text.push_f64_shortest_compact(mut v,x)
+    v
+}
+
+fn raw_number(x: f64) -> str {
+    let v = compact_number(x)
+    let e = std.bytes.find_byte_opt(v,101) ?? return v
+    let shift = std.num.parse_i64(v[e+1..]) ?? return v
+    let mantissa = v[..e].clone()
+    let digits = mantissa.replace("-","").replace(".","")
+    let result = if x < 0.0 { "-" } else { "" }
+    if shift < 0 {
+        result.push("0.")
+        for _ in 1..(-shift).to_u64() { result.push("0") }
+        result.push(digits)
+    } else {
+        result.push(digits)
+        for _ in digits.len()..shift.to_u64()+1 { result.push("0") }
+    }
+    result
+}

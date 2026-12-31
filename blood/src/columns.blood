@@ -73,7 +73,6 @@ fn col_default(keys: [str], id: u64, lte: bool) -> u64 {
     }
     best
 }
-@export("measure_find_column")
 pub fn find_column(data: [u8], ends: [u64], width: u64) -> u64 {
     let keys = col_keys(data,ends[..width])
     for i in width..ends.len() {
@@ -82,7 +81,6 @@ pub fn find_column(data: [u8], ends: [u64], width: u64) -> u64 {
     }
     NO_COLUMN
 }
-@export("measure_suggest_columns")
 pub fn suggest_columns(data: [u8], ends: [u64], lte: u8, mut indices: [u64]) {
     let keys = col_keys(data,ends)
     for id in 0..FIELD_COUNT { indices[id] = col_default(keys,id,lte != 0) }
@@ -91,7 +89,6 @@ pub fn suggest_columns(data: [u8], ends: [u64], lte: u8, mut indices: [u64]) {
 // Expected names follow the original header in KEYS order. For frequency
 // mode the exact physical Hz label is supplied in place of its alias.
 // Return codes 1..8 identify missing names and 11..18 ambiguous aliases.
-@export("measure_resolve_columns")
 pub fn resolve_columns(data: [u8], ends: [u64], physical: u8, mut indices: [u64]) -> u64 {
     let width = ends.len()-FIELD_COUNT
     let keys = col_keys(data,ends[..width])
@@ -136,7 +133,6 @@ test "LTE, NR and direct Hz names stay distinct" {
 
 // Generated names never exceed two 20-digit unsigned integers plus prefixes.
 // Codes 0..3 name the technology. Larger results carry the conflicting index.
-@export("measure_finalize_columns")
 pub fn finalize_columns(data: [u8], ends: [u64], mut text: [u8], mut offsets: [u64]) -> u64 {
     let labels = Map.new<str,u64>()
     let seen = Set.new<str>()
@@ -163,9 +159,8 @@ pub fn finalize_columns(data: [u8], ends: [u64], mut text: [u8], mut offsets: [u
 // column may use its alias, but physical Hz and a channel number are never
 // coalesced just because both can be suggested as "frequency". Retain the
 // raw spelling as a second projection if another file uses it directly.
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct ColumnLink { raw: u64, mapped: u64 }
-@export("measure_union_columns")
 pub fn union_columns(data: [u8], ends: [u64], aliases: [u64],
                      mut representatives: [u64], mut links: [ColumnLink]) -> u64 {
     let keys = col_keys(data,ends)
@@ -192,7 +187,6 @@ pub fn union_columns(data: [u8], ends: [u64], aliases: [u64],
     }
     ids.len()
 }
-@export("measure_union_plans")
 pub fn union_plans(links: [ColumnLink], sources: [u64], width: u64, mut plans: [u64]) {
     let start = 0u64
     for s in 0..sources.len() {
@@ -205,7 +199,7 @@ pub fn union_plans(links: [ColumnLink], sources: [u64], width: u64, mut plans: [
     }
 }
 
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct InputNumber { original: u64, update: u8, skip: u8 }
 fn input_skipped(skipped: [u64], h: u64) -> bool {
     let a = 0u64
@@ -218,7 +212,6 @@ fn input_skipped(skipped: [u64], h: u64) -> bool {
 }
 // Reuse a previous spreadsheet row only for single-source evaluation.
 // Unknown row labels become fatal when a list of exclusions is applied.
-@export("measure_input_numbers")
 pub fn input_numbers(data: [u8], ends: [u64], first: u64, max_row: u64,
                      skipped: [u64], mut rows: [InputNumber]) -> u8 {
     for i in 0..rows.len() {
@@ -242,7 +235,6 @@ pub fn input_numbers(data: [u8], ends: [u64], first: u64, max_row: u64,
 
 // Drafts contain individual and combined rows. Those private extra columns
 // are available only when the exported scope includes a combined record.
-@export("measure_output_header")
 pub fn output_header(data: [u8], ends: [u64], stats: u8) -> i64 {
     let extra: Vec<str> = if stats == 0 {
         ["Networks_measured","Networks_outside","Networks_inside","Scope"]
@@ -257,7 +249,6 @@ pub fn output_header(data: [u8], ends: [u64], stats: u8) -> i64 {
 
 // The output is always in the original file order, irrespective of how
 // the checkboxes were clicked. Return exactly which name failed validation.
-@export("measure_output_selection")
 pub fn output_selection(data: [u8], ends: [u64], width: u64,
                         explicit: u8, mut selected: [u8]) -> u64 {
     if explicit != 0 && ends.len() == width { return 1 }
@@ -281,7 +272,6 @@ pub fn output_selection(data: [u8], ends: [u64], width: u64,
 // CSV readers lend the original field bytes including hidden Scope. Testing
 // the scope before selection avoids retaining an unrequested output column.
 // mode 0 keeps all records, 1 operators only, 2 the best per zone only.
-@export("measure_output_row")
 pub fn output_row(data: [u8], ends: [u64], selected: [u64], mode: u8, mut out: [u8]) -> u64 {
     if mode != 0 {
         if ends.len() == 0 { return NO_COLUMN }

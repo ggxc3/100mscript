@@ -49,10 +49,8 @@ struct Scanner {
     ready: bool = false
 }
 
-@export("measure_scanner_open")
 pub fn scanner_open(device: u16) -> u64 { std.hot.box_new(Scanner { device }) }
 
-@export("measure_scanner_close")
 pub fn scanner_close(handle: u64) { std.hot.box_drop<Scanner>(handle) }
 
 fn moment(ms: u32, pos: u64) -> u64 { (ms.to_u64() << 32) | pos }
@@ -157,17 +155,14 @@ fn push_frame(mut state: Scanner, b: [u8], pos: u64, mut info: ScannerInfo) need
     }
 }
 
-@export("measure_scanner_push")
-pub fn scanner_push(handle: u64, b: [u8], pos: u64, mut info: ScannerInfo, mut err: [u8]) -> u64 {
-    provide { GeoMath } {
-        let s = std.hot.box_take<Scanner>(handle)
-        let n = try {
-            push_frame(mut s,b,pos,mut info)?
-            0u64
-        } catch { RomesError { message } => copy_text(message,mut err) }
-        std.hot.box_put(handle,move s)
-        n
-    }
+pub fn scanner_push(handle: u64, b: [u8], pos: u64, mut info: ScannerInfo, mut err: [u8]) -> u64 needs { GeoMath } {
+    let s = std.hot.box_take<Scanner>(handle)
+    let n = try {
+        push_frame(mut s,b,pos,mut info)?
+        0u64
+    } catch { RomesError { message } => copy_text(message,mut err) }
+    std.hot.box_put(handle,move s)
+    n
 }
 
 fn prepare_scans(mut s: Scanner) fails { RomesError } {
@@ -192,13 +187,13 @@ fn prepare_scans(mut s: Scanner) fails { RomesError } {
     s.ready = true
 }
 
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct ScannerRow {
     hz: u64, channel: u64, cid: u64, lat: f64, lon: f64, altitude: f64, speed: f64,
     ms: u32, area: u32, pci: u16, mcc: u16, mnc: u16, extra_mcc: u16, extra_mnc: u16,
     bw: u16, ssb: u8, flag: u8, extra: u8
 }
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct ScannerBatch { rows: u64, progress: f64, done: u8 }
 
 fn gps_rounded(v: f64) -> f64 {
@@ -297,7 +292,6 @@ fn read_scans(mut s: Scanner, mut rows: [ScannerRow], mut signal: [i16], mut bat
     batch.done = if s.scan == s.scans.len() {1} else {0}
     batch.progress = if batch.done == 1 {1.0} else {s.scan.to_f64()/s.scans.len().to_f64()}
 }
-@export("measure_scanner_read")
 pub fn scanner_read(handle: u64, mut rows: [ScannerRow], mut signal: [i16], mut batch: ScannerBatch, mut err: [u8]) -> u64 {
     let s = std.hot.box_take<Scanner>(handle)
     let n = try {

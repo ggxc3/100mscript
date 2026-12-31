@@ -1,0 +1,315 @@
+namespace measure
+
+// The map and CSV consume the same winning rows. Retain the winning
+// values only. Raw drive rows can be released before viewing a result.
+@derive(Copy)
+enum Reading {
+    Signal { rsrp:f64, sinr:Option<f64>, good:bool }
+    Coverage { power:f64, sinr:Option<f64>, outside:bool, inside:bool, lte:Option<[bool;2]> }
+    Indication { outside:bool, inside:bool }
+    Combined { measured:u64, outside:u64, inside:u64 }
+    Generated
+    Frequencies { strongest:f64, channels:u64, matching:u64, matching_bw:u64 }
+}
+
+@derive(Copy, std.Default)
+struct MarkerDetail {
+    best_network:Option<(u16,u16)>, source:Option<(u64,u64)>, radius_counts:Option<(u64,u64)>,
+    samples:u64, pci:Option<u16>, frequency_hz:Option<f64>, nr:Option<bool>,
+    area:Option<((i32,i32),u32)>
+}
+
+@derive(Copy, std.Json)
+struct Channel { hz:f64, power:f64, matching:bool, matching_bw:bool, samples:u64 }
+
+@derive(Copy)
+struct Marker {
+    cell:CellKey, xy:MapXY, heading:Heading, reading:Reading,
+    detail:MarkerDetail
+}
+
+@derive(std.Default)
+struct MapLayer {
+    mcc:str, mnc:str, technology:str, points:Vec<Marker>, channels:Map<CellKey,Vec<Channel>>
+}
+
+@derive(std.Default)
+struct Collector {
+    active:bool, layers:Vec<MapLayer>, intervals:Map<i64,Map<str,Vec<i64>>>,
+    signals:Vec<str>, workbook_rows:Vec<WorkbookRow>
+}
+
+fn Collector.layer_id(mut map:Collector, mcc:str, mnc:str, tech:str) -> u64 {
+    for i in 0..map.layers.len() {
+        let .Some(l) = map.layers.get_view(i) else { continue }
+        if l.mcc == mcc && l.mnc == mnc && l.technology == tech { return i }
+    }
+    let i = map.layers.len()
+    let l = MapLayer.default()
+    l.mcc = mcc.clone()
+    l.mnc = mnc.clone()
+    l.technology = tech.clone()
+    map.layers.push(move l)
+    i
+}
+
+fn Collector.record(mut map:Collector, mcc:str, mnc:str, tech:str, p:Marker) {
+    if !map.active { return }
+    let i = map.layer_id(mcc,mnc,tech)
+    map.layers[i].points.push(p)
+}
+
+fn MapLayer.channel(mut layer:MapLayer, cell:CellKey, xy:MapXY, heading:Heading, v:Channel) {
+    let n = layer.points.len()
+    let state = ChannelReading.default()
+    if n != 0 && layer.points[n-1].cell == cell {
+        let last = layer.points[n-1]
+        if last.reading is .Frequencies { strongest,channels,matching,matching_bw } {
+            state = ChannelReading { power:strongest,count:channels,center:matching,bandwidth:matching_bw,
+                samples:last.detail.samples }
+        }
+    }
+    let replace = add_channel(mut state,v.power,v.samples,yes(v.matching),yes(v.matching_bw)) != 0
+    layer.channels.push_entry(cell,v)
+    let reading = Reading.Frequencies { strongest:state.power,channels:state.count,matching:state.center,matching_bw:state.bandwidth }
+    if state.count > 1 {
+        if replace { layer.points[n-1].heading = heading }
+        layer.points[n-1].reading = reading
+        layer.points[n-1].detail.samples = state.samples
+    } else {
+        let detail = MarkerDetail.default()
+        detail.samples = state.samples
+        layer.points.push(Marker { cell,xy,heading,reading,detail })
+    }
+}
+
+fn label_order(a:str,b:str) -> Ordering {
+    let x = number(a)
+    let y = number(b)
+    if !std.f64.is_finite(x) { x = std.f64.INFINITY }
+    if !std.f64.is_finite(y) { y = std.f64.INFINITY }
+    let k = numeric_order(x,y)
+    if k is .Equal { return std.bytes.cmp(a,b) }
+    k
+}
+
+fn Collector.sort(mut map:Collector) {
+    for layer in mut map.layers { layer.points.sort_unstable_by { a,b => a.cell.cmp(b.cell) } }
+    map.layers.sort_unstable_by { a,b =>
+        let diff = std.bytes.cmp(a.technology,b.technology)
+        if diff is .Equal { diff = label_order(a.mcc,b.mcc) }
+        if diff is .Equal { diff = label_order(a.mnc,b.mnc) }
+        diff
+    }
+}
+
+fn heading_angle(h:Heading) -> f64 needs { GeoMath } {
+    if h.east == 0.0 && h.north == 0.0 { return std.f64.NAN }
+    map_angle(h.east,h.north)
+}
+
+fn outcome_status(r:Reading, filters:u8, indoor:u8) -> f64 {
+    let (chan,n,a,b) = match r {
+        .Generated => (0u8,0u64,0u64,0u64),
+        .Signal { good, .. } => (0u8,1u64,yes(good).to_u64(),yes(good).to_u64()),
+        .Coverage { outside, inside, .. } => (0u8,1u64,yes(outside).to_u64(),yes(inside).to_u64()),
+        .Indication { outside, inside } => (0u8,1u64,yes(outside).to_u64(),yes(inside).to_u64()),
+        .Combined { measured, outside, inside } => (0u8,measured,outside,inside),
+        .Frequencies { channels, matching_bw, .. } => (1u8,channels,matching_bw,0u64)
+    }
+    map_outcome(chan,n,a,b,indoor,filters).to_f64()
+}
+
+fn MapLayer.send(l:MapLayer,c:Config) -> str needs { Files, GeoMath } {
+    let filters = if c.filter_paths is .Some(v) && v.len() != 0 { 1u8 } else { 0u8 }
+    let task = task_of(c)
+    let cells = task == JOB_AREA || (task != JOB_POINTS && c.zone_mode != "segments")
+    let buf = Vec.filled(std.num.min(8192u64,l.points.len())*15,0.0f64)
+    let i = 0u64
+    for p in l.points {
+        buf[i] = p.xy.x
+        buf[i+1] = p.xy.y
+        buf[i+2] = heading_angle(p.heading)
+        buf[i+3] = outcome_status(p.reading,filters,0)
+        buf[i+4] = outcome_status(p.reading,filters,1)
+        buf[i+5] = p.cell.x.to_f64()
+        buf[i+6] = p.cell.y.to_f64()
+        if cells {
+            if p.detail.area is .Some(area) {
+                let ((e,n),_) = area
+                grid_outline(e,n,mut buf[i+7..i+15])
+            } else { square(p.cell.x,p.cell.y,c.zone_size_m,mut buf[i+7..i+15]) }
+        }
+        i += 15
+        if i == buf.len() { Files.points(buf)
+            i = 0 }
+    }
+    if i != 0 { Files.points(buf[..i]) }
+    if cells { "{\"square\":true}" } else { "{\"square\":false}" }
+}
+
+@derive(std.Json)
+struct Plot {
+    id:u64, extent:Vec<f64>, technology:Option<str>, mcc:str, mnc:str, combined:bool, size:u64
+}
+
+fn Collector.plots(map:Collector) -> Vec<Plot> {
+    let result = Vec.new<Plot>()
+    for i in 0..map.layers.len() {
+        let .Some(l) = map.layers.get_view(i) else { continue }
+        if l.points.len() == 0 { continue }
+        let first = l.points[0]
+        let extent:Vec<f64> = [first.xy.x,first.xy.y,first.xy.x,first.xy.y]
+        for p in l.points {
+            extent[0] = std.num.min(extent[0],p.xy.x)
+            extent[1] = std.num.min(extent[1],p.xy.y)
+            extent[2] = std.num.max(extent[2],p.xy.x)
+            extent[3] = std.num.max(extent[3],p.xy.y)
+        }
+        result.push(Plot { id:i,extent,technology:if l.technology.len() == 0 { .None } else { .Some(l.technology.clone()) },
+            mcc:l.mcc.clone(),mnc:l.mnc.clone(),combined:first.reading is .Combined { .. },size:l.points.len() })
+    }
+    result
+}
+
+fn coord_text(x:f64) -> str { std.text.fmt_f64_fixed_ties_even(coordinate(x),6) }
+
+fn reading_text(r:Reading) -> str {
+    match r {
+        .Generated => "\"Generated\"",
+        .Signal { rsrp,sinr,good } => "{\"Signal\":{\"rsrp\":${std.json.encode(rsrp)},\"sinr\":${std.json.encode(sinr)},\"good\":$good}}",
+        .Coverage { power,sinr,outside,inside,lte } => {
+            let anchor = if lte is .Some(a) { "[${a[0]},${a[1]}]" } else { "null" }
+            "{\"Coverage\":{\"power\":${std.json.encode(power)},\"sinr\":${std.json.encode(sinr)},\"outside\":$outside,\"inside\":$inside,\"lte\":$anchor}}"
+        },
+        .Indication { outside,inside } => "{\"Indication\":{\"outside\":$outside,\"inside\":$inside}}",
+        .Combined { measured,outside,inside } => "{\"Combined\":{\"measured\":$measured,\"outside\":$outside,\"inside\":$inside}}",
+        .Frequencies { strongest,channels,matching,matching_bw } => {
+            "{\"Frequencies\":{\"strongest\":${std.json.encode(strongest)},\"channels\":$channels,\"matching\":$matching,\"matching_bw\":$matching_bw}}"
+        }
+    }
+}
+
+@derive(std.Json)
+struct WireDetail {
+    best_network:Option<Vec<u16>>, source:Option<Vec<u64>>, radius_counts:Option<Vec<u64>>,
+    samples:u64, pci:Option<u16>, frequency_hz:Option<f64>, nr:Option<bool>,
+    @std.Json(raw:true) area:str
+}
+
+fn wire_detail(d:MarkerDetail) -> WireDetail {
+    let v = WireDetail { best_network:.None,source:.None,radius_counts:.None,samples:d.samples,pci:d.pci,
+        frequency_hz:d.frequency_hz,nr:d.nr,area:"null" }
+    if d.best_network is .Some(k) { let (a,b) = k
+        v.best_network = .Some([a,b]) }
+    if d.source is .Some(k) { let (a,b) = k
+        v.source = .Some([a,b]) }
+    if d.radius_counts is .Some(k) { let (a,b) = k
+        v.radius_counts = .Some([a,b]) }
+    if d.area is .Some(k) { let ((a,b),c) = k
+        v.area = "[[$a,$b],$c]" }
+    v
+}
+
+@derive(std.Json)
+struct PointInfo {
+    cell:Vec<i64>, coordinates:Vec<str>, @std.Json(raw:true) reading:str, detail:WireDetail, channels:Option<Vec<Channel>>,
+    intervals:Option<Map<str,Vec<i64>>>
+}
+
+fn Collector.show(map:Collector, c:Config, q:std.json.Cursor, detail:bool) -> str needs { Files, GeoMath } fails { Problem } {
+    let i = request_field<u64>(q,"index") ?? fail Problem { message:"Vyberte sieť." }
+    let .Some(l) = map.layers.get_view(i) else { fail Problem { message:"Neznáma vrstva mapy." } }
+    if !detail { return l.send(c) }
+    let j = request_field<u64>(q,"point") ?? fail Problem { message:"Vyberte bod." }
+    require(j < l.points.len(),"Bod sa nenašiel.")?
+    let p = l.points[j]
+    let (lon,lat) = wgs84(krovak(),p.xy.x,p.xy.y)
+    let info = PointInfo { cell:[p.cell.x,p.cell.y],coordinates:[coord_text(lat),coord_text(lon)],reading:reading_text(p.reading),
+        detail:wire_detail(p.detail),channels:l.channels.lookup(p.cell),intervals:map.intervals.lookup(p.cell.x) }
+    std.json.encode(info)
+}
+
+@derive(std.Json)
+struct Observed { tech:str, power:str, frequency:str, size:u64, skipped:u64 }
+
+fn sensor_value(x:f64) -> f64 {
+    if std.f64.is_finite(x) { x } else { std.f64.NAN }
+}
+
+fn observation_columns(columns:[str],names:Map<str,str>,tech:u8) -> [u64;8] fails { Problem } {
+    let suggested = suggest_radio(packed(columns),tech)
+    let indices = [NO_COLUMN;8]
+    let keys = ["latitude","longitude","mcc","mnc","rsrp","sinr","pci","frequency"]
+    for i in 0..keys.len() {
+        let key = keys[i]
+        if names.lookup_str(key) is .Some(name) {
+            indices[i] = find_name(columns,[name])
+            if i < 2 || indices[i] != NO_COLUMN { continue }
+        }
+        if suggested.lookup_str(key) is .Some(name) { indices[i] = find_name(columns,[name]) }
+    }
+    require(indices[0] != NO_COLUMN && indices[1] != NO_COLUMN && indices[0] != indices[1],
+        "Chýbajú dva rôzne stĺpce GPS. Skontroluj šírku a dĺžku v Mapovaní.")?
+    indices
+}
+
+fn raw_observations(path:str,q:std.json.Cursor) -> str needs { Files,GeoMath } fails { Problem } {
+    require(path.len() != 0,"Chýba meranie.")?
+    let encoding = q.str_or("encoding","auto") ?? "auto"
+    let source = q.str_or("tech","") ?? ""
+    let names = request_field<Map<str,str>>(q,"names") ?? Map.new<str,str>()
+    require(source.len() == 0 || slug(tech_code(source)) == source,"Neznáma technológia merania.")?
+    let rows = Vec.new<Row>()
+    let progress = FileProgress.default()
+    let schema = if source.len() == 0 {
+        let options = preview_schemas(path,encoding)?
+        require(options.len() > 0,"V SQC chýba podporovaný skener.")?
+        options[0].clone()
+    } else { source_rows(path,charset(encoding)?,tech_code(source),0,true,mut rows,mut progress)? }
+    let kind = if source.len() > 0 { tech_code(source) }
+        else if schema.technology == "5g" { SA } else { tech_code(schema.technology) }
+    let label = if source.len() > 0 { tech_label(kind) }
+        else if schema.technology == "unknown" { "CSV" } else if kind == SA { "5G" } else { tech_label(kind) }
+    let cols = observation_columns(schema.columns,names,kind)?
+    let times = clock_columns(schema.columns)
+    let _ = source_rows(path,charset(encoding)?,kind,0,false,mut rows,mut progress)?
+    let cal = calendar()
+    let proj = krovak()
+    let skipped = 0u64
+    let vals = Vec.with_capacity<f64>(rows.len()*12)
+    let fixes = Vec.with_capacity<Fix>(rows.len())
+    for r in move rows {
+        let p = PlotPoint.default()
+        if observation(r.text,r.ends,r.wide,cols,proj,mut p) == 0 { skipped += 1
+            continue }
+        let time = r.time
+        if time == std.i64.MIN { time = local_ms(mut cal,r.raw(times[0]),r.raw(times[1])) }
+        if time == std.i64.MIN { time = instant(mut cal,r.raw(times[2])) }
+        fixes.push(Fix { x:p.x,y:p.y,time,east:0.0,north:0.0 })
+        vals.push(p.x)
+        vals.push(p.y)
+        vals.push(std.f64.NAN)
+        vals.push(if time == std.i64.MIN { std.f64.NAN } else { time.to_f64() })
+        vals.push(if p.mcc <= 65535 && p.mnc <= 65535 { p.mcc.to_f64()*1000.0+p.mnc.to_f64() } else { std.f64.NAN })
+        vals.push(r.original.to_f64())
+        vals.push(p.lat)
+        vals.push(p.lon)
+        vals.push(sensor_value(p.power.to_f64()))
+        vals.push(sensor_value(p.quality.to_f64()))
+        vals.push(if p.pci <= 65535 { p.pci.to_f64() } else { std.f64.NAN })
+        vals.push(sensor_value(p.frequency))
+    }
+    orient(mut fixes,[])
+    for i in 0..fixes.len() {
+        vals[12*i+2] = heading_angle(Heading { east:fixes[i].east,north:fixes[i].north })
+    }
+    let at = 0u64
+    while at < vals.len() {
+        let end = std.num.min(at+8192*12,vals.len())
+        Files.points(vals[at..end])
+        at = end
+    }
+    std.json.encode(Observed { tech:label,power:if cols[4] < schema.columns.len() { schema.columns[cols[4]].clone() } else { "" },
+        frequency:if cols[7] < schema.columns.len() { schema.columns[cols[7]].clone() } else { "" },size:fixes.len(),skipped })
+}

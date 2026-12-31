@@ -1,0 +1,217 @@
+namespace measure
+
+// SpreadsheetML templates may use a default namespace or qualified names.
+// Resolve the first sheet through the workbook's relationship instead of
+// guessing its file name. The archive is never extracted to the file system.
+const BAD_SHEET:str = "Nedá sa načítať šablóna XLSX."
+const NO_SHEET:str = "V šablóne chýba prvý hárok."
+
+struct SheetXml {
+    reader:xml.Scanner
+    stack:Vec<xml.Token> = []
+}
+
+fn sheet_xml(data:[u8]) -> SheetXml {
+    let reader = xml.Scanner.new()
+    reader.push(data)
+    reader.finish()
+    SheetXml { reader }
+}
+
+fn SheetXml.next(mut s:SheetXml) -> Option<xml.Token> fails { Problem } {
+    let step = s.reader.next() ?? fail Problem { message:BAD_SHEET }
+    let .Token { token } = step else {
+        require(s.stack.len() == 0,BAD_SHEET)?
+        return .None
+    }
+    if token.kind == .StartTag {
+        require(s.stack.len() < 1024,BAD_SHEET)?
+        s.stack.push(token)
+    } else if token.kind == .EndTag {
+        let open = s.stack.pop() ?? fail Problem { message:BAD_SHEET }
+        let bytes = s.reader.buffer()
+        require(open.qualified(bytes) == token.qualified(bytes),BAD_SHEET)?
+    }
+    .Some(token)
+}
+
+fn sheet_part(book:zip.Archive,path:str) -> Vec<u8> fails { Problem } {
+    book.bytes(path,zip.Options.default()) ?? fail Problem { message:BAD_SHEET }
+}
+
+fn sheet_attr(t:xml.Token,buf:[u8],name:str) -> str {
+    if t.attr(buf,name) is .Some(a) { a.value(buf) } else { "" }
+}
+
+fn sheet_target(book:zip.Archive) -> str fails { Problem } {
+    let doc = sheet_xml(sheet_part(book,"xl/workbook.xml")?)
+    let id = ""
+    while doc.next()? is .Some(t) {
+        let buf = doc.reader.buffer()
+        if (t.kind == .StartTag || t.kind == .EmptyTag) && t.named(buf,"sheet") {
+            id = sheet_attr(t,buf,"id")
+            break
+        }
+    }
+    require(id.len() > 0,NO_SHEET)?
+    let rels = sheet_xml(sheet_part(book,"xl/_rels/workbook.xml.rels")?)
+    while rels.next()? is .Some(t) {
+        let buf = rels.reader.buffer()
+        if (t.kind != .StartTag && t.kind != .EmptyTag) || !t.named(buf,"Relationship") { continue }
+        if sheet_attr(t,buf,"Id") != id { continue }
+        require(sheet_attr(t,buf,"TargetMode") != "External",BAD_SHEET)?
+        let target = sheet_attr(t,buf,"Target").replace("\\","/")
+        if target.starts_with("/") { return target[1..].clone() }
+        if target.starts_with("./") { return "xl/${target[2..]}" }
+        return "xl/$target"
+    }
+    fail Problem { message:NO_SHEET }
+}
+
+fn sheet_strings(book:zip.Archive) -> Vec<str> fails { Problem } {
+    let values = Vec.new<str>()
+    let part = "xl/sharedStrings.xml"
+    if book.find(part) is .None { return values }
+    let doc = sheet_xml(sheet_part(book,part)?)
+    let value = ""
+    let text = false
+    let phonetic = false
+    while doc.next()? is .Some(t) {
+        let buf = doc.reader.buffer()
+        match t.kind {
+            .Text => if text { value.push(xml.decode(t.content(buf))) },
+            .Cdata => if text { value.push(utf(t.content(buf))) },
+            .StartTag => {
+                if t.named(buf,"rPh") { phonetic = true }
+                else if t.named(buf,"t") { text = !phonetic }
+            },
+            .EndTag | .EmptyTag => {
+                if t.named(buf,"rPh") { phonetic = false }
+                else if t.named(buf,"t") { text = false }
+                else if t.named(buf,"si") { values.push(std.mem.take(mut value)) }
+            },
+            _ => {}
+        }
+    }
+    values
+}
+
+fn sheet_address(label:str) -> (u32,u32) fails { Problem } {
+    let i = 0u64
+    let col = 0u32
+    if i < label.len() && label.byte(i) == 36 { i += 1 }
+    while i < label.len() {
+        let b = label.byte(i)
+        if b < 65 || b > 90 { break }
+        col = col*26+(b-64).to_u32()
+        require(col <= XL_COLUMNS,BAD_SHEET)?
+        i += 1
+    }
+    if i < label.len() && label.byte(i) == 36 { i += 1 }
+    let row = std.num.parse_u32(label[i..]) ?? 0
+    require(col > 0 && row > 0 && row <= XL_ROWS,BAD_SHEET)?
+    (col,row)
+}
+
+fn sheet_merge(label:str) -> SheetMerge fails { Problem } {
+    let parts = label.split(":")
+    require(parts.len() == 2,BAD_SHEET)?
+    let (a,b) = sheet_address(parts[0])?
+    let (c,d) = sheet_address(parts[1])?
+    SheetMerge { left:a,top:b,right:c,bottom:d }
+}
+
+struct SheetTemplate {
+    archive:zip.Archive, path:str, raw:Vec<u8>, slots:Vec<SheetSlot>
+}
+
+fn resolved_cell(mut doc:SheetXml, t:xml.Token, labels:[str]) -> (str,bool) fails { Problem } {
+    let kind = sheet_attr(t,doc.reader.buffer(),"t")
+    let value = ""
+    let formula = false
+    let read = false
+    let phonetic = false
+    let level = doc.stack.len()
+    while doc.next()? is .Some(tag) {
+        if doc.stack.len() < level { break }
+        let buf = doc.reader.buffer()
+        match tag.kind {
+            .Text => if read { value.push(xml.decode(tag.content(buf))) },
+            .Cdata => if read { value.push(utf(tag.content(buf))) },
+            .StartTag | .EmptyTag => {
+                if tag.named(buf,"f") { formula = true }
+                if tag.kind == .EmptyTag { continue }
+                if tag.named(buf,"rPh") { phonetic = true }
+                if tag.named(buf,"v") || tag.named(buf,"t") { read = !phonetic }
+            },
+            .EndTag => {
+                if tag.named(buf,"rPh") { phonetic = false }
+                if tag.named(buf,"v") || tag.named(buf,"t") { read = false }
+            },
+            _ => {}
+        }
+    }
+    if kind == "s" && value.len() > 0 {
+        let index = std.num.parse_u64(trimmed(value)) ?? labels.len()
+        require(index < labels.len(),BAD_SHEET)?
+        value = labels[index].clone()
+    }
+    (value,formula)
+}
+
+fn sheet_layout(raw:[u8],labels:[str],plan:SheetPlan) -> Vec<SheetSlot> fails { Problem } {
+    let doc = sheet_xml(raw)
+    let merged = Vec.new<SheetMerge>()
+    let cells = Vec.new<SheetCell>()
+    let text = std.bytes.Bytes.new()
+    let x = 0u32
+    let y = 0u32
+    let data = false
+    while doc.next()? is .Some(tag) {
+        if tag.kind == .EndTag && tag.named(raw,"sheetData") { data = false }
+        if tag.kind != .StartTag && tag.kind != .EmptyTag { continue }
+        if tag.named(raw,"mergeCell") { merged.push(sheet_merge(sheet_attr(tag,raw,"ref"))?) }
+        if tag.named(raw,"sheetData") { data = true }
+        if !data { continue }
+        if tag.named(raw,"row") {
+            x = 0
+            y = std.num.parse_u32(sheet_attr(tag,raw,"r")) ?? y+1
+            require(y > 0 && y <= XL_ROWS,BAD_SHEET)?
+        }
+        if !tag.named(raw,"c") { continue }
+        let address = sheet_attr(tag,raw,"r")
+        if address.len() == 0 { x += 1 }
+        else {
+            let (col,row) = sheet_address(address)?
+            require(row == y,BAD_SHEET)?
+            x = col
+        }
+        if tag.kind == .EmptyTag { continue }
+        let (value,formula) = resolved_cell(mut doc,tag,labels)?
+        if value.len() == 0 && !formula { continue }
+        let start = text.len()
+        text.push_str(value)
+        cells.push(SheetCell { start,end:text.len(),row:y,column:x,formula:yes(formula) })
+    }
+    xl_layout(cells,text.view_of(),merged,plan) catch { e => fail Problem { message:e.message } }
+}
+
+fn open_template(p:Plan,count:u64,review:bool) -> SheetTemplate needs { Files } fails { Problem } {
+    let opt = p.config.coverage
+    let bytes = read_file(opt.template_path,zip.Options.default().max_archive_bytes)?
+    let book = zip.Archive.from_bytes(bytes) ?? fail Problem { message:BAD_SHEET }
+    let path = sheet_target(book)?
+    let raw = sheet_part(book,path)?
+    let labels = sheet_strings(book)?
+    let plan = SheetPlan { stations:count,count:0,points:yes(task_of(p.config)==JOB_POINTS),
+        tech:tech_code(opt.technology),db:yes(opt.db),review:yes(review) }
+    let slots = sheet_layout(raw,labels,plan)?
+    SheetTemplate { archive:book,path,raw,slots }
+}
+
+test "Excel addresses include absolute references up to XFD1048576" {
+    let p = sheet_address("$$XFD$$1048576")?
+    assert p.0 == XL_COLUMNS && p.1 == XL_ROWS
+    assert (try sheet_address("XFE4")) is .Err(_)
+    assert (try sheet_address("B0")) is .Err(_)
+}

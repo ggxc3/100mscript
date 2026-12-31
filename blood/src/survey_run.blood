@@ -1,0 +1,160 @@
+namespace measure
+
+// A checked batch keeps raw values until the final thresholds are known.
+// Auxiliary surveys already contain winners, so only single-stream work can
+// be reused by an interactive calculation.
+struct Campaign {
+    out:Summary,diag:Diagnostics,grid:Grid,batch:Batch,sites:Map<CellKey,Site>,aux:Vec<Survey>,plot:Collector
+}
+
+fn secondary(p:Plan,paths:[str],tech:u8,rules:[Rule],grid:Grid,mut out:Summary,mut diag:Diagnostics,
+             mut map:Collector,with_map:bool) -> Survey needs { Files,GeoMath } fails { Problem } {
+    let c = p.config
+    let opt = profile(c,tech)
+    let other = Inspection.default()
+    let reporting = p.flow.reporting != 0
+    let a = if tech == LTE { 3u8 } else { 21u8 }
+    let b = if tech == LTE { 20u8 } else { 35u8 }
+    let batch = read_radio(paths,c,opt,rules,a,b,mut diag,mut other,[])?
+    let sites = locate(mut batch,p,paths,grid,mut out,mut diag,mut map,with_map && reporting)?
+    require(!reporting || sites.len() > 0,"${tech_label(tech)} · v mriežke nie sú platné merania pre protokol.")?
+    survey(c,move opt,paths,move batch,move sites,[])?
+}
+
+fn prepare_campaign(p:Plan,with_map:bool,mut check:Inspection,inactive:[str]) -> Campaign
+        needs { Files,GeoMath } fails { Problem } {
+    let out = Summary.default()
+    out.include_empty_zones = true
+    let diag = Diagnostics.default()
+    let c = p.config
+    let opt = c.coverage
+    Files.progress("Príprava pokrytia",0)
+    let rules = load_rules(p.filters) catch { e => fail message_at("Pravidlá sietí",e) }
+    let grid = Grid.default()
+    if p.flow.grid != 0 {
+        let path = opt.grid_file_path
+        Files.progress("Mriežka UTM 34N",1)
+        Files.source(path)
+        let encoding = charset(c.encoding_overrides.lookup_str(path) ?? "auto")?
+        grid = read_grid(path,opt.municipality_code,encoding) catch {
+            e => fail message_at("Mriežka územia",message_at(path,e))
+        }
+    }
+    Files.source("")
+    let aux = Vec.new<Survey>()
+    let map = Collector.default()
+    map.active = with_map
+    if p.flow.load_lte != 0 {
+        let lte = secondary(p,opt.lte.input_file_paths,LTE,rules,grid,mut out,mut diag,mut map,with_map) catch { e => fail message_at("Doplnkové meranie LTE",e) }
+        aux.push(move lte)
+    }
+    if p.flow.reporting != 0 {
+        let gsm = secondary(p,opt.gsm.input_file_paths,GSM,rules,grid,mut out,mut diag,mut map,with_map) catch { e => fail message_at("Meranie GSM",e) }
+        aux.push(move gsm)
+    }
+    let primary = profile(c,tech_code(opt.technology))
+    let batch = read_radio(p.paths,c,primary,rules,p.flow.main_from,p.flow.main_to,mut diag,mut check,inactive) catch { e => fail message_at("Hlavné meranie",e) }
+    if p.flow.sync_lte != 0 { sync_sidecar(mut batch,c,rules,mut diag)? }
+    Files.progress("Priradenie meraní",62)
+    let sites = locate(mut batch,p,p.paths,grid,mut out,mut diag,mut map,with_map)?
+    if check.active || p.flow.diagnose_nsa != 0 {
+        for group in batch.reviewed() {
+            let mcc = group.network.to_u64()/1000
+            let mnc = group.network.to_u64()%1000
+            if check.active { check.report.networks.push([mcc,mnc,group.assignments]) }
+            if p.flow.diagnose_nsa != 0 && group.confirmed == 0 {
+                diag.warnings.push("5G NSA · $mcc/$mnc · Ani jedno meranie 5G nemá v okne ±${c.mobile_time_tolerance_ms} ms potvrdenie z LTE tej istej siete. Skontrolujte čas a príznak „5G NR“ v meraní LTE.")
+            }
+        }
+    }
+    if diag.invalid_by_reason.len() > 1 {
+        let keys = diag.invalid_by_reason.keys()
+        keys.sort_unstable()
+        let sorted = Map.new<str,u64>()
+        for key in keys { sorted.insert(key.clone(),diag.invalid_by_reason.lookup_str(key) ?? 0) }
+        diag.invalid_by_reason = sorted
+    }
+    Campaign { out,diag,grid,batch,sites,aux,plot:map }
+}
+
+fn check_sites(p:Plan,d:Diagnostics,sites:Map<CellKey,Site>) fails { Problem } {
+    let count = 0u64
+    let keys = Vec.new<i64>()
+    if p.flow.stations != 0 {
+        for k in sites.keys_view() { if k.y == 0 { keys.push(k.x) } }
+        keys.sort_unstable()
+        count = p.paths.len()
+    }
+    let i = review_sites(sites.len(),count,keys)
+    if i == -1 {
+        let examples = std.text.join(d.examples," · ")
+        fail Problem { message:"Žiadne použiteľné merania. Chybné riadky ${d.invalid}, mimo mriežky ${d.outside_grid}, mimo obce ${d.outside_municipality}, mimo polomeru ${d.outside_radius}. Skontroluj aj čas a rozsah. $examples" }
+    }
+    if i != 0 {
+        let radius = raw_number(p.config.coverage.radius_m)
+        fail Problem { message:"Stanovište č. $i nemá platné meranie v polomere $radius m (${p.paths[i.to_u64()-1]})." }
+    }
+}
+
+fn inspect_campaign(p:Plan,prepare:bool,mut check:Inspection,inactive:[str]) -> Option<Prepared>
+        needs { Files,GeoMath } fails { Problem } {
+    if p.flow.emit_xlsx != 0 { check_workbook(p)? }
+    let keep = prepare && p.flow.reusable != 0
+    let state = prepare_campaign(p,keep,mut check,inactive)?
+    check_sites(p,state.diag,state.sites) catch { e => check.report.blocked = .Some(e.message) }
+    check.report.sites = state.sites.len()
+    check.report.assignments = state.batch.ds.samples.len()
+    check.report.excluded = state.out.excluded_measurements
+    check.report.diagnostics = state.diag.clone()
+    if p.flow.missing_lte != 0 {
+        check.report.diagnostics.warnings.push("Chýba meranie LTE. Bez neho nevyhovie žiadne miesto pre 5G NSA, aj keď má silný signál 5G.")
+    }
+    check.report.suggestions.sort_by { a,b => b.recovered.cmp(a.recovered) }
+    if keep && state.aux.len() == 0 && check.report.blocked is .None { .Some(.Radio(move state)) }
+    else { .None }
+}
+
+fn finish_campaign(move state:Campaign,p:Plan,mut map:Collector) -> (Summary,Vec<Vec<u8>>)
+        needs { Files,GeoMath } fails { Problem } {
+    let Campaign { out,diag,grid,batch,sites,aux,plot } = move state
+    map.intervals = plot.intervals
+    let c = p.config
+    check_sites(p,diag,sites)?
+    Files.progress("Výber buniek",73)
+    let primary = profile(c,tech_code(c.coverage.technology))
+    let main = survey(c,move primary,p.paths,move batch,move sites,aux)?
+    out.unique_zones = main.sites.len()
+    out.exported_zones = out.unique_zones
+    out.unique_operators = main.operators.len()
+    out.total_zone_rows = main.winners.len()
+    if p.flow.count_anchors != 0 {
+        for w in main.winners.values_view() { if w.data.anchor & 1 == 0 { diag.missing_anchor += 1 } }
+        if p.flow.missing_lte != 0 { diag.warnings.push("Bez meraní LTE ostáva 5G NSA nepokryté.") }
+    }
+    Files.progress("Vyhodnotenie pokrytia",81)
+    let surveys:Vec<Survey> = [move main]
+    if p.flow.reporting != 0 { for extra in move aux { surveys.push(move extra) } }
+    for s in surveys { s.stats(false,grid,mut out) }
+    if p.flow.lte_report != 0 { surveys[0].stats(true,grid,mut out) }
+    for i in 0..out.unique_operators {
+        let s = out.coverage_stats[i]
+        let good = s.totals.outside
+        out.operator_stats.push(OperatorStats { mcc:"${s.mcc}",mnc:"${s.mnc}",good,bad:s.totals.zones-good })
+    }
+    if map.active {
+        for s in surveys { s.collect(mut map,p.flow.combined_map != 0,p.flow.lte_report != 0) }
+    }
+    let files = Vec.new<Vec<u8>>()
+    if p.flow.emit_csv != 0 {
+        out.zones_file = p.dest[0].clone()
+        out.stats_file = p.dest[1].clone()
+        Files.progress("Export pre QGIS",85)
+        files = survey_csv(p,surveys,grid,diag,mut out,mut map)?
+    }
+    if p.flow.emit_xlsx != 0 {
+        out.workbook_file = p.dest[p.dest.len()-1].clone()
+        files.push(write_workbook(p,surveys,out.coverage_stats,mut diag.warnings,mut map.workbook_rows)?)
+    }
+    out.diagnostics = .Some(move diag)
+    (out,files)
+}

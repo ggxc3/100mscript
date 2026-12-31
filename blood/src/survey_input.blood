@@ -1,0 +1,257 @@
+namespace measure
+
+const SIGNAL_PAIRS:[str;6] = ["SS_PBCH","SSS","SSS_PBCH","DM_RS","PBCH","PSS"]
+
+@derive(Copy)
+struct RadioColumns {
+    ids:[u64;28], mapping:[u64;8], kind:u8, schema:RadioSchema
+}
+
+fn resolve_radio(columns:[str],p:Profile) -> RadioColumns fails { Problem } {
+    let labels = packed(columns)
+    let request = RadioRequest { technology:p.tech,validate:1,require_quality:yes(p.quality),require_both:yes(p.both_gsm),present:0 }
+    for i in 0..COLUMN_KEYS.len() {
+        let key = COLUMN_KEYS[i]
+        if p.names.lookup_str(key) is .Some(name) {
+            request.present |= 1u16 << i.to_u16()
+            let _ = labels.add(name)
+        } else { let _ = labels.add("") }
+    }
+    let ids = [NO_COLUMN;28]
+    let status = radio_columns(labels.data,labels.ends,request,mut ids)
+    if status == 21 { fail Problem { message:"RSRP a SINR patria k rozdielnym signálom 5G. Vyber zhodnú dvojicu stĺpcov." } }
+    if status == 23 { fail Problem { message:"Pre kontrolu oboch výkonov GSM treba TotalPower aj SCHPower. Kontrolu možno vypnúť." } }
+    if status != 0 && status <= 10 {
+        let key = COLUMN_KEYS[status-1]
+        let name = trimmed(p.names.lookup_str(key) ?? "")
+        fail Problem { message:"${tech_label(p.tech)} · chýba stĺpec $key $name. Skontroluj mapovanie." }
+    }
+    if status != 0 {
+        fail Problem { message:"Rovnaký stĺpec je priradený viacerým údajom pri ${COLUMN_KEYS[status-11]}." }
+    }
+    let schema = RadioSchema {
+        lat:ids[0],lon:ids[1],channel:ids[2],pci:ids[3],mcc:ids[4],mnc:ids[5],power:ids[6],quality:ids[7],
+        nr:ids[8],speed:ids[9],hz:ids[12],total:ids[13],sch:ids[14],max_speed:p.limits.speed,technology:p.tech,
+        require_quality:request.require_quality,require_both:request.require_both
+    }
+    let mapping = [ids[0],ids[1],ids[2],ids[3],ids[4],ids[5],ids[6],ids[7]]
+    RadioColumns { ids,mapping,kind:ids[27].to_u8(),schema }
+}
+
+fn RadioColumns.verify(col:RadioColumns,c:Config,p:Profile,previous:u8,filtered:bool,
+        path:str,mut d:Diagnostics) fails { Problem } {
+    let flags = source_warnings(RadioSource { technology:p.tech,primary:tech_code(c.coverage.technology),
+        mode:p.limits.mode,report:yes(c.coverage.template_path.len() > 0),filter:yes(filtered),
+        speed_limit:yes(c.coverage.max_speed_kmh is .Some(_)),has_speed:yes(col.schema.speed != NO_COLUMN),
+        has_flag:yes(col.schema.nr != NO_COLUMN),has_hz:yes(col.schema.hz != NO_COLUMN),previous,kind:col.kind })
+    if flags & 1 != 0 { d.warnings.push("$path · chýba stĺpec Speed. Zadaný limit rýchlosti sa nedal použiť.") }
+    if flags & 2 != 0 { d.warnings.push("$path · chýba príznak NR. Súbor nemôže potvrdiť 5G cez LTE.") }
+    require(flags & 4 == 0,"V jednej úlohe nemiešaj čísla kanálov s frekvenciami v Hz.")?
+    if flags & 8 != 0 { d.warnings.push("$path · chýba fyzická frekvencia. Na číslo kanála sa filtre v Hz neuplatnia.") }
+    require(flags & 16 == 0,"Pre Excel stanovišťa vyber fyzickú frekvenciu v Hz.")?
+}
+
+fn RadioColumns.issue(col:RadioColumns,reason:u8) -> (u64,str,str) {
+    let m = col.schema
+    match reason {
+        1 => (m.lat,"neplatná šírka GPS","Zemepisná šírka musí byť od −90 do 90 stupňov."),
+        2 => (m.lon,"neplatná dĺžka GPS","Zemepisná dĺžka musí byť od −180 do 180 stupňov."),
+        3 => (m.lat,"nulová poloha GPS","Obe súradnice majú hodnotu 0. Overte polohu v zdroji."),
+        4 => (m.power,"chýba alebo je chybný výkon","Očakávame číselný výkon v dBm."),
+        5 => (m.power,"výkon aspoň 40 dBm","Výkon pri GSM a LTE musí byť nižší ako 40 dBm."),
+        6 | 7 => (if reason == 6 { m.total } else { m.sch },"chybný TotalPower alebo SCHPower",
+            "Oba výkony GSM musia byť čísla nižšie ako 40 dBm."),
+        8 => (m.speed,"neplatná alebo privysoká rýchlosť","Rýchlosť musí byť od 0 do ${raw_number(m.max_speed)} km/h."),
+        9 => (m.quality,"chýba alebo je chybný SINR","Očakávame číselnú kvalitu signálu v dB."),
+        10 => (m.pci,"neplatné PCI","Očakávame celé číslo od 0 do 65 535."),
+        11 => (m.channel,"neplatná frekvencia alebo kanál","Očakávame nezáporné celé číslo."),
+        _ => (m.hz,"neplatná frekvencia v Hz","Frekvencia v Hz musí byť väčšia ako nula.")
+    }
+}
+
+fn Diagnostics.note(mut d:Diagnostics,path:str,row:u64,reason:str) {
+    if d.examples.len() == 6 { return }
+    let name = std.path.file_name(path) ?? ""
+    d.examples.push("$name · riadok $row · $reason")
+}
+
+fn Diagnostics.reject(mut d:Diagnostics,tech:u8,path:str,row:u64,reason:str) {
+    d.invalid += 1
+    let label = "${tech_label(tech)} · $reason"
+    if d.examples.len() < 6 { d.note(path,row,if is_sqc(path) { label } else { reason }) }
+    let n = d.invalid_by_reason.lookup_str(label) ?? 0
+    d.invalid_by_reason.insert(label,n+1)
+}
+
+@derive(Copy)
+struct Datum { network:u32,pci:Option<u16>,frequency:u64,hz:f64,nr:bool }
+
+struct Batch { ds:Dataset,columns:Vec<RadioColumns>,data:Vec<Datum> }
+
+fn Batch.reviewed(b:Batch) -> Vec<ReviewedNetwork> {
+    let state = ReviewCounts {}
+    let rows = Vec.with_capacity<ReviewedSignal>(4096)
+    for s in b.ds.samples {
+        let d = b.data[s.datum]
+        rows.push(ReviewedSignal { network:d.network,nr:yes(d.nr) })
+        if rows.len() == 4096 { count_observations(mut state,rows)
+            rows.clear() }
+    }
+    count_observations(mut state,rows)
+    state.rows.sort_unstable_by { a,c => a.network.cmp(c.network) }
+    state.rows
+}
+
+fn compile_sources(t:Table,rules:[Rule]) -> Vec<Rules> fails { Problem } {
+    let result = Vec.new<Rules>()
+    for i in 0..t.schemas.len() { result.push(resolve_rules(t,rules,i)?) }
+    result
+}
+
+fn rule_values(set:Map<u64,Vec<f64>>,index:u64,empty:[f64]) -> [f64] from { set,empty } {
+    if set.get_view(index) is .Some(v) { return v[..] }
+    empty
+}
+
+fn Rules.targets(r:Rules,row:Row,cols:[u64],v:RadioData,share:bool,mut out:Vec<u32>) -> u64 fails { Problem } {
+    let id = r.choose(row,v.hz)
+    let n = 0i64
+    if id == 0 {
+        n = networks(v.mcc,v.mnc,yes(share),0,[],[],mut out)
+    } else {
+        let assigned = r.sets[id-1]
+        let empty = Vec.new<f64>()
+        let a = rule_values(assigned,cols[4],empty)
+        let b = rule_values(assigned,cols[5],empty)
+        let required = std.num.max(1u64,a.len()).saturating_mul(std.num.max(1u64,b.len()))
+        require(required < std.u64.MAX,"Priveľa kombinácií operátorov vo filtri.")?
+        if required+1 > out.len() { out = Vec.filled(required+1,0u32) }
+        n = networks(v.mcc,v.mnc,yes(share),1,a,b,mut out)
+    }
+    require(n != -1,"Neplatné MCC vo filtri.")?
+    require(n != -2,"Neplatné MNC vo filtri.")?
+    n.to_u64()
+}
+
+fn finite_value(x:f64) -> Option<f64> {
+    if std.f64.is_finite(x) { .Some(x) } else { .None }
+}
+
+struct Probe { path:str, compiled:Vec<Rules> }
+
+// An inactive file is a suggestion only when activating that single file
+// produces one unambiguous network. It never changes the current calculation.
+fn probes(t:Table,c:Config,inactive:[str]) -> Vec<Probe> needs { Files } {
+    let result = Vec.new<Probe>()
+    let active = rules_for(c)
+    for path in unique_paths(inactive,"") {
+        if for v in active { if v == path { break true } } else { false } { continue }
+        let paths = active.clone()
+        paths.push(path.clone())
+        let rules = load_rules(paths) ?? continue
+        let compiled = compile_sources(t,rules) ?? continue
+        result.push(Probe { path:path.clone(),compiled })
+    }
+    result
+}
+
+fn unassigned_row(row:Row,cols:[u64],v:RadioData,path:str) -> Unassigned {
+    Unassigned { file:path.clone(),row:row.original,hz:finite_value(v.hz),
+        mcc:chars_limit(utf(input_trim(row.raw(cols[4]))),24),mnc:chars_limit(utf(input_trim(row.raw(cols[5]))),24) }
+}
+
+fn Review.missing(mut review:Review, options:[Probe],row:Row,cols:[u64],v:RadioData,path:str,mut out:Vec<u32>) {
+    review.unassigned += 1
+    let chosen = NO_COLUMN
+    let network = 0u32
+    for i in 0..options.len() {
+        let count = options[i].compiled[row.source].targets(row,cols,v,false,mut out) ?? continue
+        let status = review_candidate(count,yes(chosen != NO_COLUMN))
+        if status == 0 { continue }
+        if status == 1 { chosen = i
+            network = out[0] }
+        else { chosen = NO_COLUMN
+            break }
+    }
+    if chosen == NO_COLUMN {
+        if review.examples.len() < 3 { review.examples.push(unassigned_row(row,cols,v,path)) }
+        return
+    }
+    let source = options[chosen].path
+    let mcc = (network/1000).to_u16()
+    let mnc = (network%1000).to_u16()
+    let index = for i in 0..review.suggestions.len() {
+        let s = review.suggestions[i]
+        if s.path == source && s.network[0] == mcc && s.network[1] == mnc { break i }
+    } else { review.suggestions.len() }
+    if index == review.suggestions.len() {
+        review.suggestions.push(RuleSuggestion { path:source.clone(),network:[mcc,mnc],recovered:0,examples:[] })
+    }
+    review.suggestions[index].recovered += 1
+    if review.suggestions[index].examples.len() < 3 {
+        review.suggestions[index].examples.push(unassigned_row(row,cols,v,path))
+    }
+}
+
+fn read_radio(paths:[str],c:Config,p:Profile,rules:[Rule],a:u8,b:u8,
+        mut diag:Diagnostics,mut check:Inspection,inactive:[str]) -> Batch needs { Files,GeoMath } fails { Problem } {
+    let table = read_sources(paths,c,.Some(p.tech),"Načítanie meraní",a,b)?
+    let columns = Vec.new<RadioColumns>()
+    for i in 0..paths.len() {
+        let v = resolve_radio(table.schemas[i].columns,p) catch { e => fail message_at(paths[i],e) }
+        columns.push(v)
+        table.maps.push(v.mapping)
+    }
+    let previous = std.u8.MAX
+    for i in 0..paths.len() {
+        columns[i].verify(c,p,previous,rules.len() != 0,paths[i],mut diag)?
+        previous = columns[i].kind
+    }
+    stamp_rows(mut table,true)
+    if paths.len() > 1 && task_of(c) == JOB_COVERAGE && c.zone_mode != "segments" { sort_by_time(mut table.rows) }
+    let compiled = compile_sources(table,rules)?
+    if check.active {
+        check.report.read = table.rows.len()
+        check.report.source_rows = Vec.filled(paths.len(),0u64)
+    }
+    let alternatives = Vec.new<Probe>()
+    let skipped = Set.new<u64>()
+    for i in c.excluded_original_rows { let _ = skipped.insert(i) }
+    let primary = p.tech == tech_code(c.coverage.technology)
+    let samples = Vec.with_capacity<Sample>(table.rows.len())
+    let data = Vec.with_capacity<Datum>(table.rows.len())
+    let targets = Vec.filled(8,0u32)
+    diag.read += table.rows.len()
+    for i in 0..table.rows.len() {
+        let .Some(r) = table.rows.get_view(i) else { continue }
+        let source = r.source
+        if check.active { check.report.source_rows[source] += 1 }
+        if primary && skipped.contains(r.original) { continue }
+        let col = columns[source]
+        let v = RadioData.default()
+        let status = radio(r.text,r.ends,r.wide,col.schema,mut v)
+        if status != 0 {
+            let (idx,reason,expected) = col.issue(status)
+            check.reject(table.schemas[source].columns,paths,r,idx,reason,expected)
+            diag.reject(p.tech,paths[source],r.original,reason)
+            continue
+        }
+        let count = compiled[source].targets(r,col.mapping,v,c.keep_original_rows,mut targets)?
+        if count == 0 {
+            if check.active {
+                if check.report.unassigned == 0 { alternatives = probes(table,c,inactive) }
+                check.report.missing(alternatives,r,col.mapping,v,paths[source],mut targets)
+            }
+            diag.reject(p.tech,paths[source],r.original,"chýba platný operátor")
+            continue
+        }
+        for j in 0..count {
+            let datum = data.len()
+            data.push(Datum { network:targets[j],pci:if p.tech == GSM { .None } else { .Some(v.pci) },
+                frequency:v.channel,hz:v.hz,nr:v.nr != 0 })
+            samples.push(Sample { index:i,datum,xy:MapXY { x:v.lon,y:v.lat },cell:CellKey.default(),power:v.power,quality:v.quality })
+        }
+    }
+    let ds = Dataset { table,samples,points:Map.new<CellKey,MapXY>(),headings:[] }
+    Batch { ds,columns,data }
+}

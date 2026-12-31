@@ -5,7 +5,7 @@ namespace measure
 // move between desktop worker threads. A slot contains a one-based row
 // number. ID 0, u32.MAX, zero residents and leading zeroes in KOD_OBEC are
 // all meaningful data and are never used as sentinels.
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct GridCell {
     id: u32, residents: u32, east: i32, north: i32, metadata: u32
 }
@@ -45,7 +45,6 @@ fn grid_slot(cells: [GridCell], slots: [u32], key: u32, id: bool) -> u64 {
     }
     pos
 }
-@export("measure_grid_rebuild")
 pub fn grid_rebuild(cells: [GridCell], mut ids: [u32], mut slots: [u32]) {
     assert ids.len() == slots.len() && cells.len() < slots.len()
     assert (slots.len() & (slots.len()-1)) == 0
@@ -65,7 +64,6 @@ pub fn grid_rebuild(cells: [GridCell], mut ids: [u32], mut slots: [u32]) {
 // 1..4 designate the invalid CSV field, 5 a misaligned center, 6/7 a
 // duplicate ID/center. The final row is scratch space until both indexes
 // accept it. Rejection must leave both indexes unchanged.
-@export("measure_grid_insert")
 pub fn grid_insert(id_text: [u8], people: [u8], x: [u8], y: [u8],
                    mut cells: [GridCell], mut ids: [u32], mut slots: [u32]) -> u8 {
     let id = grid_integer(id_text)
@@ -92,7 +90,6 @@ pub fn grid_insert(id_text: [u8], people: [u8], x: [u8], y: [u8],
     0
 }
 
-@export("measure_grid_member")
 pub fn grid_member(municipality: [u8], code: [u8]) -> u8 {
     if municipality.len() == 0 || std.bytes.eq(municipality,code) { 1 } else { 0 }
 }
@@ -108,28 +105,25 @@ fn grid_quantize(lon: f64, lat: f64) -> (i32,i32) needs { GeoMath } {
     (snap(a), snap(b))
 }
 
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct GridSample {
     lon: f64, lat: f64, row: u64, index: u32, reject: u8
 }
 
 // The same scanner row can feed several operators. Include every accepted
 // measurement, but count a rejected input row only once across batch edges.
-@export("measure_grid_match")
 pub fn grid_match_samples(cells: [GridCell], slots: [u32], members: [u8],
-                          mut points: [GridSample], mut last_rejected: u64) {
-    provide { GeoMath } {
-        for p in mut points {
-            let (e,n) = grid_quantize(p.lon,p.lat)
-            let slot = grid_match(cells,slots,e,n)
-            p.index = 0
-            p.reject = 0
-            if slot != 0 && members[cells[slot.to_u64()-1].metadata.to_u64()] != 0 {
-                p.index = slot
-            } else if p.row != last_rejected {
-                p.reject = if slot == 0 { 1 } else { 2 }
-                last_rejected = p.row
-            }
+                          mut points: [GridSample], mut last_rejected: u64) needs { GeoMath } {
+    for p in mut points {
+        let (e,n) = grid_quantize(p.lon,p.lat)
+        let slot = grid_match(cells,slots,e,n)
+        p.index = 0
+        p.reject = 0
+        if slot != 0 && members[cells[slot.to_u64()-1].metadata.to_u64()] != 0 {
+            p.index = slot
+        } else if p.row != last_rejected {
+            p.reject = if slot == 0 { 1 } else { 2 }
+            last_rejected = p.row
         }
     }
 }
@@ -149,15 +143,13 @@ fn grid_corners(map: Krovak, east: i32, north: i32, mut xy: [f64]) needs { GeoMa
         xy[2*i+1] = n
     }
 }
-@export("measure_grid_outline")
-pub fn grid_outline(east: i32, north: i32, mut xy: [f64]) {
-    provide { GeoMath } { grid_corners(krovak(),east,north,mut xy) }
+pub fn grid_outline(east: i32, north: i32, mut xy: [f64]) needs { GeoMath } {
+    grid_corners(krovak(),east,north,mut xy)
 }
 
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct GridExtent { x0: i32, y0: i32, x1: i32, y1: i32, count: u64 }
 
-@export("measure_grid_bounds")
 pub fn grid_bounds(cells: [GridCell], members: [u8], mut bounds: GridExtent) {
     for c in cells {
         if members[c.metadata.to_u64()] == 0 { continue }
@@ -176,17 +168,14 @@ pub fn grid_bounds(cells: [GridCell], members: [u8], mut bounds: GridExtent) {
     }
 }
 
-@export("measure_grid_frame")
-pub fn grid_frame(bounds: GridExtent, mut xy: [f64]) {
-    provide { GeoMath } {
-        let p = krovak()
-        for i in 0..4 {
-            let east = if i < 2 { bounds.x0 } else { bounds.x1 }
-            let north = if i == 0 || i == 3 { bounds.y0 } else { bounds.y1 }
-            let (x,y) = grid_project(p,east.to_f64(),north.to_f64())
-            xy[2*i] = x
-            xy[2*i+1] = y
-        }
+pub fn grid_frame(bounds: GridExtent, mut xy: [f64]) needs { GeoMath } {
+    let p = krovak()
+    for i in 0..4 {
+        let east = if i < 2 { bounds.x0 } else { bounds.x1 }
+        let north = if i == 0 || i == 3 { bounds.y0 } else { bounds.y1 }
+        let (x,y) = grid_project(p,east.to_f64(),north.to_f64())
+        xy[2*i] = x
+        xy[2*i+1] = y
     }
 }
 
@@ -217,10 +206,9 @@ fn grid_viewport(view: [f64]) -> GridExtent needs { GeoMath } {
 
 // Cull on the UTM index before projecting outlines. Projecting an entire
 // country for each small viewport change would make the map unusable.
-@export("measure_grid_visible")
 pub fn grid_visible(cells: [GridCell], slots: [u32], members: [u8],
-                    view: [f64], mut hits: [u32]) -> u64 {
-    let bounds = provide { GeoMath } { grid_viewport(view) }
+                    view: [f64], mut hits: [u32]) -> u64 needs { GeoMath } {
+    let bounds = grid_viewport(view)
     if bounds.count > 25000 { return 0 }
     let count = 0u64
     let x = bounds.x0.to_i64()
@@ -240,17 +228,14 @@ pub fn grid_visible(cells: [GridCell], slots: [u32], members: [u8],
 }
 
 // Browser layer layout: id, population, four (east,north) corners.
-@export("measure_grid_pack")
-pub fn grid_pack(cells: [GridCell], hits: [u32], mut values: [f64]) {
-    provide { GeoMath } {
-        let p = krovak()
-        for i in 0..hits.len() {
-            let c = cells[hits[i].to_u64()]
-            let start = 10*i
-            values[start] = c.id.to_f64()
-            values[start+1] = c.residents.to_f64()
-            grid_corners(p,c.east,c.north,mut values[start+2..start+10])
-        }
+pub fn grid_pack(cells: [GridCell], hits: [u32], mut values: [f64]) needs { GeoMath } {
+    let p = krovak()
+    for i in 0..hits.len() {
+        let c = cells[hits[i].to_u64()]
+        let start = 10*i
+        values[start] = c.id.to_f64()
+        values[start+1] = c.residents.to_f64()
+        grid_corners(p,c.east,c.north,mut values[start+2..start+10])
     }
 }
 
@@ -263,15 +248,14 @@ test "UTM quantization keeps exact half-cell boundaries" {
 // Filtered locations are weighted exactly as exported. In particular a
 // row shared between operators contributes for both, and LTE and NR are
 // processed separately even if they came from the same instrument.
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct StationSample {
     lon: f64, lat: f64, source: u64, row: u64, distance: f64, zone: i64, report: u8
 }
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct Station {
     lon: f64, lat: f64, count: u64, accepted: u64, rejected: u64
 }
-@export("measure_station_centers")
 pub fn station_centers(fixes: [StationSample], mut stations: [Station], finish: u8) {
     for fix in fixes {
         let i = fix.source
@@ -291,7 +275,6 @@ pub fn station_centers(fixes: [StationSample], mut stations: [Station], finish: 
 // Distances are ellipsoidal WGS84 inverses from GeographicLib. A shared
 // row counts once in the radius diagnostics, including across chunk edges.
 // The original station ordinal stays stable when an earlier site is empty.
-@export("measure_station_zones")
 pub fn station_zones(mut fixes: [StationSample], mut stations: [Station], radius_m: f64,
                      mut last_in: u64, mut last_out: u64) {
     for p in mut fixes {
@@ -314,7 +297,7 @@ pub fn station_zones(mut fixes: [StationSample], mut stations: [Station], radius
     }
 }
 
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct SurveyPosition {
     x: f64, y: f64, a: i64, b: i64
 }
@@ -326,19 +309,16 @@ fn survey_cell(x: f64, size: f64) -> i64 {
 }
 
 // The zone index always uses floor, also for negative S-JTSK coordinates.
-@export("measure_survey_project")
-pub fn survey_project(mut points: [SurveyPosition], size: f64, line: u8) -> u8 {
-    provide { GeoMath } {
-        let map = krovak()
-        for p in mut points {
-            let (x,y) = sjtsk(map,p.x,p.y)
-            if !std.f64.is_finite(x) || !std.f64.is_finite(y) { return 0 }
-            p.x = x
-            p.y = y
-            if line == 0 {
-                p.a = survey_cell(x,size)
-                p.b = survey_cell(y,size)
-            }
+pub fn survey_project(mut points: [SurveyPosition], size: f64, line: u8) -> u8 needs { GeoMath } {
+    let map = krovak()
+    for p in mut points {
+        let (x,y) = sjtsk(map,p.x,p.y)
+        if !std.f64.is_finite(x) || !std.f64.is_finite(y) { return 0 }
+        p.x = x
+        p.y = y
+        if line == 0 {
+            p.a = survey_cell(x,size)
+            p.b = survey_cell(y,size)
         }
     }
     1
@@ -346,7 +326,6 @@ pub fn survey_project(mut points: [SurveyPosition], size: f64, line: u8) -> u8 {
 
 // Called once per distinct cell, in acquisition order. Original mode
 // preserves the first accepted measurement instead of centering the marker.
-@export("measure_survey_marker")
 pub fn survey_marker(a: i64, b: i64, size: f64, original: u8, mut x: f64, mut y: f64) {
     if original == 0 {
         x = a.to_f64()*size + size/2.0
@@ -357,7 +336,7 @@ pub fn survey_marker(a: i64, b: i64, size: f64, original: u8, mut x: f64, mut y:
 // Prepare before any time/segment cuts. Every time window removes a full
 // segment, so an excluded measured segment can still supply column names
 // to the next gap without leaking timestamps or a measurement into it.
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct SurveySpan { id: i64, source: u64, first: i64, last: i64 }
 @derive(Copy, Eq, Hash)
 struct SurveyKey { id: i64, source: u64 }
@@ -365,7 +344,6 @@ struct SurveyKey { id: i64, source: u64 }
 // Collapse (segment, file) into the prefix in acquisition order. This
 // operation is associative, so the host can compact bounded input chunks
 // before merging and sorting the much smaller set of surviving spans.
-@export("measure_survey_spans")
 pub fn survey_spans(mut spans: [SurveySpan], finish: u8) -> u64 {
     let by_key = Map.new<SurveyKey,u64>()
     let n = 0u64
@@ -390,17 +368,16 @@ pub fn survey_spans(mut spans: [SurveySpan], finish: u8) -> u64 {
     n
 }
 
-@export("measure_survey_selected")
 pub fn survey_selected(id: i64, start: u64, end: u64) -> u8 {
     if id >= 0 && id.to_u64() >= start && id.to_u64() <= end { 1 } else { 0 }
 }
 
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct SurveyCursor {
     next_span: u64, source: u64, empty: u64, in_gap: u8,
     gap_begin: u64, gap_end: u64, best_begin: u64, best_end: u64
 }
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct SurveySegment {
     id: i64, source: u64, span_at: u64, count: u64,
     x: f64, y: f64, lon: f64, lat: f64
@@ -409,15 +386,12 @@ pub struct SurveySegment {
 // Merge the retained segment IDs with all measured spans in order.
 // A gap must have no measurement at all. A missing network, a missing
 // timestamp or a segment removed by a cut cannot extend an empty run.
-@export("measure_survey_segments")
-pub fn survey_segments(spans: [SurveySpan], mut sites: [SurveySegment], mut cursor: SurveyCursor) {
-    provide { GeoMath } {
-        let map = krovak()
-        for s in mut sites {
-            let (lon,lat) = wgs84(map,s.x,s.y)
-            s.lon = lon
-            s.lat = lat
-        }
+pub fn survey_segments(spans: [SurveySpan], mut sites: [SurveySegment], mut cursor: SurveyCursor) needs { GeoMath } {
+    let map = krovak()
+    for s in mut sites {
+        let (lon,lat) = wgs84(map,s.x,s.y)
+        s.lon = lon
+        s.lat = lat
     }
     for s in mut sites {
         s.span_at = 0
@@ -454,10 +428,9 @@ pub fn survey_segments(spans: [SurveySpan], mut sites: [SurveySegment], mut curs
 // Sparse LTE journals have no GPS requirement. Confirmation needs at
 // least one affirmative indication of the same network in the inclusive
 // time window. A closer negative event must not hide that indication.
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct SurveyAnchor { ms: i64, network: u32, yes: u8, timed: u8 }
 
-@export("measure_survey_anchors")
 pub fn survey_anchors(mut rows: [SurveyAnchor]) -> u64 {
     let n = 0u64
     for i in 0..rows.len() {
@@ -470,7 +443,6 @@ pub fn survey_anchors(mut rows: [SurveyAnchor]) -> u64 {
     n
 }
 
-@export("measure_survey_sync")
 pub fn survey_sync(lte: [SurveyAnchor], mut nr: [SurveyAnchor], tolerance: i64) -> u64 {
     let missing = 0u64
     for p in mut nr {

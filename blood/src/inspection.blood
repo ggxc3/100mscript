@@ -1,0 +1,108 @@
+namespace measure
+
+@derive(std.Json)
+struct Unassigned { file: str, row: u64, hz: Option<f64>, mcc: str, mnc: str }
+@derive(std.Json)
+struct RuleSuggestion { path: str, network: Vec<u16>, recovered: u64, examples: Vec<Unassigned> }
+@derive(std.Json)
+struct InvalidValue { row: u64, value: str }
+@derive(std.Json)
+struct RowIssue {
+    file: str, reason: str, column: str, expected: str, count: u64, examples: Vec<InvalidValue>
+}
+
+@derive(std.Json, std.Default)
+struct Review {
+    @std.Json(rename: "needsConfirmation") needs_confirmation: bool,
+    read: u64, sites: u64, assignments: u64, networks: Vec<Vec<u64>>, unassigned: u64,
+    examples: Vec<Unassigned>, suggestions: Vec<RuleSuggestion>,
+    @std.Json(rename: "sourceRows") source_rows: Vec<u64>,
+    issues: Vec<RowIssue>, diagnostics: Diagnostics, excluded: u64, corrected: u64,
+    blocked: Option<str>, filters: u64, prepared: bool
+}
+
+@derive(Eq, Ord, Hash)
+struct IssueKey { source: u64, reason: str, column: u64 }
+@derive(std.Default)
+struct Inspection {
+    active: bool, report: Review, issues: Map<IssueKey,RowIssue>
+}
+
+fn chars_limit(text: str, max: u64) -> str {
+    let count = 0u64
+    let at = 0u64
+    while at < text.len() && count < max {
+        at += std.text.scalar_len(text.byte(at))
+        count += 1
+    }
+    text[..at].clone()
+}
+
+fn Inspection.reject(mut review: Inspection, cols: [str], paths: [str], r: Row, i: u64, why: str, expected: str) {
+    if !review.active { return }
+    let key = IssueKey { source:r.source, reason:why.clone(), column:i }
+    let index = review.issues.update_or_insert(key,|| -> RowIssue {
+        RowIssue { file:paths[r.source].clone(), reason:why.clone(),
+            column:if i < cols.len() { cols[i].clone() } else { "" },
+            expected:expected.clone(), count:0, examples:[] }
+    },|mut issue: RowIssue| {})
+    let entries = review.issues.values_view_mut()
+    entries[index].count += 1
+    if entries[index].examples.len() < 3 {
+        let v = chars_limit(utf(input_trim(r.raw(i))),32)
+        entries[index].examples.push(InvalidValue { row:r.original,value:v })
+    }
+}
+
+fn Inspection.complete(mut insp: Inspection, active: u64, prepared: bool) -> str {
+    let keys = insp.issues.keys()
+    keys.sort_unstable()
+    for k in keys {
+        if insp.issues.remove(k) is .Some(issue) { insp.report.issues.push(move issue) }
+    }
+    insp.report.filters = active
+    insp.report.prepared = prepared
+    let d = insp.report.diagnostics
+    insp.report.needs_confirmation = confirmation(insp.report.unassigned,d.invalid,d.outside_grid,d.warnings.len()) != 0
+    std.json.encode(insp.report)
+}
+
+fn versions(paths: [str]) -> Vec<str> needs { Files } fails { Problem } {
+    let list = Vec.new<str>()
+    for path in paths { list.push(Files.version(path)?) }
+    list
+}
+
+fn verify_versions(paths: [str], before: [str]) needs { Files } fails { Problem } {
+    for i in 0..paths.len() {
+        let path = paths[i]
+        if i >= before.len() || (Files.version(path) ?? "") != before[i] {
+            fail Problem { message:"Zmenil sa vstup · $path. Obnovte súbory a zopakujte kontrolu dát." }
+        }
+    }
+    require(paths.len() == before.len(),"Zmenil sa vstup · Zoznam vstupov. Obnovte súbory a zopakujte kontrolu dát.")?
+}
+
+// Thresholds, correction values and export settings can change without
+// moving points or assigning different networks. All other fields must match.
+fn review_key(c: Config) -> str {
+    let v = c.clone()
+    v.rsrp_threshold = 0.0
+    v.sinr_threshold = 0.0
+    v.coverage.antenna_db = 0.0
+    v.coverage.building_db = 0.0
+    v.coverage.municipality = ""
+    v.coverage.lte.power_threshold = .None
+    v.coverage.lte.sinr_threshold = .None
+    v.coverage.gsm.power_threshold = .None
+    v.coverage.gsm.sinr_threshold = .None
+    v.output_zones_file_path = ""
+    v.output_stats_file_path = ""
+    v.frequency_5g_output_path = ""
+    v.frequency_lte_output_path = ""
+    v.coverage.workbook_path = ""
+    v.output_suffix = ""
+    v.output_columns = OutputColumns {}
+    v.coverage_export = ""
+    std.json.encode(v)
+}

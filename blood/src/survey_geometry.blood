@@ -1,0 +1,333 @@
+namespace measure
+
+struct Stamp { date:str,time:str,source:u64,row:u64,heading:Heading }
+@derive(std.Default)
+struct Site {
+    xy:MapXY,gps:MapXY,cell:Option<GridCell>,first:Option<Stamp>,signal_source:u64,heading:Heading,
+    radius_counts:Option<(u64,u64)>
+}
+
+fn Batch.stamp(b:Batch,s:Sample,mut cal:Calendar) -> Stamp {
+    let r = b.ds.table.rows[s.index]
+    let cols = b.columns[r.source]
+    let date = utf(input_trim(r.raw(cols.ids[10])))
+    let time = utf(input_trim(r.raw(cols.ids[11])))
+    if r.time != std.i64.MIN && local_ms(mut cal,date,time) == std.i64.MIN {
+        if (try local_fields(cal,r.time,false)) is .Ok(parts) { date = parts.0
+            time = parts.1 }
+    }
+    Stamp { date,time,source:r.source,row:r.original,heading:b.ds.heading(s.index) }
+}
+
+fn gps_site(proj:Krovak,lon:f64,lat:f64) -> Site needs { GeoMath } {
+    let item = Site.default()
+    item.gps = MapXY { x:lon,y:lat }
+    item.xy = projected(proj,item.gps)
+    item
+}
+
+fn segment_spans(ds:Dataset) -> Vec<SurveySpan> {
+    let spans = Vec.new<SurveySpan>()
+    let base = 0u64
+    for s in ds.samples {
+        let r = ds.table.rows[s.index]
+        let t = r.time
+        spans.push(SurveySpan { id:s.cell.x,source:r.source,first:if t == std.i64.MIN { std.i64.MAX } else { t },last:t })
+        if spans.len()-base == 8192 {
+            let count = survey_spans(mut spans[base..],0)
+            spans.truncate(base+count)
+            base = spans.len()
+        }
+    }
+    let count = survey_spans(mut spans,1)
+    spans.truncate(count)
+    spans
+}
+
+fn segment_sites(mut ds:Dataset,p:Plan,mut out:Summary,mut diag:Diagnostics,
+        mut map:Collector,mut sites:Map<CellKey,Site>) needs { GeoMath } fails { Problem } {
+    let c = p.config
+    let starts = ds.assign(c)?
+    if starts.len() > 1 {
+        diag.warnings.push("Podľa GPS vznikli samostatné trasy (${starts.len()}). Vzdialenosť medzi nimi sa nezapočítala. Ak ide o rozdelený záznam, skontroluj poradie a zapni Časti jednej jazdy.")
+    }
+    diag.route_starts = starts
+    let spans = segment_spans(ds)
+    ds.cut(c,p.cuts,mut out)
+    let keys = ds.points.keys()
+    keys.sort_unstable()
+    if c.coverage.start_segment is .Some(_) || c.coverage.end_segment is .Some(_) {
+        let start = c.coverage.start_segment ?? 0
+        let end = c.coverage.end_segment ?? std.u64.MAX
+        let n = ds.samples.len()
+        ds.samples.retain { v => survey_selected(v.cell.x,start,end) != 0 }
+        keys.retain { k => survey_selected(k.x,start,end) != 0 }
+        out.excluded_measurements += n-ds.samples.len()
+        out.excluded_zones += ds.points.len()-keys.len()
+    }
+    let cursor = SurveyCursor.default()
+    let chunk = Vec.with_capacity<SurveySegment>(4096)
+    for i in 0..keys.len() {
+        let k = keys[i]
+        let point = ds.points.get(k) ?? fail Problem { message:"Chýba poloha úseku." }
+        let v = SurveySegment.default()
+        v.id = k.x
+        v.x = point.x
+        v.y = point.y
+        chunk.push(v)
+        if chunk.len() < 4096 && i+1 != keys.len() { continue }
+        survey_segments(spans,mut chunk,mut cursor)
+        for z in chunk {
+            let site = Site.default()
+            site.xy = MapXY { x:z.x,y:z.y }
+            site.gps = MapXY { x:z.lon,y:z.lat }
+            site.signal_source = z.source
+            sites.insert(CellKey { x:z.id,y:0 },move site)
+            if !map.active { continue }
+            let times = Map.new<str,Vec<i64>>()
+            for v in spans[z.span_at..z.span_at+z.count] {
+                if v.first <= v.last { times.insert("${v.source}",[v.first,v.last]) }
+            }
+            if times.len() != 0 { map.intervals.insert(z.id,move times) }
+        }
+        chunk.clear()
+    }
+    diag.empty_segments = cursor.empty
+    if cursor.empty > 0 { diag.longest_empty_range = .Some([cursor.best_begin,cursor.best_end]) }
+}
+
+fn area_sites(mut ds:Dataset,paths:[str],grid:Grid,mut diag:Diagnostics,mut sites:Map<CellKey,Site>) needs { GeoMath } {
+    let last = NO_COLUMN
+    let keep = 0u64
+    let proj = krovak()
+    let fixes = Vec.with_capacity<GridSample>(4096)
+    let base = 0u64
+    while base < ds.samples.len() {
+        let end = std.num.min(ds.samples.len(),base+4096)
+        fixes.clear()
+        for s in ds.samples[base..end] { fixes.push(GridSample { lon:s.xy.x,lat:s.xy.y,row:s.index,index:0,reject:0 }) }
+        grid_match_samples(grid.cells,grid.slots,grid.members,mut fixes,mut last)
+        for i in 0..fixes.len() {
+            let fix = fixes[i]
+            if fix.index == 0 {
+                if fix.reject == 1 {
+                    let r = ds.table.rows[fix.row]
+                    diag.outside_grid += 1
+                    diag.note(paths[r.source],r.original,"mimo mriežky UTM 34N")
+                } else if fix.reject == 2 { diag.outside_municipality += 1 }
+                continue
+            }
+            let cell = grid.cells[fix.index.to_u64()-1]
+            let key = CellKey { x:cell.id.to_i64(),y:0 }
+            if !sites.contains(key) {
+                let (lon,lat) = utm_inverse(cell.east.to_f64(),cell.north.to_f64())
+                let site = gps_site(proj,lon,lat)
+                site.cell = .Some(cell)
+                sites.insert(key,move site)
+            }
+            let item = ds.samples[base+i]
+            item.cell = key
+            ds.samples[keep] = item
+            keep += 1
+        }
+        base = end
+    }
+    ds.samples.truncate(keep)
+}
+
+fn station_sites(mut ds:Dataset,paths:[str],radius_m:f64,mut diag:Diagnostics,mut sites:Map<CellKey,Site>) needs { GeoMath } {
+    let stations = Vec.filled(paths.len(),Station.default())
+    let points = Vec.with_capacity<StationSample>(2048)
+    let last_in = NO_COLUMN
+    let last_out = NO_COLUMN
+    let keep = 0u64
+    let proj = krovak()
+    for pass in 0..2 {
+        let base = 0u64
+        while base < ds.samples.len() {
+            let end = std.num.min(base+2048,ds.samples.len())
+            points.clear()
+            for sample in ds.samples[base..end] {
+                let v = StationSample.default()
+                v.lon = sample.xy.x
+                v.lat = sample.xy.y
+                v.source = ds.table.rows[sample.index].source
+                v.row = sample.index
+                points.push(v)
+            }
+            if pass == 0 { station_centers(points,mut stations,0)
+                base = end
+                continue }
+            for p in mut points {
+                let center = stations[p.source]
+                p.distance = station_distance(center.lat,center.lon,p.lat,p.lon)
+            }
+            station_zones(mut points,mut stations,radius_m,mut last_in,mut last_out)
+            for i in 0..points.len() {
+                let v = points[i]
+                if v.zone == 0 {
+                    if v.report != 0 {
+                        let r = ds.table.rows[v.row]
+                        diag.outside_radius += 1
+                        diag.note(paths[r.source],r.original,"mimo polomeru stanovišťa")
+                    }
+                    continue
+                }
+                let s = ds.samples[base+i]
+                s.cell = CellKey { x:v.zone,y:0 }
+                ds.samples[keep] = s
+                keep += 1
+            }
+            base = end
+        }
+        if pass == 0 { station_centers([],mut stations,1) }
+    }
+    ds.samples.truncate(keep)
+    for i in 0..stations.len() {
+        let center = stations[i]
+        if center.accepted == 0 { continue }
+        let v = gps_site(proj,center.lon,center.lat)
+        v.radius_counts = .Some((center.accepted,center.rejected))
+        sites.insert(CellKey { x:i.to_i64()+1,y:0 },move v)
+    }
+}
+
+fn project_survey(mut ds:Dataset,c:Config,line:bool,mut sites:Map<CellKey,Site>) needs { GeoMath } fails { Problem } {
+    let fixes = Vec.with_capacity<SurveyPosition>(2048)
+    let base = 0u64
+    let proj = krovak()
+    while base < ds.samples.len() {
+        let end = std.num.min(base+2048,ds.samples.len())
+        fixes.clear()
+        for s in ds.samples[base..end] { fixes.push(SurveyPosition { x:s.xy.x,y:s.xy.y,a:0,b:0 }) }
+        require(survey_project(mut fixes,c.zone_size_m,yes(line)) != 0,"Chyba transformácie GPS.")?
+        for i in 0..fixes.len() {
+            let p = fixes[i]
+            ds.samples[base+i].xy = MapXY { x:p.x,y:p.y }
+            if line { continue }
+            let k = CellKey { x:p.a,y:p.b }
+            ds.samples[base+i].cell = k
+            if sites.contains(k) { continue }
+            let site = Site.default()
+            site.xy = MapXY { x:p.x,y:p.y }
+            survey_marker(p.a,p.b,c.zone_size_m,yes(c.zone_mode == "original"),mut site.xy.x,mut site.xy.y)
+            let (lon,lat) = wgs84(proj,site.xy.x,site.xy.y)
+            site.gps = MapXY { x:lon,y:lat }
+            sites.insert(k,move site)
+        }
+        base = end
+    }
+}
+
+fn locate(mut b:Batch,p:Plan,paths:[str],grid:Grid,mut out:Summary,mut diag:Diagnostics,
+        mut map:Collector,with_map:bool) -> Map<CellKey,Site> needs { GeoMath } fails { Problem } {
+    let sites = Map.new<CellKey,Site>()
+    let task = task_of(p.config)
+    let line = task == JOB_COVERAGE && p.config.zone_mode == "segments"
+    if p.cuts.len() > 0 && b.ds.samples.len() > 0 {
+        let times = for s in b.ds.samples { if b.ds.table.rows[s.index].time != std.i64.MIN { break true } } else { false }
+        require(times,"V meraniach chýbajú použiteľné časové údaje.")?
+        if !line {
+            let keep = 0u64
+            for i in 0..b.ds.samples.len() {
+                let s = b.ds.samples[i]
+                let t = b.ds.table.rows[s.index].time
+                if t == std.i64.MIN || in_window(p.cuts,t) != 0 { continue }
+                b.ds.samples[keep] = s
+                keep += 1
+            }
+            out.excluded_measurements += b.ds.samples.len()-keep
+            b.ds.samples.truncate(keep)
+        }
+    }
+    if task == JOB_AREA { area_sites(mut b.ds,paths,grid,mut diag,mut sites) }
+    else if task == JOB_POINTS { station_sites(mut b.ds,paths,p.config.coverage.radius_m,mut diag,mut sites) }
+    else {
+        project_survey(mut b.ds,p.config,line,mut sites)?
+        if line { segment_sites(mut b.ds,p,mut out,mut diag,mut map,mut sites)? }
+    }
+    if with_map { b.ds.orient_map(p.config,p.cuts) }
+    let cal = calendar()
+    for s in b.ds.samples {
+        let index = sites.index_of(s.cell) ?? fail Problem { message:"Chýba zóna merania." }
+        let items = sites.values_view_mut()
+        if items[index].first is .None { items[index].first = .Some(b.stamp(s,mut cal)) }
+        if items[index].heading.east == 0.0 && items[index].heading.north == 0.0 {
+            items[index].heading = b.ds.heading(s.index)
+        }
+    }
+    sites
+}
+
+// Sparse LTE files used to confirm NSA on a route require a network, clock
+// and NR flag. Their own coordinates never move the primary scanner fixes.
+fn sidecar_column(names:Map<str,str>,cols:[str],key:str,fallback:[str]) -> u64 {
+    if names.lookup_str(key) is .Some(label) { find_name(cols,[label]) } else { find_name(cols,fallback) }
+}
+
+fn sync_sidecar(mut b:Batch, c:Config, rules:[Rule],mut diag:Diagnostics) needs { Files,GeoMath } fails { Problem } {
+    let paths = c.coverage.lte.input_file_paths
+    if paths.len() == 0 { return }
+    let table = read_sources(paths,c,.Some(LTE),"Synchronizácia NSA LTE",41,55)?
+    stamp_rows(mut table,true)
+    let flags = Vec.new<u64>()
+    let names = c.coverage.lte.column_mapping_names
+    for i in 0..paths.len() {
+        let cols = table.schemas[i].columns
+        let path = paths[i]
+        let m = [NO_COLUMN;8]
+        let aliases = ["Latitude","Longitude","Frequency","PCI","MCC","MNC","RSRP","SINR"]
+        for j in 0..8 {
+            if j == 2 { m[j] = sidecar_column(names,cols,"frequency",["Frequency","SSRef"]) }
+            else { m[j] = sidecar_column(names,cols,COLUMN_KEYS[j],[aliases[j].clone()]) }
+        }
+        let nr = sidecar_column(names,cols,"nr",[c.mobile_nr_column_name.clone(),"5G NR","NR"])
+        if nr == NO_COLUMN {
+            require(!names.contains_str("nr"),"$path · chýba vybraný stĺpec príznaku NR.")?
+            diag.warnings.push("$path · chýba príznak NR. Súbor nemôže potvrdiť 5G NSA.")
+        }
+        require(m[4] != NO_COLUMN && m[5] != NO_COLUMN,"$path potrebuje MCC a MNC.")?
+        flags.push(nr)
+        table.maps.push(m)
+    }
+    let compiled = compile_sources(table,rules)?
+    let anchors = Vec.with_capacity<SurveyAnchor>(table.rows.len())
+    let targets = Vec.filled(8,0u32)
+    diag.read += table.rows.len()
+    for r in table.rows {
+        let m = table.maps[r.source]
+        let flag = nr_flag(r.raw(flags[r.source]))
+        if r.time == std.i64.MIN { diag.reject(LTE,paths[r.source],r.original,"chýba čas")
+            continue }
+        if flag == 0 { diag.reject(LTE,paths[r.source],r.original,"chýba alebo je chybný príznak NR")
+            continue }
+        let v = RadioData.default()
+        v.mcc = number(r.raw(m[4]))
+        v.mnc = number(r.raw(m[5]))
+        v.hz = number(r.raw(m[2]))
+        let n = compiled[r.source].targets(r,m,v,c.keep_original_rows,mut targets)?
+        if n == 0 { diag.reject(LTE,paths[r.source],r.original,"chýba platný operátor") }
+        for j in 0..n { anchors.push(SurveyAnchor { ms:r.time,network:targets[j],yes:yes(flag == 2),timed:1 }) }
+    }
+    let n = survey_anchors(mut anchors)
+    anchors.truncate(n)
+    let missing = 0u64
+    let queries = Vec.with_capacity<SurveyAnchor>(4096)
+    let base = 0u64
+    while base < b.ds.samples.len() {
+        let end = std.num.min(b.ds.samples.len(),base+4096)
+        queries.clear()
+        for s in b.ds.samples[base..end] {
+            let time = b.ds.table.rows[s.index].time
+            let timed = time != std.i64.MIN
+            queries.push(SurveyAnchor { ms:if timed { time } else { 0 },timed:yes(timed),yes:0,network:b.data[s.datum].network })
+        }
+        missing += survey_sync(anchors,mut queries,c.mobile_time_tolerance_ms)
+        for i in 0..queries.len() {
+            let k = b.ds.samples[base+i].datum
+            b.data[k].nr = queries[i].yes != 0
+        }
+        base = end
+    }
+    if missing > 0 { diag.warnings.push("Bez času nemožno overiť NSA cez LTE pre $missing meraní 5G.") }
+}

@@ -1,0 +1,202 @@
+namespace measure
+
+/// Recoverable input, computation or publication failure, already localized for the user.
+pub struct Problem { pub message: str }
+
+fn require(ok: bool, message: str) fails { Problem } {
+    if !ok { fail Problem { message:message.clone() } }
+}
+
+fn message_at(message: str, p: Problem) -> Problem {
+    Problem { message:"$message: ${p.message}" }
+}
+
+fn utf(bytes: [u8]) -> str {
+    std.text.from_utf8_slice(bytes) ?? ""
+}
+
+fn verify_buffer(size: u64, message: [u8]) fails { Problem } {
+    if size != 0 { fail Problem { message:utf(message[..size]) } }
+}
+
+fn parse_json<T: std.Json>(input: [u8]) -> T fails { Problem } {
+    std.json.decode_bytes<T>(input) catch {
+        b => {
+            let at = if b.field is .Some(k) { " v poli $k" } else { "" }
+            fail Problem { message:"Neplatný JSON$at. Očakáva sa ${b.expected}." }
+        }
+    }
+}
+
+// Input handles belong to the calling system. Read by offset so that inspecting
+// a multi-gigabyte drive need not copy it. No network authority in this package.
+pub service Files {
+    fn size(path: str) -> u64 fails { Problem }
+    fn read(path: str, offset: u64, mut dst: [u8]) fails { Problem }
+    fn identity(path: str) -> str fails { Problem }
+    fn version(path: str) -> str fails { Problem }
+    fn progress(phase: str, percent: u8)
+    fn source(path: str)
+    fn points(data: [f64])
+    fn output(path:str, bytes:[u8]) fails { Problem }
+}
+
+fn read_part(path: str, at: u64, size: u64) -> Vec<u8> needs { Files } fails { Problem } {
+    let v = Vec.filled(size,0u8)
+    if size > 0 { Files.read(path,at,mut v)? }
+    v
+}
+
+fn read_file(path: str, limit: u64) -> Vec<u8> needs { Files } fails { Problem } {
+    let n = Files.size(path)?
+    if n > limit { fail Problem { message:"Súbor $path je príliš veľký." } }
+    read_part(path,0,n)?
+}
+
+@derive(std.Json)
+struct CustomOperator { mcc: str = "", mnc: str = "", pci: str = "" }
+@derive(std.Json)
+struct TimeWindow { start: str = "", end: str = "" }
+@derive(std.Json)
+struct FrequencyInput {
+    file_path: str = "", technology: str = "", frequency_column: str = "", plmn_column: str = ""
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+struct Companion {
+    input_file_paths: Vec<str> = [],
+    column_mapping_names: Map<str,str> = Map.new<str,str>(),
+    power_threshold: Option<f64> = .None, sinr_threshold: Option<f64> = .None, use_sinr: Option<bool> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+struct CoverageOptions {
+    technology: str = "lte", use_sinr: bool = true,
+    antenna_db: f64 = 0.0, building_db: f64 = 0.0,
+    grid_file_path: str = "", municipality_code: str = "", radius_m: f64 = 1.5,
+    point_prefer_passing: bool = false, check_both_gsm_powers: bool = true,
+    max_speed_kmh: Option<f64> = .None, contiguous_files: bool = false,
+    start_segment: Option<u64> = .None, end_segment: Option<u64> = .None,
+    lte: Companion = Companion {}, gsm: Companion = Companion {},
+    municipality: str = "", template_path: str = "", workbook_path: str = "", db: bool = false
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+struct OutputColumns {
+    zones: Option<Vec<str>> = .None, stats: Option<Vec<str>> = .None,
+    frequencies_5g: Option<Vec<str>> = .None, frequencies_lte: Option<Vec<str>> = .None
+}
+
+@derive(std.Json)
+struct Config {
+    mode: Option<str> = .None,
+    coverage: CoverageOptions = CoverageOptions {},
+    sqc_technology: str = "lte",
+    encoding_overrides: Map<str,str> = Map.new<str,str>(),
+    frequency_column_mappings: Map<str,Map<str,str>> = Map.new<str,Map<str,str>>(),
+    frequency_5g_output_path: str = "", frequency_lte_output_path: str = "",
+    frequency_mode_enabled: bool = false, frequency_inputs: Vec<FrequencyInput> = [],
+    frequency_lte_bv_mhz: f64 = 0.0, frequency_5g_bv_mhz: f64 = 0.0,
+    frequency_lte_filter_paths: Option<Vec<str>> = .None,
+    frequency_5g_filter_paths: Option<Vec<str>> = .None,
+    file_path: str = "", input_file_paths: Vec<str> = [],
+    column_mapping: Map<str,u64> = Map.new<str,u64>(),
+    column_mapping_names: Map<str,str> = Map.new<str,str>(),
+    keep_original_rows: bool = false,
+    excluded_original_rows: Vec<u64> = [], time_windows: Vec<TimeWindow> = [],
+    zone_mode: str = "segments", zone_size_m: f64 = 100.0,
+    rsrp_threshold: f64 = -110.0, sinr_threshold: f64 = -5.0,
+    include_empty_zones: bool = false, add_custom_operators: bool = false,
+    custom_operators: Vec<CustomOperator> = [],
+    filter_paths: Option<Vec<str>> = .None, output_suffix: str = "",
+    output_columns: OutputColumns = OutputColumns {}, coverage_export: str = "operators",
+    output_zones_file_path: str = "", output_stats_file_path: str = "",
+    mobile_mode_enabled: bool = false, mobile_nsa_lte_file_path: str = "",
+    mobile_nsa_lte_file_paths: Vec<str> = [], mobile_time_tolerance_ms: i64 = 1000,
+    mobile_require_nr_yes: bool = false, mobile_nr_column_name: str = "5G NR",
+    progress_enabled: bool = true
+}
+
+fn task_of(c: Config) -> u8 {
+    if c.mode is .Some(mode) {
+        if mode == "frequencies" { return JOB_FREQUENCIES }
+        if mode == "coverage" { return JOB_COVERAGE }
+        if mode == "area" { return JOB_AREA }
+        if mode == "points" { return JOB_POINTS }
+    } else if c.frequency_mode_enabled { return JOB_FREQUENCIES }
+    JOB_ZONES
+}
+
+fn tech_code(s: str) -> u8 {
+    if s == "gsm" { GSM } else if s == "5g_sa" { SA } else if s == "5g_nsa" { NSA } else { LTE }
+}
+fn tech_label(t: u8) -> str {
+    if t == GSM { "GSM" } else if t == SA { "5G SA" } else if t == NSA { "5G NSA" } else { "LTE" }
+}
+
+fn primary_tech(c: Config, source: u64) -> u8 {
+    let task = task_of(c)
+    if task == JOB_FREQUENCIES {
+        if source < c.frequency_inputs.len() && c.frequency_inputs[source].technology == "5g" { SA } else { LTE }
+    } else if task == JOB_ZONES {
+        if c.mobile_mode_enabled { NSA } else if c.sqc_technology == "5g" { SA } else { LTE }
+    } else { tech_code(c.coverage.technology) }
+}
+
+fn track_index(c: Config, source: u64) -> u64 {
+    if task_of(c) == JOB_COVERAGE && c.coverage.contiguous_files { 0 } else { source }
+}
+
+fn scope_code(s: str) -> u8 fails { Problem } {
+    if s == "operators" { return 0 }
+    if s == "any_network" || s == "best_operator" { return 1 }
+    if s == "both" { return 2 }
+    fail Problem { message:"Neznámy výber sietí: $s" }
+}
+
+// Old saved configurations use null for empty lists/maps. Keep a null filter
+// list distinct from [] because only the former inherits technology filters.
+fn decode_config(input: [u8]) -> Config fails { Problem } {
+    let c = try { std.json.decode_bytes<Config>(input)? } catch {
+        bad => {
+            let text = ""
+            let fields = std.json.Cursor.new(input)
+            text.push("{")
+            while (fields.next_field() catch { e => fail Problem { message:"Neplatná konfigurácia. Očakáva sa ${e.expected}." } }) is .Some(f) {
+                let key = f.key_str() ?? fail Problem { message:"Neplatný názov poľa." }
+                let raw = f.value.raw() ?? b""
+                if std.bytes.eq(raw,"null") {
+                    if key == "encoding_overrides" || key == "frequency_column_mappings" || key == "frequency_inputs" ||
+                        key == "input_file_paths" || key == "column_mapping" || key == "column_mapping_names" ||
+                        key == "excluded_original_rows" || key == "time_windows" || key == "custom_operators" ||
+                        key == "mobile_nsa_lte_file_paths" { continue }
+                }
+                if text.len() > 1 { text.push(",") }
+                text.push(std.json.encode(key))
+                text.push(":")
+                text.push(utf(raw))
+            }
+            if !fields.at_end() { fail Problem { message:"Neplatná konfigurácia. Očakáva sa ${bad.expected}." } }
+            text.push("}")
+            parse_json<Config>(text)?
+        }
+    }
+    if c.mode is .Some(m) {
+        require(m == "zones" || m == "frequencies" || m == "coverage" || m == "area" || m == "points","Neznámy režim: $m")?
+    }
+    require(c.sqc_technology == "lte" || c.sqc_technology == "5g","Neplatná technológia SQC.")?
+    require(slug(tech_code(c.coverage.technology)) == c.coverage.technology,"Neplatná technológia pokrytia.")?
+    let _ = scope_code(c.coverage_export)?
+    c
+}
+
+test "legacy options, null collections, unknown mode and nested settings" {
+    let c = decode_config(r#"{"filter_paths":null,"input_file_paths":null,"frequency_mode_enabled":true}"#)?
+    assert task_of(c) == JOB_FREQUENCIES && c.input_file_paths.len() == 0
+    assert c.rsrp_threshold == -110.0 && c.coverage.radius_m == 1.5 && c.filter_paths is .None
+    assert (try decode_config(r#"{"mode":"invalid"}"#)) is .Err(_)
+    assert (try decode_config(r#"{"coverage":{"typo":1}}"#)) is .Err(_)
+}

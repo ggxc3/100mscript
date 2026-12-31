@@ -1,0 +1,113 @@
+namespace native
+
+fn io_error(e: std.sys.IoError) -> measure.Problem {
+    measure.Problem { message:"$e" }
+}
+
+fn metadata(path: str) -> std.sys.Stat needs { std.sys.Fs } fails { measure.Problem } {
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { e => fail io_error(e) }
+    if st.kind != .File { fail measure.Problem { message:"Vyber bežný súbor: $path" } }
+    st
+}
+
+layer Local(verbose:bool): measure.Files needs { std.sys.Fs, std.sys.Stdio } {
+    fn size(path: str) -> u64 fails { measure.Problem } { metadata(path)?.len }
+    fn identity(path: str) -> str fails { measure.Problem } {
+        let s = metadata(path)?
+        "${s.dev}/${s.inode_hi}/${s.inode}"
+    }
+    fn version(path: str) -> str fails { measure.Problem } {
+        let s = metadata(path)?
+        "${s.dev}/${s.inode_hi}/${s.inode}/${s.len}/${s.modified.ns}/${s.changed.ns}"
+    }
+    fn read(path: str, offset: u64, mut dst: [u8]) fails { measure.Problem } {
+        let fd = std.sys.Fs.open(path,.Read) catch { e => fail io_error(e) }
+        defer std.sys.Fs.close_quiet(move fd)
+        let data = std.bytes.Bytes.new()
+        let n = std.sys.Fs.read_at(fd,offset,dst.len(),mut data) catch { e => fail io_error(e) }
+        if n != dst.len() { fail measure.Problem { message:"Súbor sa počas čítania zmenil: $path" } }
+        let _ = std.slice.copy_bytes(mut dst,data.view_of())
+    }
+    fn progress(phase: str, percent: u8) {
+        if !verbose { return }
+        let spaces = if percent < 10 { "  " } else if percent < 100 { " " } else { "" }
+        std.sys.Stdio.eprintln("$spaces$percent%  $phase")
+    }
+    fn source(path: str) {}
+    fn points(data: [f64]) {}
+    fn output(path:str,bytes:[u8]) fails { measure.Problem } { fail measure.Problem { message:"Chýba okno na uloženie súboru." } }
+}
+
+fn output(text: str) needs { std.sys.Stdio } fails { measure.Problem } {
+    std.sys.Stdio.write_out(text) catch { e => fail io_error(e) }
+}
+
+fn diagnostic(path:str,p:measure.Problem) -> measure.Problem {
+    let prefix = "$path: "
+    if !p.message.starts_with(prefix) { return p.clone() }
+    measure.Problem { message:"$path\n\nCaused by:\n    ${p.message[prefix.len()..]}" }
+}
+
+fn read_job(path:str) -> Vec<u8> needs { std.sys.Fs } fails { measure.Problem } {
+    std.sys.Fs.read(path) catch { e => {
+        let reason = e.kind.message()
+        let suffix = if e.kind == .NotFound { " (os error 2)" } else { "" }
+        fail measure.Problem { message:"$path\n\nCaused by:\n    $reason$suffix" }
+    } }
+}
+
+fn command(args: [str]) needs { std.sys.Fs, std.sys.Stdio, measure.GeoMath } fails { measure.Problem } {
+    let first = if args.len() > 0 { args[0].clone() } else { "" }
+    let buf = [0u8;1024]
+    let action = 0u8
+    let n = measure.cli(first,args.len(),measure.VERSION,mut action,mut buf)
+    let reply = std.text.from_utf8_slice(buf[..n]) ?? ""
+    if action == 0 { fail measure.Problem { message:reply } }
+    if action == 1 { return output("$reply\n")? }
+    if action == 2 {
+        for i in 1..args.len() {
+            let path = args[i]
+            let _ = metadata(path) catch { _ => {
+                let reason = if std.text.lower(path).ends_with(".sqc") { "Vyberte súbor merania SQC." } else { "Vyber bežný súbor." }
+                fail measure.Problem { message:"$path\n\nCaused by:\n    $reason" }
+            } }
+            let text = provide { Local(false) } { measure.preview_lines(path) catch { e => fail diagnostic(path,e) } }
+            output(text)?
+        }
+        return
+    }
+    let from_file = action == 3
+    let path = if from_file { first.clone() } else { "" }
+    let bytes = if from_file { read_job(path)? }
+        else { let buf = std.sys.Stdio.read_all_bytes(std.u64.MAX) catch { e => fail io_error(e) }
+            std.bytes.Bytes.into_vec(move buf) }
+    let job = provide { Local(false) } { measure.direct_job(bytes)? }
+    let inputs = job.inputs.clone()
+    let dest = job.dest.clone()
+    let initial = check_paths(dest,inputs,path)?
+    let progress = job.progress
+    let publication = provide { Local(progress) } {
+        measure.direct_run(move job) catch { e => {
+            for source in inputs {
+                if e.message.starts_with("$source: ") { fail diagnostic(source,e) }
+            }
+            fail e
+        } }
+    }
+    if progress { std.sys.Stdio.eprintln(" 99%  Uloženie výstupov") }
+    publish(dest,publication.files,inputs,path,initial)?
+    if progress { std.sys.Stdio.eprintln("100%  Dokončené") }
+    output("${publication.summary}\n")?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, measure.GeoMath } {
+        try {
+            command(std.os.args())?
+            0u8
+        } catch { measure.Problem { message } => {
+            std.sys.Stdio.eprintln("Error: $message")
+            1u8
+        } }
+    }
+}

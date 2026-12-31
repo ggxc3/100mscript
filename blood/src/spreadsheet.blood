@@ -1,0 +1,160 @@
+namespace measure
+
+fn sheet_networks(title:str,slots:[SheetSlot],networks:[u32],mut warnings:Vec<str>) -> Vec<u64> fails { Problem } {
+    let order = Vec.filled(slots.len(),0u64)
+    let included = Vec.filled(networks.len(),0u8)
+    let err = [0u8;512]
+    let n = workbook_bind(slots,networks,mut order,mut included,mut err)
+    verify_buffer(n,err)?
+    let absent = Vec.new<str>()
+    for i in 0..included.len() {
+        if included[i] == 0 { absent.push("${networks[i]/1000}/${networks[i]%1000}") }
+    }
+    if absent.len() > 0 {
+        let names = std.text.join(absent,", ")
+        warnings.push("V šablóne $title chýbajú siete $names. Ich výsledky sa do zošita nezapíšu.")
+    }
+    order
+}
+
+fn station_form(slots:[SheetSlot],s:Survey,mut warnings:Vec<str>,mut preview:Vec<WorkbookRow>) -> Form fails { Problem } {
+    require(slots.len() > 0,"Chýba hlavička stanovišťa.")?
+    let geo = slots[0]
+    let columns = slots[1..]
+    let order = sheet_networks("stanovíšť",columns,s.operators,mut warnings)?
+    let values = Vec.with_capacity<SheetStation>(order.len())
+    let err = [0u8;512]
+    let missing_time = 0u64
+    let form = Form.default()
+    for i in 0..s.keys.len() {
+        let key = s.keys[i]
+        let .Some(site) = s.sites.get_view(key) else { fail Problem { message:"Chýba meranie stanovišťa." } }
+        let .Some(stamp) = site.first else { fail Problem { message:"Chýba meranie stanovišťa." } }
+        let row = geo.row+i.to_u32()
+        if stamp.date.len() == 0 || stamp.time.len() == 0 { missing_time += 1 }
+        form.text(geo.column,row,stamp.date)
+        form.text(geo.column+1,row,stamp.time)
+        form.number(geo.column+2,row,site.gps.y)
+        form.number(geo.column+3,row,site.gps.x)
+        values.clear()
+        for index in order {
+            let item = SheetStation.default()
+            if s.winners.get_view(network_key(key,s.operators[index])) is .Some(w) {
+                item = SheetStation { power:w.data.power,quality:w.data.quality,frequency:w.hz,measured:1,nr:w.data.nr }
+            }
+            values.push(item)
+        }
+        let n = workbook_station(columns,mut values,MISSING_POWER,MISSING_QUALITY,mut err)
+        verify_buffer(n,err)?
+        for j in 0..order.len() {
+            let x = columns[j].column
+            let v = values[j]
+            let quality = finite_value(v.quality)
+            let nr:Option<bool> = if v.nr < 2 { .Some(v.nr != 0) } else { .None }
+            form.number(x,row,v.power)
+            if quality is .Some(q) { form.number(x+1,row,q) } else { form.blank(x+1,row) }
+            form.number(x+2,row,v.frequency)
+            if nr is .Some(flag) { form.text(x+3,row,if flag { "yes" } else { "no" }) }
+            if i < 5 {
+                let op = s.operators[order[j]]
+                preview.push(.Station { row,station:i+1,network:[(op/1000).to_u16(),(op%1000).to_u16()],
+                    measured:v.measured != 0,power:v.power,quality,mhz:v.frequency,nr })
+            }
+        }
+    }
+    if missing_time > 0 {
+        warnings.push("V protokole ostáva prázdny dátum alebo čas pre $missing_time stanovíšť.")
+    }
+    form
+}
+
+fn survey_date(surveys:[Survey],target:u8) -> str {
+    let dates = Vec.new<str>()
+    let candidates = Vec.new<SheetDate>()
+    for s in surveys {
+        for key in s.keys {
+            let .Some(site) = s.sites.get_view(key) else { continue }
+            if site.first is .Some(stamp) && stamp.date.len() > 0 {
+                dates.push(stamp.date.clone())
+                candidates.push(SheetDate { source:stamp.source,row:stamp.row,tech:s.profile.tech })
+            }
+        }
+    }
+    let i = workbook_date(candidates,target)
+    if i < dates.len() { dates[i].clone() } else { "Neznámy dátum" }
+}
+
+fn area_form(slots:[SheetSlot],opt:CoverageOptions,surveys:[Survey],stats:[CoverageStats],
+        mut warnings:Vec<str>,mut preview:Vec<WorkbookRow>) -> Form fails { Problem } {
+    let town = trimmed(opt.municipality)
+    if town.len() == 0 { warnings.push("V protokole chýba názov meranej obce.") }
+    let tech = tech_code(opt.technology)
+    let measured = survey_date(surveys,tech)
+    if measured == "Neznámy dátum" { warnings.push("V meraniach chýba dátum pre protokol obce.") }
+    let fields = [town,measured,"${raw_number(opt.antenna_db)} dB","${raw_number(opt.building_db)} dB"]
+    let form = Form.default()
+    let pos = fields.len()
+    require(slots.len() >= pos,BAD_SHEET)?
+    for slot in slots[..pos] { form.text(slot.column,slot.row,fields[slot.role.to_u64()]) }
+    while pos < slots.len() {
+        let total = slots[pos]
+        let start = pos+1
+        pos = start
+        while pos < slots.len() && slots[pos].role == XL_AREA { pos += 1 }
+        let rows = slots[start..pos]
+        let title = xl_technology(total.tech)
+        // Survey.stats emits MCC/MNC in numeric order within each technology.
+        let networks = Vec.new<u32>()
+        let indices = Vec.new<u64>()
+        for i in 0..stats.len() {
+            if stats[i].totals.technology == title {
+                networks.push(stats[i].mcc.to_u32()*1000+stats[i].mnc.to_u32())
+                indices.push(i)
+            }
+        }
+        let order = sheet_networks(title,rows,networks,mut warnings)?
+        require(indices.len() != 0,"Chýbajú výsledky pre tabuľku.")?
+        let first = stats[indices[0]].totals
+        form.text(total.column,total.row,"${first.zones}/${first.residents}")
+        let buf = [0.0f64;8]
+        for j in 0..order.len() {
+            let slot = rows[j]
+            let s = stats[indices[order[j]]]
+            let width = slot.width.to_u64()
+            workbook_area(totals_for(s.totals),mut buf[..width])
+            for k in 0..width { form.number(slot.column+k.to_u32(),slot.row,buf[k]) }
+            preview.push(.Area { row:slot.row,stats:s.clone() })
+        }
+    }
+    if tech == LTE {
+        warnings.push("Tabuľka 5G NR vychádza z príznaku NR a prahov LTE. Priame 5G sa nemeralo.")
+    }
+    form
+}
+
+fn sheet_issue(p:Plan,e:Problem) -> Problem {
+    message_at("Šablóna XLSX",message_at(p.config.coverage.template_path,e))
+}
+
+fn check_workbook(p:Plan) needs { Files } fails { Problem } {
+    Files.progress("Kontrola šablóny XLSX",0)
+    Files.source(p.config.coverage.template_path)
+    let _ = open_template(p,p.paths.len(),true) catch { e => fail sheet_issue(p,e) }
+    Files.source("")
+}
+
+fn write_workbook(p:Plan,surveys:[Survey],stats:[CoverageStats],mut warnings:Vec<str>,
+        mut preview:Vec<WorkbookRow>) -> Vec<u8> needs { Files } fails { Problem } {
+    Files.progress("Vyplnenie Excelu",94)
+    Files.source(p.config.coverage.template_path)
+    try {
+        let book = open_template(p,surveys[0].keys.len(),false)?
+        let changes = if task_of(p.config) == JOB_POINTS {
+            station_form(book.slots,surveys[0],mut warnings,mut preview)?
+        } else { area_form(book.slots,p.config.coverage,surveys,stats,mut warnings,mut preview)? }
+        let raw = render_sheet(book.raw,move changes)?
+        book.archive.put(book.path,raw,.Deflated) ?? fail Problem { message:"Zošit sa nepodarilo uložiť." }
+        Files.source("")
+        book.archive.to_bytes()
+    } catch { e => fail sheet_issue(p,e) }
+}

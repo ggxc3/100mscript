@@ -1,0 +1,252 @@
+namespace measure
+
+// PDF drawing uses the same top-left coordinate system as the planner.
+// Restore an upright matrix for the text and the JPEG in each map.
+struct PrintedPage {
+    width:f32,height:f32,content:std.bytes.Bytes = std.bytes.Bytes.new(),image_id:u64 = 0
+}
+
+fn printed_page(width:f32,height:f32) -> PrintedPage {
+    let page = PrintedPage { width,height }
+    page.content.push_str("1 0 0 -1 0 ${pdf_point(height)} cm\n")
+    page
+}
+
+fn PrintedPage.color(mut p:PrintedPage,c:u32) {
+    for shift in [16u32,8u32,0u32] {
+        let v = ((c >> shift) & 255).to_f32()/255.0
+        p.content.push_str("${pdf_point(v)} ")
+    }
+    p.content.push_str("rg\n")
+}
+
+fn PrintedPage.point(mut p:PrintedPage,x:f32,y:f32,op:str) {
+    p.content.push_str("${pdf_point(x)} ${pdf_point(y)} $op")
+}
+
+fn PrintedPage.curve(mut p:PrintedPage,x1:f32,y1:f32,x2:f32,y2:f32,x:f32,y:f32) {
+    p.point(x1,y1,"")
+    p.point(x2,y2,"")
+    p.point(x,y,"c\n")
+}
+
+fn PrintedPage.rect(mut p:PrintedPage,x:f32,y:f32,w:f32,h:f32,color:u32,radius:f32) {
+    if w <= 0.0 || h <= 0.0 { return }
+    p.color(color)
+    if radius <= 0.0 {
+        p.point(x,y,"")
+        p.point(w,h,"re f\n")
+        return
+    }
+    let r = std.f32.min(radius,std.f32.min(w,h)*0.5)
+    let gap = r*0.44771525
+    let right = x+w
+    let bottom = y+h
+    p.point(x+r,y,"m\n")
+    p.point(right-r,y,"l\n")
+    p.curve(right-gap,y,right,y+gap,right,y+r)
+    p.point(right,bottom-r,"l\n")
+    p.curve(right,bottom-gap,right-gap,bottom,right-r,bottom)
+    p.point(x+r,bottom,"l\n")
+    p.curve(x+gap,bottom,x,bottom-gap,x,bottom-r)
+    p.point(x,y+r,"l\n")
+    p.curve(x,y+gap,x+gap,y,x+r,y)
+    p.content.push_str("h f\n")
+}
+
+fn PrintedPage.symbol(mut p:PrintedPage,x:f32,y:f32,item:LegendItem) {
+    let r = 5.5f32
+    if item.shape == "square" {
+        p.rect(x-r,y-r,2.0*r,2.0*r,item.color,0.0)
+        return
+    }
+    p.color(item.color)
+    if item.shape == "diamond" || item.shape == "triangle" {
+        let diamond = item.shape == "diamond"
+        let side = if diamond { y } else { y+r }
+        p.point(x,y-r,"m\n")
+        p.point(x+r,side,"l\n")
+        if diamond { p.point(x,y+r,"l\n") }
+        p.point(x-r,side,"l\n")
+    } else {
+        let ratio = if item.shape == "ellipse" { std.f32.min(8.0,std.f32.max(0.12,item.ratio ?? 0.6)) } else { 1.0f32 }
+        let a = std.f32.min(r,r/ratio)
+        let b = a*ratio
+        let u = a*0.5522848
+        let v = b*0.5522848
+        p.point(x+a,y,"m\n")
+        p.curve(x+a,y+v,x+u,y+b,x,y+b)
+        p.curve(x-u,y+b,x-a,y+v,x-a,y)
+        p.curve(x-a,y-v,x-u,y-b,x,y-b)
+        p.curve(x+u,y-b,x+a,y-v,x+a,y)
+    }
+    p.content.push_str("h f\n")
+}
+
+fn PrintedPage.text(mut p:PrintedPage,mut enc:ReportEncoding,face:text.font.Face,
+        x:f32,y:f32,value:str,style:PdfStyle) fails { Problem } {
+    if value.len() == 0 { return }
+    p.color(style.color)
+    let resource = if style.bold { "B" } else { "R" }
+    p.content.push_str("BT /$resource ${pdf_point(style.size)} Tf 1 0 0 -1 ${pdf_point(x)} ${pdf_point(y)} Tm [<")
+    let prior = text.font.GlyphId.NOTDEF
+    let em = face.metrics().units_per_em.to_f32()
+    for ch in value.chars() {
+        let code:u32 = ch
+        let id = enc.index(code)?
+        let glyph = face_glyph(face,code)
+        let adjustment = face.kern_advance(prior,glyph)
+        if adjustment != 0 { p.content.push_str("> ${pdf_point(-adjustment.to_f32()*1000.0/em)} <") }
+        p.content.push_hex(id,4,.Upper)
+        prior = glyph
+    }
+    p.content.push_str(">] TJ ET\n")
+}
+
+fn PrintedPage.picture(mut p:PrintedPage,op:PdfPaint,s:Snapshot,id:u64) {
+    p.image_id = id
+    let w = std.f32.min(op.w,op.h*s.aspect)
+    let h = w/s.aspect
+    let x = op.x+(op.w-w)*0.5
+    let y = op.y+(op.h-h)*0.5+h
+    p.content.push_str("q ${pdf_point(w)} 0 0 ${pdf_point(-h)} ${pdf_point(x)} ${pdf_point(y)} cm /Map Do Q\n")
+}
+
+fn PrintedPage.legend(mut p:PrintedPage,op:PdfPaint,items:[LegendItem],mut fonts:[ReportEncoding],
+        regular:text.font.Face,bold:text.font.Face) fails { Problem } {
+    p.rect(op.x,op.a,op.w,op.b,0xf5f9f7,6.0)
+    if items.len() == 0 { return }
+    let col = op.w/items.len().to_f32()
+    let cy = op.a+op.b/2.0
+    for i in 0..items.len() {
+        let left = op.x+i.to_f32()*col
+        let item = items[i]
+        if i != 0 { p.rect(left,op.a+8.0,0.6,op.b-16.0,PDF_RULE,0.0) }
+        p.symbol(left+15.5,cy,item)
+        let advance = 0.0f32
+        for ch in item.label.chars() {
+            let code:u32 = ch
+            advance += report_advance(regular,code).to_f32()
+        }
+        let unit = advance/regular.metrics().units_per_em.to_f32()
+        let size = if unit > 0.0 { std.f32.min(9.3,(col-34.0)/unit) } else { 9.3f32 }
+        p.text(mut fonts[0],regular,left+27.0,cy-3.0,item.label,pdf_style(size,false,0x415f59))?
+        p.text(mut fonts[1],bold,left+27.0,cy+11.0,pdf_count(item.value),pdf_style(12.0,true,PDF_INK))?
+    }
+}
+
+fn PrintedPage.commit(p:PrintedPage,mut doc:ReportPdf) -> u64 {
+    let content = doc.compressed("",p.content.view_of())
+    let id = doc.reserve()
+    let dims = "${pdf_point(p.width)} ${pdf_point(p.height)}"
+    let xobj = if p.image_id == 0 { "" } else { "/XObject << /Map ${p.image_id} 0 R >>" }
+    doc.object(id,"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $dims] /Resources << /Font << /R 4 0 R /B 5 0 R >> $xobj >> /Contents $content 0 R >>")
+    id
+}
+
+fn report_picture(mut doc:ReportPdf,index:u64) -> u64 needs { Files } fails { Problem } {
+    let raw = read_file("maps/$index.jpg",67108864)?
+    // Different operator pages often have the same pixels. Reuse an
+    // image object only after comparing every byte, keeping legend and
+    // counts independent. Compare against the final document in place.
+    for saved in doc.images {
+        if saved.size == raw.len() && doc.data.view_of()[saved.start..saved.start+saved.size] == raw.view_of() {
+            return saved.id
+        }
+    }
+    let .Some(header) = image.probe(raw,image.Caps.default()) else { fail Problem { message:"Neplatná mapa pre PDF." } }
+    require(header.format == .Jpeg && (header.channels == 3 || header.channels == 1),"Mapa nemá formát JPEG.")?
+    let space = if header.channels == 1 { "DeviceGray" } else { "DeviceRGB" }
+    let (id,start) = doc.stream("/Type /XObject /Subtype /Image /Width ${header.w} /Height ${header.h} /ColorSpace /$space /BitsPerComponent 8 /Interpolate true /Filter /DCTDecode",raw)
+    doc.images.push(ReportPicture { id,start,size:raw.len() })
+    id
+}
+
+fn render_pages(book:PdfBook,mut enc:[ReportEncoding],regular:text.font.Face,bold:text.font.Face,
+        pictures:[Snapshot],image_id:u64) -> Vec<PrintedPage> fails { Problem } {
+    let pages = Vec.new<PrintedPage>()
+    let start = 0u64
+    for op in book.commands {
+        if op.kind == 1 {
+            require(op.page == pages.len()+1,"Neplatné poradie strán PDF.")?
+            pages.push(printed_page(op.w,op.h))
+            continue
+        }
+        require(op.page > 0 && op.page <= pages.len(),"Chýba strana PDF.")?
+        let i = op.page-1
+        match op.kind {
+            2 => pages[i].rect(op.x,op.y,op.w,op.h,op.color,op.a),
+            3 => {
+                let text = utf(book.text[start..op.end])
+                start = op.end
+                let style = pdf_style(op.w,op.bold != 0,op.color)
+                if style.bold { pages[i].text(mut enc[1],bold,op.x,op.y,text,style)? }
+                else { pages[i].text(mut enc[0],regular,op.x,op.y,text,style)? }
+            },
+            4 => {
+                require(pictures.len() == 1 && image_id != 0,"Mapa už nie je k dispozícii.")?
+                pages[i].picture(op,pictures[0],image_id)
+                pages[i].legend(op,pictures[0].legend,mut enc,regular,bold)?
+            },
+            _ => fail Problem { message:"Neznámy príkaz PDF." }
+        }
+    }
+    require(pages.len() > 0 && start == book.text.len(),"Neúplný plán PDF.")?
+    pages
+}
+
+fn result_book(calc:Calculation,info:ProtocolInfo,r:PdfRequest,regular:text.font.Face,bold:text.font.Face) -> PdfBook {
+    let d = ReportData.default()
+    d.fields = report_fields(info,calc.config.coverage.municipality_code)
+    d.results(calc.summary,calc.map.workbook_rows)
+    if info.sources { d.sources(calc.config) }
+    let glyphs = report_widths(d.fields,regular,bold)
+    pdf_plan(r,d.fields,glyphs,d.keys,d.totals,d.stations,d.stats,d.files)
+}
+
+fn report_document(calc:Calculation,info:ProtocolInfo,maps:[Snapshot]) -> Vec<u8> needs { Files } fails { Problem } {
+    Files.progress("Pripravujem výsledky pre PDF",5)
+    let a = read_file("fonts/InterReport-440.ttf",2097152)?
+    let b = read_file("fonts/InterReport-675.ttf",2097152)?
+    let error = "Písmo Inter sa nepodarilo načítať."
+    let regular = text.font.Face.from_bytes(a) ?? fail Problem { message:error }
+    let bold = text.font.Face.from_bytes(b) ?? fail Problem { message:error }
+    let r = report_request(calc.config,calc.summary,info,maps.len(),regular.metrics().units_per_em)?
+    let doc = start_report()
+    let enc = [ReportEncoding.default(),ReportEncoding.default()]
+    let book = result_book(calc,info,r,regular,bold)
+    let pages = Vec.new<u64>()
+    let sheets = render_pages(book,mut enc,regular,bold,[],0)?
+    let total = sheets.len()+maps.len()
+    for page in sheets {
+        Files.progress("Pripravujem strany PDF",(12+70*pages.len()/total).to_u8())
+        pages.push(page.commit(mut doc))
+    }
+    for i in 0..maps.len() {
+        Files.progress("Kreslím mapu do PDF",(12+70*pages.len()/total).to_u8())
+        let view = maps[i]
+        require(view.aspect > 0.0 && std.f32.is_finite(view.aspect),"Neplatná veľkosť mapy.")?
+        let params = PdfMap { aspect:view.aspect,index:i+1,page:pages.len()+1,total }
+        let fields = report_fields(info,"")
+        fields.push(view.title.clone())
+        fields.push(view.description.clone())
+        fields.push(view.counts.clone())
+        let frame = pdf_book(r,fields,report_widths(fields,regular,bold))
+        pdf_map_frame(mut frame,r,params,fields)
+        let id = report_picture(mut doc,i)?
+        let attachment = render_pages(frame,mut enc,regular,bold,maps[i..i+1],id)?
+        pages.push(attachment[0].commit(mut doc))
+    }
+    Files.progress("Vkladám písmo a dokončujem PDF",88)
+    enc[0].embed(mut doc,4,regular)?
+    enc[1].embed(mut doc,5,bold)?
+    ReportPdf.finish(move doc,pages,info,maps)?
+}
+
+fn protocol_pdf(calc:Calculation,q:std.json.Cursor) -> str needs { Files } fails { Problem } {
+    let info = request_field<ProtocolInfo>(q,"info")?
+    let maps = request_field<Vec<Snapshot>>(q,"maps")?
+    let bytes = report_document(calc,info,maps)?
+    Files.output("/out/protokol.pdf",bytes)?
+    "{\"files\":[\"/out/protokol.pdf\"]}"
+}

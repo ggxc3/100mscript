@@ -39,7 +39,6 @@ fn hex_code(n: u16) -> str {
     s.finish()
 }
 
-@export("measure_scanner_prefix")
 pub fn scanner_prefix(b: [u8], available: u64) -> u64 {
     if b.len() < 8 || std.bytes.load_u16_le(b,0) != 0xaffe { return 0 }
     let n = std.bytes.load_u32_le(b,4).to_u64()
@@ -47,7 +46,7 @@ pub fn scanner_prefix(b: [u8], available: u64) -> u64 {
     n
 }
 
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct ScannerInfo {
     year: u16, month: u16, day: u16, hour: u16, minute: u16, second: u16, ms: u16,
     gps: u16, lte: u16, nr: u16
@@ -85,7 +84,6 @@ fn read_header(b: [u8], mut devices: Vec<u16>, mut info: ScannerInfo) fails { Ro
     info.ms = word(b,t+14)?
     if info.ms >= 1000 { fail RomesError { message: "Neplatné milisekundy v hlavičke SQC." } }
 }
-@export("measure_scanner_check")
 pub fn scanner_check(info: ScannerInfo, device: u16, mut err: [u8]) -> u64 {
     let count = if device == LTE_DEVICE { info.lte } else { info.nr }
     let label = if device == LTE_DEVICE { "LTE" } else { "5G NR" }

@@ -1,0 +1,145 @@
+namespace measure
+
+// One session per UI worker. No global selection or open file survives
+// terminating that worker. Results will be retained here for map/CSV/PDF.
+@derive(std.Default)
+pub struct Session {
+    checked: Option<Checked>, done:Option<Calculation>, grid:Option<ReferenceGrid>
+}
+
+fn json_error(e: std.json.Bad) -> Problem {
+    let name = e.field ?? ""
+    Problem { message:"Neplatná požiadavka. $name (${e.expected})" }
+}
+
+fn request_field<T: std.Json>(q: std.json.Cursor, key: str) -> T fails { Problem } {
+    let v = q.field(key) catch { b => fail json_error(b) }
+    v.decode<T>() catch { b => fail json_error(b) }
+}
+
+fn dispatch(mut s: Session, q: std.json.Cursor) -> str needs { Files, GeoMath } fails { Problem } {
+    let cmd = q.opt_str("cmd") ?? .None
+    let .Some(op) = cmd else { fail Problem { message:"Chýba operácia." } }
+    let path = q.str_or("path","") ?? ""
+    match op {
+        "preview" => {
+            let encoding = q.str_or("encoding","auto") ?? "auto"
+            let schemas = preview_schemas(path,encoding)?
+            let result = Vec.new<Preview>()
+            for schema in schemas { result.push(preview_entry(schema.clone())) }
+            std.json.encode(result)
+        },
+        "observations" => raw_observations(path,q)?,
+        "grid" => grid_request(mut s,q,path)?,
+        "gridHeader" => { let _ = open_grid(path,false,true)?
+            "null" },
+        "inspect" => inspect_request(mut s,q)?,
+        "calculate" => calculate_request(mut s,q)?,
+        "layer" | "detail" | "export" | "pdf" => {
+            let .Some(d) = s.done else { fail Problem { message:"Najskôr spustite výpočet." } }
+            if op == "pdf" { protocol_pdf(d,q)? }
+            else if op == "export" { d.export_files(q)? } else { d.map.show(d.config,q,op == "detail")? }
+        },
+        "filter" => std.json.encode(inspect_filter(path)?),
+        "interval" => {
+            let ms = request_field<i64>(q,"time")?
+            let (d,t) = local_fields(calendar(),ms,true)?
+            let data: Vec<str> = [d,t]
+            std.json.encode(data)
+        },
+        "validateTime" => {
+            let w = request_field<TimeWindow>(q,"window")?
+            let _ = windows([w])?
+            "null"
+        },
+        _ => fail Problem { message:"Neznámy príkaz." }
+    }
+}
+
+pub fn answer(mut s: Session, data: [u8]) -> str needs { Files, GeoMath } {
+    try {
+        let v = dispatch(mut s,std.json.Cursor.new(data))?
+        "{\"ok\":$v}"
+    } catch { Problem { message } => {
+        let error = std.json.encode(message)
+        "{\"error\":$error}"
+    } }
+}
+
+enum Prepared {
+    Zones(Legacy)
+    Radio(Campaign)
+}
+
+struct Checked {
+    settings: str
+    versions: Vec<str>
+    data: Prepared
+}
+
+fn request_config(q: std.json.Cursor) -> Config fails { Problem } {
+    let v = q.field("config") catch { b => fail json_error(b) }
+    let bytes = v.raw() catch { b => fail json_error(b) }
+    decode_config(bytes)?
+}
+
+fn inspect_request(mut s: Session, q: std.json.Cursor) -> str needs { Files, GeoMath } fails { Problem } {
+    s.checked = .None
+    let prepare = q.bool_or("prepare",false) ?? false
+    let c = request_config(q)?
+    let key = if prepare { review_key(c) } else { "" }
+    let p = make_plan(move c,PREVIEW)?
+    let before = versions(p.inputs)?
+    let report = Inspection.default()
+    report.active = true
+    let cached: Option<Prepared> = if p.flow.coverage != 0 {
+        let inactive = request_field<Vec<str>>(q,"inactive") ?? []
+        inspect_campaign(p,prepare,mut report,inactive)?
+    } else {
+        let data = prepare_legacy(p,mut report)?
+        if prepare { .Some(.Zones(move data)) } else { .None }
+    }
+    verify_versions(p.inputs,before)?
+    if cached is .Some(data) { s.checked = .Some(Checked { settings:key,versions:before,data }) }
+    Files.progress("Kontrola dokončená",100)
+    report.complete(p.filters.len(),s.checked is .Some(_))
+}
+
+fn solve(move p:Plan,move checked:Option<Checked>) -> Calculation needs { Files,GeoMath } fails { Problem } {
+    let map = Collector.default()
+    map.active = p.target != DIRECT
+    let report = Inspection.default()
+    let prepared = if checked is .Some(previous) {
+        verify_versions(p.inputs,previous.versions)?
+        Files.progress("Používam skontrolované merania",68)
+        previous.data
+    } else if p.flow.coverage != 0 { Prepared.Radio(prepare_campaign(p,map.active,mut report,[])?) }
+    else { Prepared.Zones(prepare_legacy(p,mut report)?) }
+    let (summary,files) = match move prepared {
+        .Zones(data) => finish_legacy(move data,p,mut map)?,
+        .Radio(data) => finish_campaign(move data,p,mut map)?
+    }
+    map.sort()
+    if p.target != DIRECT { Files.progress("Dokončené",100) }
+    Calculation { config:p.config,target:p.target,dest:p.dest,summary,map,files }
+}
+
+fn calculate_request(mut s:Session,q:std.json.Cursor) -> str needs { Files,GeoMath } fails { Problem } {
+    let c = request_config(q)?
+    let protocol = q.bool_or("protocol",false) ?? false
+    let prepared = q.bool_or("prepared",false) ?? false
+    let previous = s.checked.take()
+    if protocol || !prepared { previous = .None }
+    else {
+        let .Some(last) = previous else { fail Problem { message:"Skontrolujte znova vstupy." } }
+        require(last.settings == review_key(c),"Zmenili sa vstupy alebo pravidlá. Zopakujte kontrolu dát.")?
+    }
+    let p = make_plan(c.clone(),if protocol { PROTOCOL } else { PREVIEW })?
+    let d = solve(move p,move previous)?
+    // The draft describes the files the user selected. Automatic LTE from
+    // a dual-stream SQC is internal and must not become another source.
+    d.config = c
+    let result = d.describe()?
+    s.done = .Some(move d)
+    result
+}

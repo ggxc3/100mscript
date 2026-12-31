@@ -1,32 +1,29 @@
 namespace measure
 
-// A PDF is planned in typographic points. The host supplies Inter glyph
-// advances and lends numeric and string arrays. Blood never reads a file.
+// All dimensions and text advances in the report are typographic points.
 // Reference strings precede indexed data, in the order: organisation,
 // author, reference, location, measured, issued, version, municipality code.
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct PdfRequest {
     zones: u64, operators: u64, rows: u64, maps: u64, em: u16,
     mode: u8, segments: u8, tech: u8, scope: u8, sources: u8, filters: u8, mobile: u8, stream: u8
 }
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct PdfFile { path: u64, kind: u8, sqc: u8 }
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct PdfKey { technology: u64, code: u64, mcc: u16, mnc: u16, kind: u8 }
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct PdfStation {
     station: u64, power: f64, quality: f64, mhz: f64, mcc: u16, mnc: u16, measured: u8, nr: u8
 }
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct PdfLegacy { first: u64, second: u64, rows: u64, good: u64, other: u64, frequency: u8 }
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct PdfGlyph { code: u32, normal: u16, bold: u16 }
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct PdfPaint {
     page: u64, end: u64, x: f32, y: f32, w: f32, h: f32, a: f32, b: f32, color: u32, bold: u8, kind: u8
 }
-@repr(C) @derive(Copy)
-pub struct PdfSize { count: u64, bytes: u64 }
 
 const PDF_ZONES: u8 = 0
 const PDF_FREQUENCIES: u8 = 1
@@ -92,15 +89,6 @@ fn pdf_operator(mcc: str, mnc: str) -> str {
     let name = pdf_carrier(std.num.parse_u64(mcc) ?? 0, std.num.parse_u64(mnc) ?? 0)
     if name.is_empty() { "$mcc/$mnc" } else { "$name\n$mcc/$mnc" }
 }
-fn pdf_text_pool(data: [u8], ends: [u64]) -> Vec<str> {
-    let text = Vec.with_capacity<str>(ends.len())
-    let start = 0u64
-    for end in ends {
-        text.push(std.text.from_utf8_slice(data[start..end]) ?? "")
-        start = end
-    }
-    text
-}
 fn pdf_copy(text: str, mut bytes: [u8]) -> u64 {
     if text.len() <= bytes.len() {
         for i in 0..text.len() { bytes[i] = text.byte(i) }
@@ -109,7 +97,6 @@ fn pdf_copy(text: str, mut bytes: [u8]) -> u64 {
 }
 
 // The desktop and the map legend share the same Slovak number formatting.
-@export("measure_pdf_label")
 pub fn pdf_label(kind: u8, a: u64, b: u64, value: f64, mut bytes: [u8]) -> u64 {
     let text = if kind == 0 { pdf_count(a) } else if kind == 1 { pdf_decimal(value) } else {
         let name = pdf_carrier(a,b)
@@ -140,7 +127,6 @@ fn pdf_target(stem: str) -> str {
     let base = stem[0..end]
     "${base}_protokol.pdf"
 }
-@export("measure_pdf_form")
 pub fn pdf_form(kind: u8, data: [u8], mut bytes: [u8]) -> i64 {
     let raw = std.text.from_utf8_slice(data) ?? ""
     if kind == 5 { return pdf_copy(pdf_target(raw),mut bytes).to_i64() }

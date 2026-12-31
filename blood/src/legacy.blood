@@ -5,14 +5,13 @@ fn decimals_only(s: [u8]) -> bool {
     true
 }
 
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct FrequencyFields {
     mcc: f64, mnc: f64, pci: f64, invalid: u64, change: u8, corrected: u8, valid: u8
 }
 
 // The physical Hz column, the original channel and any PLMN spelling have
 // different jobs. A PLMN override replaces only the network code.
-@export("measure_frequency_fields")
 pub fn frequency_fields(s: [u8], ends: [u16], wide: [u32], columns: [u64], plmn: [u64], explicit: u8, mut out: FrequencyFields) -> u8 {
     let mnc = std.f64.NAN
     for i in plmn {
@@ -54,9 +53,9 @@ pub fn frequency_fields(s: [u8], ends: [u16], wide: [u32], columns: [u64], plmn:
 
 // String ordinals point into the caller's original spellings. Index zero
 // represents a missing identifier. A group never owns or clones CSV text.
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct Label { numeric: f64, rank: u64 }
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct LegacyRow {
     x: i64, y: i64, mcc: u32, mnc: u32, pci: u32, channel: u32,
     power: f64, quality: f64, count: u64, next: u64, nr: u8, pass: u8
@@ -92,7 +91,6 @@ fn legacy_wins(x: LegacyRow, y: LegacyRow, labels: [Label]) -> bool {
 // Unlike the protocol, legacy CSV groups use unrounded arithmetic means.
 // SINR is mandatory for winning a tie by quality, optional for the final
 // coverage test. A mobile report additionally needs an affirmative NR flag.
-@export("measure_zones")
 pub fn zones(mut rows: [LegacyRow], labels: [Label], power_limit: f64, quality_limit: f64, mut report: LegacyReport) {
     let groups = Map.new<LegacyKey,LegacyGroup>()
     let countries = Map.new<PairId,PairId>()
@@ -160,14 +158,13 @@ pub fn zones(mut rows: [LegacyRow], labels: [Label], power_limit: f64, quality_l
 // The historical workflows drop absent coordinates and missing signal
 // readings, but malformed coordinates are a hard error. Power is tested
 // first. Values 1..3 identify the rejected source column for review.
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct LegacyFix {
     x: f64, y: f64, a: i64, b: i64, power: f64, quality: f64
 }
 
-@export("measure_legacy_sample")
 pub fn legacy_sample(data: [u8], ends: [u16], wide: [u32], columns: [u64],
-                     map: Krovak, size: f64, mut out: LegacyFix) -> u8 {
+                     map: Krovak, size: f64, mut out: LegacyFix) -> u8 needs { GeoMath } {
     out.power = value(field(data,ends,wide,columns[0]))
     if !std.f64.is_finite(out.power) { return 1 }
     let lat = input_trim(field(data,ends,wide,columns[1]))
@@ -178,21 +175,18 @@ pub fn legacy_sample(data: [u8], ends: [u16], wide: [u32], columns: [u64],
     let y = value(lat)
     if !std.f64.is_finite(x) || !std.f64.is_finite(y) { return 4 }
     if std.f64.abs(x) > 180.0 || std.f64.abs(y) > 90.0 { return 5 }
-    provide { GeoMath } {
-        let (e,n) = sjtsk(map,x,y)
-        if !std.f64.is_finite(e) || !std.f64.is_finite(n) { return 6 }
-        out.x = e
-        out.y = n
-        out.a = survey_cell(e,size)
-        out.b = survey_cell(n,size)
-    }
+    let (e,n) = sjtsk(map,x,y)
+    if !std.f64.is_finite(e) || !std.f64.is_finite(n) { return 6 }
+    out.x = e
+    out.y = n
+    out.a = survey_cell(e,size)
+    out.b = survey_cell(n,size)
     out.quality = value(field(data,ends,wide,columns[3]))
     0
 }
 
 // An explicitly mapped PLMN is checked even when it contains no slash.
 // In automatic mode the ROMES extension columns are merely candidates.
-@export("measure_channel_role")
 pub fn channel_role(name: [u8], token: [u8], explicit: [u8]) -> u8 {
     let key = std.text.from_utf8_slice(token) ?? ""
     if std.bytes.starts_with(name,"__frequency_") || key == "frekvenciahz" ||
@@ -205,12 +199,11 @@ pub fn channel_role(name: [u8], token: [u8], explicit: [u8]) -> u8 {
     0
 }
 
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct ChannelColumn { token: u32, tech: u32 }
 
 // Each file has an independent schema. Preserve the first spelling in the
 // union for this technology and fail before writing over a reserved name.
-@export("measure_channel_header")
 pub fn channel_header(columns: [ChannelColumn], extra: [u32], tech: u32, mut order: [u64]) -> i64 {
     let seen = Set.new<u32>()
     let n = 0u64
@@ -226,7 +219,6 @@ pub fn channel_header(columns: [ChannelColumn], extra: [u32], tech: u32, mut ord
     }
     n.to_i64()
 }
-@export("measure_channel_columns")
 pub fn channel_columns(columns: [ChannelColumn], order: [u64], start: u64, size: u64, mut indices: [u64]) {
     let by_name = Map.new<u32,u64>()
     for i in 0..size {
@@ -238,14 +230,14 @@ pub fn channel_columns(columns: [ChannelColumn], order: [u64], start: u64, size:
     }
 }
 
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct ChannelRow {
     x: i64, y: i64, mcc: u32, mnc: u32, pci: u32, tech: u32, hz: f64,
     power: f64, count: u64, index: u64, other_at: u64
 }
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct ChannelSummary { zones: u64, operators: u64, channels: u64, pcis: u64 }
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct ChannelTotals { rows: u64, matching: u64, wide: u64 }
 @derive(Copy, Eq, Hash)
 struct ChannelKey { site: LegacySite, tech: u32, hz: u64 }
@@ -285,16 +277,7 @@ fn remember_pci(mut state: ChannelIndex, index: u64, id: u32) {
     state.extra = state.extra+1
 }
 
-@export("measure_channel_open")
-pub fn channel_open() -> u64 { std.hot.box_new(ChannelIndex {}) }
-@export("measure_channel_close")
-pub fn channel_close(handle: u64) {
-    let _released = std.hot.try_box_drop<ChannelIndex>(handle)
-}
-
-@export("measure_channel_push")
-pub fn channel_push(handle: u64, rows: [ChannelRow], mut summary: ChannelSummary) {
-    let state = std.hot.box_take<ChannelIndex>(handle)
+fn channel_push(mut state: ChannelIndex, rows: [ChannelRow], mut summary: ChannelSummary) {
     for v in rows {
         if !(v.hz > 0.0) || v.mcc == 0 || v.mnc == 0 || v.pci == 0 { continue }
         let site = LegacySite { x:v.x, y:v.y, mcc:v.mcc, mnc:v.mnc }
@@ -324,12 +307,9 @@ pub fn channel_push(handle: u64, rows: [ChannelRow], mut summary: ChannelSummary
     summary.operators = state.operators.len()
     summary.channels = state.rows.len()
     summary.pcis = state.rows.len()+state.extra
-    std.hot.box_put(handle,move state)
 }
 
-@export("measure_channel_finish")
-pub fn channel_finish(handle: u64, labels: [Label], mut rows: [ChannelRow], mut others: [u32]) {
-    let state = std.hot.box_take<ChannelIndex>(handle)
+fn channel_finish(state: ChannelIndex, labels: [Label], mut rows: [ChannelRow], mut others: [u32]) {
     let marks = Vec.filled(labels.len(),0u64)
     let used = 0u64
     for i in 0..state.rows.len() {
@@ -357,18 +337,15 @@ pub fn channel_finish(handle: u64, labels: [Label], mut rows: [ChannelRow], mut 
             std.sort.sort_by_key(mut others[at+1..used]) { id => labels[id.to_u64()].rank }
         }
     }
-    std.hot.box_put(handle,move state)
     std.sort.sort_by_key(mut rows) { v =>
         ((v.tech, (v.x, v.y)), ((labels[v.mcc.to_u64()].rank, labels[v.mnc.to_u64()].rank), v.hz.to_bits()))
     }
 }
 
 
-@export("measure_channel_width")
 pub fn channel_width(tech: u32, nr_mhz: f64, lte_mhz: f64) -> f64 {
     (if tech == 0 { nr_mhz } else { lte_mhz })*1000000.0
 }
-@export("measure_channel_totals")
 pub fn channel_totals(status: [u8], mut totals: ChannelTotals) {
     totals.rows = totals.rows + status.len()
     for hit in status {
@@ -389,14 +366,13 @@ test "frequency ties keep original winners with sorted distinct alternative PCIs
                 ChannelRow { x: 3, mnc: 1, ..a }]
     for i in 0..rows.len() { rows[i].index = i }
     let summary = ChannelSummary { zones: 0, operators: 0, channels: 0, pcis: 0 }
-    let handle = channel_open()
-    channel_push(handle,rows[..1],mut summary)
-    channel_push(handle,rows[1..3],mut summary)
-    channel_push(handle,rows[3..],mut summary)
+    let state = ChannelIndex {}
+    channel_push(mut state,rows[..1],mut summary)
+    channel_push(mut state,rows[1..3],mut summary)
+    channel_push(mut state,rows[3..],mut summary)
     let others = Vec.filled(summary.pcis,0u32)
     let n = summary.channels
-    channel_finish(handle,labels,mut rows[..n],mut others)
-    channel_close(handle)
+    channel_finish(state,labels,mut rows[..n],mut others)
     assert n == 3 && summary.zones == 2 && summary.operators == 2
     assert rows[0].index == 5 && rows[1].index == 9 && rows[2].index == 1
     assert rows[2].pci == 5 && rows[2].count == 5
@@ -438,14 +414,13 @@ test "a former alternative can win again across PCI blocks and batches" {
         entries[i].power = if i == 500 || i == 8012 { -60.0 } else { -102.0 }
     }
     let st = ChannelSummary { zones:0,operators:0,channels:0,pcis:0 }
-    let h = channel_open()
-    channel_push(h,entries[..4096],mut st)
-    channel_push(h,entries[4096..8192],mut st)
-    channel_push(h,entries[8192..],mut st)
+    let h = ChannelIndex {}
+    channel_push(mut h,entries[..4096],mut st)
+    channel_push(mut h,entries[4096..8192],mut st)
+    channel_push(mut h,entries[8192..],mut st)
     let other = Vec.filled(st.pcis,0u32)
     let winner = [a]
     channel_finish(h,labels,mut winner,mut other)
-    channel_close(h)
     assert winner[0].index == 500 && winner[0].pci == 17 && winner[0].count == 10000
     assert st.channels == 1 && other[0] == 17
     for i in 1..18 {

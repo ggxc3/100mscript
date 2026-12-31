@@ -4,7 +4,6 @@ namespace measure
 // radio coverage threshold or the generated gap geometry.
 const MAP_PORTAL_RADIUS: f64 = 250.0
 
-@export("measure_map_tunnel_bounds")
 pub fn map_tunnel_bounds(path: [MapXY], mut area: MapBox) -> u8 {
     if path.len() < 2 { return 0 }
     for p in path {
@@ -14,26 +13,22 @@ pub fn map_tunnel_bounds(path: [MapXY], mut area: MapBox) -> u8 {
     1
 }
 
-@export("measure_map_tunnel_search")
 pub fn map_tunnel_search(mut area: MapBox) { map_pad(mut area,MAP_PORTAL_RADIUS) }
 
-@export("measure_map_tunnel_hit")
-pub fn map_tunnel_hit(path: [MapXY], x: f64, y: f64, mut distance: f64) -> u8 {
+pub fn map_tunnel_hit(path: [MapXY], x: f64, y: f64, mut distance: f64) -> u8 needs { GeoMath } {
     let found = 0u8
-    provide { GeoMath } {
-        for i in 1..path.len() {
-            let a = path[i-1]
-            let b = path[i]
-            let dx = b.x-a.x
-            let dy = b.y-a.y
-            let len = dx*dx+dy*dy
-            if len == 0.0 { continue }
-            let t = std.f64.clamp(((x-a.x)*dx+(y-a.y)*dy)/len,0.0,1.0)
-            let d = GeoMath.hypot(x-a.x-t*dx,y-a.y-t*dy)
-            if d < distance {
-                distance = d
-                found = 1
-            }
+    for i in 1..path.len() {
+        let a = path[i-1]
+        let b = path[i]
+        let dx = b.x-a.x
+        let dy = b.y-a.y
+        let len = dx*dx+dy*dy
+        if len == 0.0 { continue }
+        let t = std.f64.clamp(((x-a.x)*dx+(y-a.y)*dy)/len,0.0,1.0)
+        let d = GeoMath.hypot(x-a.x-t*dx,y-a.y-t*dy)
+        if d < distance {
+            distance = d
+            found = 1
         }
     }
     found
@@ -45,24 +40,21 @@ fn map_close(a: MapXY, b: MapXY, limit: f64) -> bool needs { GeoMath } {
 
 // Two bores may have opposite directions. A shared street label alone
 // never establishes a match, especially for short anonymous tunnels.
-@export("measure_map_same_tunnel")
-pub fn map_same_tunnel(name: [u8], other: [u8], a: [MapXY], b: [MapXY], span: f64) -> u8 {
+pub fn map_same_tunnel(name: [u8], other: [u8], a: [MapXY], b: [MapXY], span: f64) -> u8 needs { GeoMath } {
     if a.len() < 2 || b.len() < 2 || !std.bytes.eq(name,other) { return 0 }
     let limit = std.f64.min(MAP_PORTAL_RADIUS,span/2.0)
     let e = a[a.len()-1]
     let f = b[b.len()-1]
-    provide { GeoMath } {
-        let forward = map_close(a[0],b[0],limit) && map_close(e,f,limit)
-        let reverse = map_close(a[0],f,limit) && map_close(e,b[0],limit)
-        if forward || reverse { 1u8 } else { 0u8 }
-    }
+    let forward = map_close(a[0],b[0],limit) && map_close(e,f,limit)
+    let reverse = map_close(a[0],f,limit) && map_close(e,b[0],limit)
+    if forward || reverse { 1u8 } else { 0u8 }
 }
 
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct MapPortal {
     x: f64, y: f64, time: i64, row: u64, source: u64, network: u64
 }
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct MapPass {
     start: i64, end: i64, a: u64, b: u64, network: u64, interrupted: u8
 }
@@ -78,30 +70,27 @@ fn map_outside(fix: MapPortal, door: MapXY, inside: MapXY) -> bool needs { GeoMa
     GeoMath.hypot(dx,dy) <= MAP_PORTAL_RADIUS && dx*u+dy*v <= GeoMath.hypot(u,v)
 }
 
-@export("measure_map_passes")
-pub fn map_passes(points: [MapPortal], path: [MapXY], mut pairs: [MapPass]) -> u64 {
+pub fn map_passes(points: [MapPortal], path: [MapXY], mut pairs: [MapPass]) -> u64 needs { GeoMath } {
     if path.len() < 2 { return 0 }
     let previous = Map.new<MapTrace,(u64,u8)>()
     let last = path.len()-1
     let n = 0u64
-    provide { GeoMath } {
-        for i in 0..points.len() {
-            let p = points[i]
-            let side = 0u8
-            if !map_outside(p,path[0],path[1]) {
-                if !map_outside(p,path[last],path[last-1]) { continue }
-                side = 1
-            }
-            let key = MapTrace { file:p.source, network:p.network }
-            let old = previous.lookup(key)
-            previous.insert(key,(i,side))
-            if old is .Some(before) {
-                let q = points[before.0]
-                if before.1 == side || p.time <= q.time { continue }
-                pairs[n] = MapPass { start:q.time,end:p.time,a:q.row,b:p.row,
-                                     network:p.network,interrupted:0 }
-                n = n+1
-            }
+    for i in 0..points.len() {
+        let p = points[i]
+        let side = 0u8
+        if !map_outside(p,path[0],path[1]) {
+            if !map_outside(p,path[last],path[last-1]) { continue }
+            side = 1
+        }
+        let key = MapTrace { file:p.source, network:p.network }
+        let old = previous.lookup(key)
+        previous.insert(key,(i,side))
+        if old is .Some(before) {
+            let q = points[before.0]
+            if before.1 == side || p.time <= q.time { continue }
+            pairs[n] = MapPass { start:q.time,end:p.time,a:q.row,b:p.row,
+                                 network:p.network,interrupted:0 }
+            n = n+1
         }
     }
     n
@@ -109,13 +98,11 @@ pub fn map_passes(points: [MapPortal], path: [MapXY], mut pairs: [MapPass]) -> u
 
 // Include rows outside the search rectangle and fixes with no timestamp.
 // Different operators can legitimately be interleaved in a single CSV.
-@export("measure_map_pass_interrupted")
 pub fn map_pass_interrupted(networks: [u64], expected: u64) -> u8 {
     for net in networks { if net == expected { return 1 } }
     0
 }
 
-@export("measure_map_unique_passes")
 pub fn map_unique_passes(mut pairs: [MapPass]) -> u64 {
     std.sort.sort_by_key(mut pairs) { p => ((p.start,p.a),(p.end,p.b)) }
     let n = 0u64
@@ -130,20 +117,22 @@ pub fn map_unique_passes(mut pairs: [MapPass]) -> u64 {
 }
 
 test "parallel tubes are paired by end geometry and only adjacent rows of one network count" {
-    let path = [MapXY {x: 0.0,y: 0.0},MapXY {x: 1000.0,y: 0.0}]
-    let other = [MapXY {x: 1001.0,y: 3.0},MapXY {x: 1.0,y: 4.0}]
-    assert map_same_tunnel("A","A",path,other,1000.0) == 1
-    assert map_same_tunnel("A","B",path,other,1000.0) == 0
-    assert map_same_tunnel("A","A",path,other,6.0) == 0
-    let a = MapPortal {x: -50.0,y: 0.0,time: 0,row: 0,source: 0,network: 1}
-    let b = MapPortal {x: 1005.0,time: 10,row: 3,..a}
-    let fixes = [a,MapPortal {row: 1,source: 1,..b},MapPortal {row: 2,network: 2,..b},b]
-    let pairs = Vec.filled(4,MapPass {start: 0,end: 0,a: 0,b: 0,network: 0,interrupted: 0})
-    assert map_passes(fixes,path,mut pairs) == 1
-    assert pairs[0].a == 0 && pairs[0].b == 3
-    assert map_pass_interrupted([2u64,5u64],1) == 0
-    assert map_pass_interrupted([2u64,1u64],1) == 1
-    pairs[1] = pairs[0]
-    pairs[2].interrupted = 1
-    assert map_unique_passes(mut pairs[..3]) == 1
+    provide { GeoMath } {
+        let path = [MapXY {x: 0.0,y: 0.0},MapXY {x: 1000.0,y: 0.0}]
+        let other = [MapXY {x: 1001.0,y: 3.0},MapXY {x: 1.0,y: 4.0}]
+        assert map_same_tunnel("A","A",path,other,1000.0) == 1
+        assert map_same_tunnel("A","B",path,other,1000.0) == 0
+        assert map_same_tunnel("A","A",path,other,6.0) == 0
+        let a = MapPortal {x: -50.0,y: 0.0,time: 0,row: 0,source: 0,network: 1}
+        let b = MapPortal {x: 1005.0,time: 10,row: 3,..a}
+        let fixes = [a,MapPortal {row: 1,source: 1,..b},MapPortal {row: 2,network: 2,..b},b]
+        let pairs = Vec.filled(4,MapPass {start: 0,end: 0,a: 0,b: 0,network: 0,interrupted: 0})
+        assert map_passes(fixes,path,mut pairs) == 1
+        assert pairs[0].a == 0 && pairs[0].b == 3
+        assert map_pass_interrupted([2u64,5u64],1) == 0
+        assert map_pass_interrupted([2u64,1u64],1) == 1
+        pairs[1] = pairs[0]
+        pairs[2].interrupted = 1
+        assert map_unique_passes(mut pairs[..3]) == 1
+    }
 }

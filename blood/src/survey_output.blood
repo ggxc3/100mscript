@@ -1,0 +1,263 @@
+namespace measure
+
+const MISSING_POWER:f64 = -175.0
+const MISSING_QUALITY:f64 = -20.0
+const MISSING_GSM:f64 = -174.0
+
+fn Survey.collect(s:Survey,mut map:Collector,combined:bool,indication:bool) {
+    let tech = s.profile.tech
+    let label = tech_label(tech)
+    let display = report_display(tech,yes(combined),yes(indication))
+    let rows = Vec.new<RadioRow>()
+    for k in s.keys {
+        let .Some(site) = s.sites.get_view(k) else { continue }
+        let base = MarkerDetail.default()
+        if site.cell is .Some(cell) { base.area = .Some(((cell.east,cell.north),cell.residents)) }
+        for op in s.operators {
+            let mcc = "${op/1000}"
+            let mnc = "${op%1000}"
+            let detail = base
+            detail.radius_counts = site.radius_counts
+            let reading = Reading.Generated
+            let via = Reading.Generated
+            let heading = Heading.default()
+            if s.winners.get_view(network_key(k,op)) is .Some(winner) {
+                let v = winner.data
+                let lte:Option<[bool;2]> = if display.anchor != 0 { .Some([v.anchor & 1 != 0,v.anchor & 2 != 0]) } else { .None }
+                reading = .Coverage { power:v.power,sinr:finite_value(v.quality),outside:v.pass & 1 != 0,inside:v.pass & 2 != 0,lte }
+                via = .Indication { outside:v.indication & 1 != 0,inside:v.indication & 2 != 0 }
+                detail.source = .Some((winner.stamp.source,winner.stamp.row))
+                detail.samples = v.count
+                detail.frequency_hz = finite_value(winner.hz)
+                detail.pci = winner.pci
+                if display.nr != 0 { detail.nr = .Some(v.nr != 0) }
+                heading = winner.stamp.heading
+            }
+            map.record(mcc,mnc,label,Marker { cell:k,xy:site.xy,reading,heading,detail })
+            if display.derived != 0 { map.record(mcc,mnc,INDICATION,Marker { cell:k,xy:site.xy,reading:via,heading,detail:base }) }
+        }
+        for j in 0..display.combined.to_u64() {
+            let v = s.select(k,j != 0,mut rows)
+            let reading = Reading.Combined { measured:v.measured,outside:v.outside,inside:v.inside }
+            let heading = site.heading
+            let detail = base
+            if v.network != 0 && s.winners.get_view(network_key(k,v.network)) is .Some(w) {
+                detail.best_network = .Some(((v.network/1000).to_u16(),(v.network%1000).to_u16()))
+                heading = w.stamp.heading
+            }
+            map.record("","",if j == 0 { label } else { INDICATION },Marker { cell:k,xy:site.xy,reading,heading,detail })
+        }
+    }
+}
+
+struct Headers { layout:ReportSchema,columns:Vec<str>,sources:Vec<ReportSource> }
+
+fn output_headers(surveys:[Survey],segments:bool,extended:bool,mut signals:Vec<str>) -> Headers fails { Problem } {
+    let names = packed(GRID_NAMES)
+    for name in SIGNAL_PAIRS { let _ = names.add(name) }
+    let sources = Vec.new<ReportSource>()
+    for s in surveys {
+        for nameset in s.sources {
+            for name in nameset { let _ = names.add(name) }
+            let src = ReportSource.default()
+            src.tech = s.profile.tech
+            sources.push(src)
+        }
+    }
+    let layout = ReportSchema.default()
+    layout.power_missing = MISSING_POWER
+    layout.quality_missing = MISSING_QUALITY
+    layout.gsm_missing = MISSING_GSM
+    layout.segmented = yes(segments)
+    layout.extended = yes(extended)
+    let data = Vec.filled(names.data.len()+4096+16*sources.len(),0u8)
+    let ends = Vec.filled(96+2*sources.len(),0u64)
+    let n = report_schema(surveys[0].profile.limits,mut layout,names.data,names.ends,mut sources,mut data,mut ends)
+    require(n > 0,"Príliš veľa stĺpcov vo výstupe.")?
+    let columns = Vec.new<str>()
+    for i in 0..layout.width+layout.stats { columns.push(col_name(data,ends,i)) }
+    for source in sources {
+        for i in [source.power,source.quality] {
+            if i == 0 { continue }
+            let present = for name in signals { if columns[i] == name { break true } } else { false }
+            if !present { signals.push(columns[i].clone()) }
+        }
+    }
+    Headers { layout,columns,sources }
+}
+
+fn totals_for(t:CoverageTotals) -> Totals {
+    Totals { zones:t.zones,missing:t.missing,outside:t.outside,inside:t.inside,people:t.residents,
+        outside_people:t.residents_outside,inside_people:t.residents_inside,pct_out:t.outside_percent,
+        pct_in:t.inside_percent,pct_out_people:t.residents_outside_percent ?? std.f64.NAN,
+        pct_in_people:t.residents_inside_percent ?? std.f64.NAN }
+}
+
+fn CsvWriter.total(mut w:CsvWriter,schema:ReportSchema,mut cells:[ReportCell],t:CoverageTotals,
+        network:u32,code:str,scope:u8) {
+    report_total(schema,totals_for(t),network,scope,mut cells)
+    w.report(mut cells,[t.technology.clone(),code.clone()])
+}
+
+fn stats_csv(h:Headers,out:Summary,municipality:str,scope:u8) -> Vec<u8> {
+    let w = csv_writer()
+    w.line(h.columns[h.layout.width..],false)
+    let cells = Vec.filled(h.layout.stats,ReportCell.default())
+    if scope != 1 {
+        for s in out.coverage_stats {
+            w.total(h.layout,mut cells,s.totals,s.mcc.to_u32()*1000+s.mnc.to_u32(),municipality,0)
+        }
+    }
+    if scope != 0 {
+        for t in out.overall_coverage {
+            let towns = Vec.new<u64>()
+            for i in 0..out.municipal_coverage.len() {
+                if out.municipal_coverage[i].totals.technology == t.technology { towns.push(i) }
+            }
+            if towns.len() == 1 { w.total(h.layout,mut cells,t,0,out.municipal_coverage[towns[0]].code,1) }
+            else {
+                w.total(h.layout,mut cells,t,0,municipality,1)
+                for i in towns {
+                    let town = out.municipal_coverage[i]
+                    w.total(h.layout,mut cells,town.totals,0,town.code,2)
+                }
+            }
+        }
+    }
+    w.data
+}
+
+fn Summary.count_csv(mut out:Summary,scope:u8) {
+    if scope != 1 {
+        for s in out.coverage_stats {
+            if s.totals.technology == INDICATION { continue }
+            out.exported_rows += s.totals.zones
+            out.generated_rows += s.totals.missing
+        }
+    }
+    if scope != 0 {
+        for s in out.overall_coverage {
+            if s.technology == INDICATION { continue }
+            out.exported_rows += s.zones
+            out.generated_rows += s.missing
+        }
+    }
+}
+
+fn report_location(site:Site,key:CellKey,route:bool,diag:Diagnostics) -> ReportSite fails { Problem } {
+    let v = ReportSite.default()
+    v.x = site.xy.x
+    v.y = site.xy.y
+    v.latitude = site.gps.y
+    v.longitude = site.gps.x
+    if site.cell is .Some(cell) {
+        v.residents = cell.residents
+        v.east = cell.east
+        v.north = cell.north
+    }
+    if route {
+        let id = key.x.to_u64()
+        for start in diag.route_starts {
+            if start > id { break }
+            v.route += 1
+            v.local = id-start
+        }
+        require(v.route > 0,"Chýba začiatok trasy.")?
+    }
+    v
+}
+
+fn detailed_csv(plan:Plan,surveys:[Survey],grid:Grid,diag:Diagnostics,headers:Headers,scope:u8) -> Vec<u8>
+        needs { Files } fails { Problem } {
+    let csv_out = csv_writer()
+    let layout = headers.layout
+    csv_out.line(headers.columns[..layout.width],false)
+    let cells = Vec.filled(layout.width,ReportCell.default())
+    let processed = 0u64
+    let total = 0u64
+    let sent = 85u8
+    for s in surveys { total += s.keys.len()*s.operators.len() }
+    let offset = 0u64
+    let rows = Vec.new<RadioRow>()
+    let fields = Vec.filled(12,"")
+    for s in surveys {
+        let files = Vec.new<str>()
+        for path in s.paths { files.push(std.path.file_name(path) ?? "") }
+        let display = report_display(s.profile.tech,0,yes(layout.indication != 0))
+        fields[1] = tech_label(s.profile.tech)
+        for i in 0..s.keys.len() {
+            let k = s.keys[i]
+            let .Some(site) = s.sites.get_view(k) else { continue }
+            if i%512 == 0 {
+                let next = 85u8+(8*processed/std.num.max(1u64,total)).to_u8()
+                if next != sent { Files.progress("Export pre QGIS",next)
+                    sent = next }
+            }
+            processed += s.operators.len()
+            fields[0] = if task_of(plan.config) == JOB_COVERAGE { k.label(plan.config) } else { "${k.x}" }
+            let point = report_location(site,k,layout.route != 0,diag)?
+            if site.cell is .Some(cell) {
+                for j in 0..5 { fields[7+j] = grid.labels[cell.metadata.to_u64()][j].clone() }
+            }
+            let start = if scope != 0 { 0u64 } else { 1u64 }
+            let end = if scope != 1 { 1+s.operators.len() } else { 1u64 }
+            for j in start..end {
+                let v = ReportDatum.default()
+                if j == 0 {
+                    let union = s.select(k,false,mut rows)
+                    v.network = union.network
+                    v.combined = 1
+                    v.measured = union.measured
+                    v.outside = union.outside
+                    v.inside = union.inside
+                } else { v.network = s.operators[j-1] }
+                let extra = [std.f64.NAN;12]
+                let source = site.signal_source
+                if s.winners.get_view(network_key(k,v.network)) is .Some(w) {
+                    v.pci = w.data.pci
+                    v.hz = w.hz
+                    v.frequency = w.data.frequency
+                    v.power = w.data.power
+                    v.quality = w.data.quality
+                    v.samples = w.data.count
+                    v.row = w.stamp.row
+                    v.nr = w.data.nr
+                    v.pass = w.data.pass
+                    v.anchor = w.data.anchor
+                    if display.derived != 0 { v.indication = w.data.indication }
+                    for z in 0..w.extra.len() { extra[z] = w.extra[z] }
+                    source = w.stamp.source
+                    fields[2] = w.stamp.date.clone()
+                    fields[3] = w.stamp.time.clone()
+                    fields[4] = files[source].clone()
+                } else if site.first is .Some(stamp) {
+                    source = stamp.source
+                    fields[2] = stamp.date.clone()
+                    fields[3] = stamp.time.clone()
+                    fields[4] = files[source].clone()
+                } else {
+                    fields[2] = ""
+                    fields[3] = ""
+                    fields[4] = ""
+                }
+                fields[5] = s.sources[source][0].clone()
+                fields[6] = s.sources[source][1].clone()
+                report_row(layout,s.profile.limits,headers.sources[offset+source],point,v,extra,mut cells)
+                csv_out.report(mut cells,fields)
+            }
+        }
+        offset += s.paths.len()
+    }
+    csv_out.data
+}
+
+fn survey_csv(p:Plan,surveys:[Survey],grid:Grid,diag:Diagnostics,mut out:Summary,mut map:Collector) -> Vec<Vec<u8>>
+        needs { Files } fails { Problem } {
+    let requested = scope_code(p.config.coverage_export)?
+    let scope = if p.target == PREVIEW { 2u8 } else { requested }
+    let h = output_headers(surveys,p.config.zone_mode == "segments",scope != 0,mut map.signals)?
+    let data = detailed_csv(p,surveys,grid,diag,h,scope)?
+    out.count_csv(requested)
+    let stats = stats_csv(h,out,p.config.coverage.municipality_code,scope)
+    [data,stats]
+}

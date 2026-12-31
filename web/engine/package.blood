@@ -1,0 +1,9 @@
+Package {
+    name: "engine"
+    caps: [.Fs]
+    deps: [Dep { name: "measure", allow_ffi: true, caps: [.Fs] }]
+    ffi: Ffi {
+        symbols: ["engine_*", "host_*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

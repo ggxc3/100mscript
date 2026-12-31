@@ -1,0 +1,221 @@
+namespace measure
+
+@derive(Copy, Eq, Ord, Hash, std.Default)
+struct CellKey { x: i64, y: i64 }
+@derive(Copy)
+struct Sample {
+    index: u64, datum: u64, xy: MapXY, cell: CellKey, distance: f64 = 0.0,
+    power: f64, quality: f64
+}
+
+@derive(Copy, std.Default)
+struct Heading { east: f32, north: f32 }
+
+@derive(std.Default)
+struct Dataset {
+    table: Table, samples: Vec<Sample>, points: Map<CellKey,MapXY>, headings: Vec<Heading>
+}
+
+fn projected(p: Krovak, xy: MapXY) -> MapXY needs { GeoMath } {
+    let (x,y) = sjtsk(p,xy.x,xy.y)
+    MapXY { x,y }
+}
+
+fn Dataset.assign(mut ds: Dataset, c: Config) -> Vec<u64> needs { GeoMath } fails { Problem } {
+    let rows = Vec.with_capacity<RoutePoint>(ds.samples.len())
+    let sources = 0u64
+    for s in ds.samples {
+        let source = track_index(c,ds.table.rows[s.index].source)
+        let ms = ds.table.rows[s.index].time
+        sources = std.num.max(sources,source+1)
+        rows.push(RoutePoint { x:s.xy.x, y:s.xy.y, time:if ms == std.i64.MIN { std.i64.MAX } else { ms },
+            source, distance:0.0, id:0 })
+    }
+    let starts = Vec.filled(sources,0i64)
+    let count = 0u64
+    let knots = Vec.filled(std.num.min(65536u64,std.num.max(256u64,rows.len())),Knot.default())
+    loop {
+        let n = route(mut rows,c.zone_size_m,yes(task_of(c) == JOB_COVERAGE),yes(c.include_empty_zones),
+            mut knots,mut starts,mut count)
+        require(n != -1,"Neplatná dĺžka trasy.")?
+        require(n >= 0,"Priveľa úsekov medzi bodmi. Skontroluj GPS a veľkosť úseku.")?
+        if n.to_u64() <= knots.len() { knots.truncate(n.to_u64())
+            break }
+        knots = Vec.filled(n.to_u64(),Knot.default())
+    }
+    for i in 0..rows.len() {
+        ds.samples[i].cell = CellKey { x:rows[i].id,y:0 }
+        ds.samples[i].distance = rows[i].distance
+    }
+    ds.points.reserve(knots.len())
+    for k in knots { ds.points.insert(CellKey { x:k.id,y:0 },MapXY { x:k.x,y:k.y }) }
+    let result = Vec.new<u64>()
+    for i in 0..count { result.push(starts[i].to_u64()) }
+    result
+}
+
+fn Dataset.cut(mut ds: Dataset, c: Config, cuts: [Interval], mut out: Summary) {
+    if cuts.len() == 0 { return }
+    let before = ds.samples.len()
+    if c.zone_mode != "segments" {
+        let cells = Vec.with_capacity<TimedCell>(before)
+        for s in ds.samples {
+            cells.push(TimedCell { x:s.cell.x,y:s.cell.y,time:ds.table.rows[s.index].time })
+        }
+        let mask = Vec.filled(before,0u8)
+        out.excluded_zones = cut_cells(cells,cuts,mut mask)
+        let keep = 0u64
+        for i in 0..before {
+            if mask[i] != 0 { continue }
+            if i != keep { ds.samples[keep] = ds.samples[i] }
+            keep += 1
+        }
+        ds.samples.truncate(keep)
+    } else {
+        let tracks = Vec.filled(ds.table.schemas.len(),Vec.new<DistanceTime>())
+        for s in ds.samples {
+            let time = ds.table.rows[s.index].time
+            if time == std.i64.MIN { continue }
+            let source = track_index(c,ds.table.rows[s.index].source)
+            tracks[source].push(DistanceTime { time,distance:s.distance })
+        }
+        let zones = Vec.with_capacity<CutZone>(ds.points.len())
+        for key in ds.points.keys_view() { zones.push(CutZone { x:key.x,y:key.y,blocked:0 }) }
+        zones.sort_unstable_by { a,b => a.x.cmp(b.x) }
+        for track in mut tracks { clip(mut track,cuts,c.zone_size_m,mut zones) }
+        let removed = Set.new<CellKey>()
+        for z in zones {
+            if z.blocked == 0 { continue }
+            let key = CellKey { x:z.x,y:z.y }
+            let _ = removed.insert(key)
+            let _ = ds.points.remove(key)
+        }
+        ds.samples.retain { s => !removed.contains(s.cell) }
+        out.excluded_zones = removed.len()
+    }
+    out.excluded_measurements = before-ds.samples.len()
+}
+
+fn Dataset.orient_map(mut ds: Dataset, c: Config, cuts: [Interval]) needs { GeoMath } {
+    let task = task_of(c)
+    if task == JOB_POINTS { return }
+    let tracks = Vec.filled(ds.table.schemas.len(),Vec.new<u64>())
+    for i in 0..ds.samples.len() {
+        let idx = ds.samples[i].index
+        let src = ds.table.rows[idx].source
+        let file = if c.zone_mode == "segments" { track_index(c,src) } else { src }
+        let n = tracks[file].len()
+        if n == 0 || ds.samples[tracks[file][n-1]].index != idx { tracks[file].push(i) }
+    }
+    let params = krovak()
+    ds.headings = Vec.filled(ds.table.rows.len(),Heading.default())
+    for track in tracks {
+        let fixes = Vec.with_capacity<Fix>(track.len())
+        for j in track {
+            let s = ds.samples[j]
+            let point = if task == JOB_AREA { projected(params,s.xy) } else { s.xy }
+            fixes.push(Fix { x:point.x,y:point.y,time:ds.table.rows[s.index].time,east:0.0f32,north:0.0f32 })
+        }
+        orient(mut fixes,cuts)
+        for i in 0..track.len() {
+            ds.headings[ds.samples[track[i]].index] = Heading { east:fixes[i].east,north:fixes[i].north }
+        }
+    }
+}
+
+fn Dataset.heading(ds: Dataset, row: u64) -> Heading {
+    if row < ds.headings.len() { ds.headings[row] } else { Heading.default() }
+}
+
+struct Legacy {
+    ds: Dataset, rules: Vec<Rule>, nr: u64, summary: Summary
+}
+
+fn legacy_samples(table: Table, paths: [str], c: Config, mut check: Inspection) -> Vec<Sample>
+    needs { GeoMath } fails { Problem } {
+    let params = krovak()
+    let samples = Vec.with_capacity<Sample>(table.rows.len())
+    for i in 0..table.rows.len() {
+        let .Some(r) = table.rows.get_view(i) else { continue }
+        let m = table.maps[r.source]
+        let cols = [m[6],m[0],m[1],m[7]]
+        let p = LegacyFix.default()
+        let status = legacy_sample(r.text,r.ends,r.wide,cols,params,c.zone_size_m,mut p)
+        if status == 0 {
+            samples.push(Sample { index:i, datum:i, xy:MapXY { x:p.x,y:p.y }, cell:CellKey { x:p.a,y:p.b },
+                power:p.power,quality:p.quality })
+        } else if status <= 3 {
+            if !check.active { continue }
+            let index = cols[status.to_u64()-1]
+            let label = if status == 1 { "chýba alebo je chybný výkon" } else { "chýba poloha GPS" }
+            let expected = if status == 1 { "Očakávame číselný výkon v dBm." } else { "Na umiestnenie bodu treba obe súradnice." }
+            if c.frequency_mode_enabled { check.reject(table.schemas[r.source].columns,paths,r,index,label,expected) }
+            else { check.reject(table.columns,paths,r,index,label,expected) }
+            check.report.diagnostics.invalid += 1
+        } else if status == 4 {
+            fail Problem { message:"${paths[r.source]} · Neplatná súradnica v riadku ${r.original}. Skontrolujte stĺpce GPS." }
+        } else if status == 5 {
+            fail Problem { message:"${paths[r.source]} · Súradnica mimo rozsahu na riadku ${r.original}" }
+        } else { fail Problem { message:"Chyba transformácie GPS" } }
+    }
+    samples
+}
+
+fn prepare_legacy(p: Plan, mut check: Inspection) -> Legacy needs { Files, GeoMath } fails { Problem } {
+    let summary = Summary.default()
+    summary.include_empty_zones = p.config.include_empty_zones
+    Files.progress("Načítanie meraní",0)
+    let table = load_table(p.paths,p.config,mut summary)?
+    if check.active {
+        check.report.read = table.rows.len()
+        check.report.source_rows = Vec.filled(p.paths.len(),0u64)
+        for r in table.rows { check.report.source_rows[r.source] += 1 }
+    }
+    Files.progress("Príprava meraní",30)
+    if p.flow.stamp != 0 {
+        stamp_rows(mut table,p.flow.frequency != 0)
+        if p.flow.sort_rows != 0 { sort_by_time(mut table.rows) }
+        if p.flow.require_time != 0 {
+            let found = for r in table.rows { if r.time != std.i64.MIN { break true } } else { false }
+            require(found,"V meraniach chýbajú použiteľné časové údaje.")?
+        }
+    }
+    if p.flow.number_rows != 0 { number_rows(mut table,p.config,p.flow.sort_rows != 0)? }
+    Files.progress("Filtre",38)
+    let rules = load_rules(p.filters)?
+    if p.flow.apply_rules != 0 { apply_rules(mut table,rules,p.config.keep_original_rows)? }
+    let nr = NO_COLUMN
+    if p.flow.sync_lte != 0 {
+        Files.progress("Synchronizácia NSA LTE",45)
+        nr = synchronize(mut table,p.config,p.paths,p.auxiliary,rules)?
+    }
+    Files.progress("Transformácia GPS",52)
+    let samples = legacy_samples(table,p.paths,p.config,mut check)?
+    let ds = Dataset { table,samples,points:Map.new<CellKey,MapXY>(),headings:[] }
+    Files.progress("Rozdelenie trasy",68)
+    if p.flow.segments != 0 { let _ = ds.assign(p.config)? }
+    ds.cut(p.config,p.cuts,mut summary)
+    if p.flow.segments == 0 {
+        let original = yes(p.config.zone_mode == "original")
+        for s in ds.samples {
+            if ds.points.contains(s.cell) { continue }
+            let xy = s.xy
+            survey_marker(s.cell.x,s.cell.y,p.config.zone_size_m,original,mut xy.x,mut xy.y)
+            ds.points.insert(s.cell,xy)
+        }
+    }
+    Files.progress("Vyhodnotenie zón",80)
+    if check.active {
+        if p.flow.frequency != 0 {
+            for i in 0..ds.table.schemas.len() { let _ = resolve_rules(ds.table,rules,i)? }
+        }
+        if ds.samples.len() == 0 {
+            check.report.diagnostics.warnings.push("Žiadne merania s polohou a výkonom. Skontrolujte stĺpce, čas a vstupné súbory.")
+        }
+        check.report.assignments = ds.samples.len()
+        check.report.sites = ds.points.len()
+        check.report.corrected = summary.corrected_mnc
+        check.report.excluded = summary.excluded_measurements
+    }
+    Legacy { ds,rules,nr,summary }
+}

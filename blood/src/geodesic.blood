@@ -1,0 +1,286 @@
+namespace measure
+
+// WGS84 distance-only inverse, after Karney's GeographicLib (order 6).
+// Based on geographiclib-rs 0.2.7. See licenses/geographiclib.txt.
+// Keep the ellipsoidal test at the actual station radius. A projected
+// circle or a mean Earth radius changes acceptance on the boundary.
+const GEO_F1:f64 = 1.0-WGS_F
+const GEO_B:f64 = WGS_A*GEO_F1
+const GEO_EP2:f64 = WGS_F*(2.0-WGS_F)/(GEO_F1*GEO_F1)
+const GEO_TINY:f64 = 1.4916681462400413e-154
+const GEO_EPS:f64 = 2.220446049250313e-16
+const GEO_TOL:f64 = 1.4901161193847656e-8
+const GEO_RAD:f64 = PI/180.0
+
+@derive(Copy)
+struct GeoAngle { s:f64,c:f64 }
+
+fn unit_angle(s:f64,c:f64) -> GeoAngle needs { GeoMath } {
+    let n = GeoMath.hypot(s,c)
+    GeoAngle { s:s/n,c:c/n }
+}
+
+fn degree_pair(x:f64) -> GeoAngle needs { GeoMath } {
+    let quadrant = std.f64.round_ties_even(x/90.0)
+    let (a,b) = paired((x-quadrant*90.0)*GEO_RAD)
+    match (quadrant.to_i64() & 3) {
+        0 => GeoAngle { s:a,c:b },
+        1 => GeoAngle { s:b,c:-a },
+        2 => GeoAngle { s:-a,c:-b },
+        _ => GeoAngle { s:-b,c:a }
+    }
+}
+
+fn tidy_angle(x:f64) -> f64 {
+    let t = std.f64.abs(x)
+    if t >= 0.0625 { return x }
+    let y = 0.0625-(0.0625-t)
+    if x < 0.0 { -y } else { y }
+}
+
+fn reduced_latitude(lat:f64) -> GeoAngle needs { GeoMath } {
+    let p = degree_pair(lat)
+    let b = unit_angle(GEO_F1*p.s,p.c)
+    b.c = std.num.max(GEO_TINY,b.c)
+    b
+}
+
+fn series_at(a:GeoAngle,c:[f64]) -> f64 {
+    let factor = 2.0*(a.c-a.s)*(a.c+a.s)
+    let x = 0.0f64
+    let y = 0.0f64
+    let k = c.len()
+    while k > 1 {
+        k -= 1
+        let z = factor*x-y+c[k]
+        y = x
+        x = z
+    }
+    2.0*a.s*a.c*x
+}
+
+fn a3(e:f64) -> f64 {
+    let v = -3.0/128.0
+    v = v*e+(-2.0*N-3.0)/64.0
+    v = v*e+((-N-3.0)*N-1.0)/16.0
+    v = v*e+((3.0*N-1.0)*N-2.0)/8.0
+    v = v*e+(N-1.0)/2.0
+    v*e+1.0
+}
+
+fn c3(e:f64) -> [f64;6] {
+    let q = e*e
+    let r = q*e
+    let c = [0.0f64;6]
+    c[1] = e*((((3.0/128.0*e+(2.0*N+5.0)/128.0)*e+((-N+3.0)*N+3.0)/64.0)*e+
+        (-N*N+1.0)/8.0)*e+(-N+1.0)/4.0)
+    c[2] = q*(((5.0/256.0*e+(N+3.0)/128.0)*e+((-3.0*N-2.0)*N+3.0)/64.0)*e+((N-3.0)*N+2.0)/32.0)
+    c[3] = r*((7.0/512.0*e+(-10.0*N+9.0)/384.0)*e+((5.0*N-9.0)*N+5.0)/192.0)
+    c[4] = r*e*(7.0/512.0*e+(-14.0*N+7.0)/512.0)
+    c[5] = r*e*e*(21.0/2560.0)
+    c
+}
+
+@derive(Copy)
+struct Arc {
+    a:GeoAngle,b:GeoAngle,dn1:f64,dn2:f64,sigma:f64,eps:f64
+}
+
+fn arc_length(g:Arc,derivative:bool) -> (f64,f64) {
+    let e = g.eps
+    let q = e*e
+    let r = q*e
+    let t = r*e
+    let u = t*e
+    let v = u*e
+    let m1 = (((q+4.0)*q+64.0)*q/256.0+e)/(1.0-e)
+    let m2 = (((-11.0*q-28.0)*q-192.0)*q/256.0-e)/(1.0+e)
+    let c1 = [0.0f64,e*((-q+6.0)*q-16.0)/32.0,q*((-9.0*q+64.0)*q-128.0)/2048.0,
+        r*(9.0*q-16.0)/768.0,t*(3.0*q-5.0)/512.0,-7.0*u/1280.0,-7.0*v/2048.0]
+    let c2 = [0.0f64,e*((q+2.0)*q+16.0)/32.0,q*((35.0*q+64.0)*q+384.0)/2048.0,
+        r*(15.0*q+80.0)/768.0,t*(7.0*q+35.0)/512.0,63.0*u/1280.0,77.0*v/2048.0]
+    let a1 = 1.0+m1
+    let a2 = 1.0+m2
+    let b1 = series_at(g.b,c1)-series_at(g.a,c1)
+    let delta = 0.0f64
+    if derivative {
+        for i in 1..7 { c2[i] = a1*c1[i]-a2*c2[i] }
+        delta = series_at(g.b,c2)-series_at(g.a,c2)
+    } else {
+        delta = a1*b1-a2*(series_at(g.b,c2)-series_at(g.a,c2))
+    }
+    let reduced = g.dn2*(g.a.c*g.b.s)-g.dn1*(g.a.s*g.b.c)-g.a.c*g.b.c*((m1-m2)*g.sigma+delta)
+    (a1*(g.sigma+b1)*GEO_B,reduced)
+}
+
+fn antipodal_root(x:f64,y:f64) -> f64 needs { GeoMath } {
+    let p = sq(x)
+    let q = sq(y)
+    let r = (p+q-1.0)/6.0
+    if q == 0.0 && r <= 0.0 { return 0.0 }
+    let s = p*q/4.0
+    let r3 = r*sq(r)
+    let d = s*(s+2.0*r3)
+    let u = r
+    if d >= 0.0 {
+        let v = s+r3
+        let t = std.f64.cbrt(v+if v < 0.0 { -std.f64.sqrt(d) } else { std.f64.sqrt(d) })
+        u += t+if t != 0.0 { sq(r)/t } else { 0.0 }
+    } else { u += 2.0*r*GeoMath.cos(GeoMath.atan2(std.f64.sqrt(-d),-(s+r3))/3.0) }
+    let v = std.f64.sqrt(sq(u)+q)
+    let uv = if u < 0.0 { q/(v-u) } else { u+v }
+    let w = (uv-q)/(2.0*v)
+    uv/(std.f64.sqrt(uv+sq(w))+w)
+}
+
+fn geo_epsilon(k:f64) -> f64 { k/(2.0*(1.0+std.f64.sqrt(1.0+k))+k) }
+
+fn initial_bearing(a:GeoAngle,b:GeoAngle,l:GeoAngle,radians:f64) -> (GeoAngle,f64) needs { GeoMath } {
+    let diff = b.s*a.c-b.c*a.s
+    let sum = b.s*a.c+b.c*a.s
+    let short = b.c*a.c+b.s*a.s >= 0.0 && diff < 0.5 && b.c*radians < 0.5
+    let dn = 1.0f64
+    let omega = l
+    if short {
+        let s = sq(a.s+b.s)
+        dn = std.f64.sqrt(1.0+GEO_EP2*(s/(s+sq(a.c+b.c))))
+        let w = radians/(GEO_F1*dn)
+        omega = GeoAngle { s:GeoMath.sin(w),c:GeoMath.cos(w) }
+    }
+    let sa = b.c*omega.s
+    let ca = if omega.c >= 0.0 { diff+b.c*a.s*sq(omega.s)/(1.0+omega.c) }
+        else { sum-b.c*a.s*sq(omega.s)/(1.0-omega.c) }
+    let ss = GeoMath.hypot(sa,ca)
+    let cs = a.s*b.s+a.c*b.c*omega.c
+    let limit = 0.1*GEO_TOL/std.f64.sqrt(WGS_F*(1.0-WGS_F/2.0)/2.0)
+    if short && ss < limit {
+        return (GeoAngle { s:sa,c:ca },GeoMath.atan2(ss,cs)*GEO_B*dn)
+    }
+    if cs < 0.0 && ss < 6.0*N*PI*sq(a.c) {
+        let scale = WGS_F*a.c*a3(geo_epsilon(sq(a.s)*GEO_EP2))*PI
+        let x = GeoMath.atan2(-l.s,-l.c)/scale
+        let y = sum/(scale*a.c)
+        if y > -200.0*GEO_EPS && x > -1.0-1000.0*GEO_TOL {
+            sa = std.num.min(-x,1.0)
+            ca = -std.f64.sqrt(1.0-sq(sa))
+        } else {
+            let k = antipodal_root(x,y)
+            let w = scale*(-x*k/(1.0+k))
+            let s = GeoMath.sin(w)
+            sa = b.c*s
+            ca = sum-b.c*a.s*sq(s)/(1.0+GeoMath.cos(w))
+        }
+    }
+    if sa > 0.0 { (unit_angle(sa,ca),-1.0) } else { (GeoAngle { s:1.0,c:0.0 },-1.0) }
+}
+
+fn geodesic_angle(a:GeoAngle,b:GeoAngle) -> f64 needs { GeoMath } {
+    GeoMath.atan2(std.num.max(0.0,a.c*b.s-a.s*b.c),a.c*b.c+a.s*b.s)
+}
+
+fn longitude_step(a:GeoAngle,b:GeoAngle,l:GeoAngle,alpha:GeoAngle,dn1:f64,dn2:f64) -> (Arc,f64,f64) needs { GeoMath } {
+    let ca = if a.s == 0.0 && alpha.c == 0.0 { -GEO_TINY } else { alpha.c }
+    let s0 = alpha.s*a.c
+    let c0 = GeoMath.hypot(ca,alpha.s*a.s)
+    let c2 = if b.c == a.c && std.f64.abs(b.s) == -a.s { std.f64.abs(ca) } else {
+        let v = if a.c < -a.s { (b.c-a.c)*(a.c+b.c) } else { (a.s-b.s)*(a.s+b.s) }
+        std.f64.sqrt(sq(ca*a.c)+v)/b.c
+    }
+    let x = unit_angle(a.s,ca*a.c)
+    let y = unit_angle(b.s,c2*b.c)
+    let sigma = geodesic_angle(x,y)
+    let so = std.num.max(0.0,(ca*a.c)*(s0*b.s)-(s0*a.s)*(c2*b.c))
+    let co = (ca*a.c)*(c2*b.c)+(s0*a.s)*(s0*b.s)
+    let eta = GeoMath.atan2(so*l.c-co*l.s,co*l.c+so*l.s)
+    let eps = geo_epsilon(sq(c0)*GEO_EP2)
+    let coeff = c3(eps)
+    let d = series_at(y,coeff)-series_at(x,coeff)
+    let value = eta-WGS_F*a3(eps)*s0*(sigma+d)
+    let arc = Arc { a:x,b:y,dn1,dn2,sigma,eps }
+    let dv = if c2 == 0.0 { -2.0*GEO_F1*dn1/a.s }
+        else { arc_length(arc,true).1*(GEO_F1/(c2*b.c)) }
+    (arc,value,dv)
+}
+
+fn longitude_delta(x:f64,y:f64) -> (f64,f64) {
+    let v = y-x
+    let hi = v-y
+    let low = -((hi+x)+((v-hi)-y))
+    let d = if v > 180.0 { v-360.0 } else if v <= -180.0 { v+360.0 } else { v }
+    if d == 180.0 && low > 0.0 { d = -180.0 }
+    let n = d+low
+    let r = n-low
+    let residual = -((r-d)+((n-r)-low))
+    let delta = std.f64.abs(tidy_angle(n))
+    let tail = tidy_angle((180.0-delta)-(if n >= 0.0 { residual } else { -residual }))
+    (delta,tail)
+}
+
+fn station_distance(lat1:f64,lon1:f64,lat2:f64,lon2:f64) -> f64 needs { GeoMath } {
+    if lat1 == lat2 && lon1 == lon2 { return 0.0 }
+    let (degrees,tail) = longitude_delta(lon1,lon2)
+    let radians = degrees*GEO_RAD
+    let l = if degrees > 90.0 { let t = degree_pair(tail)
+        GeoAngle { s:t.s,c:-t.c } } else { degree_pair(degrees) }
+    let u = tidy_angle(lat1)
+    let v = tidy_angle(lat2)
+    if std.f64.abs(u) < std.f64.abs(v) { let t = u
+        u = v
+        v = t }
+    if u >= 0.0 { u = -u
+        v = -v }
+    let a = reduced_latitude(u)
+    let b = reduced_latitude(v)
+    if a.c < -a.s {
+        if b.c == a.c { b.s = if b.s < 0.0 { a.s } else { -a.s } }
+    } else if std.f64.abs(b.s) == -a.s { b.c = a.c }
+    let dn1 = std.f64.sqrt(1.0+GEO_EP2*sq(a.s))
+    let dn2 = std.f64.sqrt(1.0+GEO_EP2*sq(b.s))
+    if u == -90.0 || l.s == 0.0 {
+        let first = GeoAngle { s:a.s,c:l.c*a.c }
+        let sigma = geodesic_angle(first,b)
+        let (dist,reduced) = arc_length(Arc { a:first,b,dn1,dn2,sigma,eps:N },false)
+        if sigma < 3.0*GEO_TINY { return 0.0 }
+        if sigma < 1.0 || reduced >= 0.0 { return dist }
+    }
+    if a.s == 0.0 && tail >= WGS_F*180.0 { return WGS_A*radians }
+    let (alpha,quick) = initial_bearing(a,b,l,radians)
+    if quick >= 0.0 { return quick }
+    let lo = GeoAngle { s:GEO_TINY,c:1.0 }
+    let hi = GeoAngle { s:GEO_TINY,c:-1.0 }
+    let close = false
+    let done = false
+    for i in 0..83 {
+        let (arc,error,rate) = longitude_step(a,b,l,alpha,dn1,dn2)
+        let threshold = if close { 8.0*GEO_EPS } else { GEO_EPS }
+        if done || i == 82 || !(std.f64.abs(error) >= threshold) { return arc_length(arc,false).0 }
+        if error > 0.0 && (i > 20 || alpha.c/alpha.s > hi.c/hi.s) { hi = alpha }
+        else if error < 0.0 && (i > 20 || alpha.c/alpha.s < lo.c/lo.s) { lo = alpha }
+        if i < 20 && rate > 0.0 {
+            let step = -error/rate
+            let sn = GeoMath.sin(step)
+            let cs = GeoMath.cos(step)
+            let s = alpha.s*cs+alpha.c*sn
+            if s > 0.0 && std.f64.abs(step) < PI {
+                alpha = unit_angle(s,alpha.c*cs-alpha.s*sn)
+                close = std.f64.abs(error) <= 16.0*GEO_EPS
+                continue
+            }
+        }
+        alpha = unit_angle((lo.s+hi.s)/2.0,(lo.c+hi.c)/2.0)
+        close = false
+        let tiny = GEO_EPS*GEO_TOL
+        done = std.f64.abs(lo.s-alpha.s)+(lo.c-alpha.c) < tiny || std.f64.abs(alpha.s-hi.s)+(alpha.c-hi.c) < tiny
+    }
+    std.f64.NAN
+}
+
+test "WGS84 inverse for station radii, polar and nearly antipodal samples" {
+    provide { GeoMath } {
+        assert station_distance(48.14,17.1,48.14,17.1) == 0.0
+        assert std.f64.abs(station_distance(0.0,0.0,0.0,0.00001)-1.1131949079330767) < 1e-10
+        assert std.f64.abs(station_distance(90.0,0.0,-90.0,0.0)-20003931.458625447) < 1e-7
+        assert std.f64.abs(station_distance(27.2,0.0,-27.1,179.5)-19974354.765767) < 5e-7
+        assert std.f64.abs(station_distance(34.095925,-118.2884237,59.4323439,24.7341649)-9094718.72751138) < 1e-7
+    }
+}

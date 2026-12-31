@@ -1,0 +1,190 @@
+namespace measure
+
+// A small vector writer for the fixed PDF operators used by the report.
+// All user text goes through UTF-16BE or the embedded fonts' CID encoding.
+// Object lengths and xref positions are byte counts including binary JPEGs.
+@derive(Copy)
+struct ReportPicture { id:u64,start:u64,size:u64 }
+
+struct ReportPdf {
+    images:Vec<ReportPicture> = []
+    data:std.bytes.Bytes = std.bytes.Bytes.new()
+    offsets:Vec<u64> = [0]
+}
+
+fn ReportPdf.reserve(mut doc:ReportPdf) -> u64 {
+    let n = doc.offsets.len()
+    doc.offsets.push(0)
+    n
+}
+
+fn ReportPdf.begin(mut doc:ReportPdf,id:u64) {
+    doc.offsets[id] = doc.data.len()
+    doc.data.push_str("$id 0 obj\n")
+}
+
+fn ReportPdf.object(mut doc:ReportPdf,id:u64,body:str) {
+    doc.begin(id)
+    doc.data.push_str(body)
+    doc.data.push_str("\nendobj\n")
+}
+
+fn ReportPdf.stream(mut doc:ReportPdf,attributes:str,raw:[u8]) -> (u64,u64) {
+    let id = doc.reserve()
+    doc.begin(id)
+    doc.data.push_str("<< /Length ${raw.len()} $attributes >>\nstream\n")
+    let start = doc.data.len()
+    doc.data.push_bytes(raw)
+    doc.data.push_str("\nendstream\nendobj\n")
+    (id,start)
+}
+
+fn ReportPdf.compressed(mut doc:ReportPdf,attributes:str,raw:[u8]) -> u64 {
+    let z = std.compress.deflate.deflate_zlib(raw)
+    doc.stream("/Filter /FlateDecode $attributes",z).0
+}
+
+fn report_string(text:str) -> str {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("<FEFF")
+    for x in std.utf16.utf8_to_utf16(text) { bytes.push_hex(x.to_u64(),4,.Upper) }
+    bytes.push_byte(62)
+    std.bytes.Bytes.into_str_lossy(move bytes)
+}
+
+fn ReportPdf.outline(mut doc:ReportPdf,root:u64,pages:[u64],maps:[Snapshot]) {
+    let count = maps.len()+1
+    let first = doc.offsets.len()
+    let last = first+count-1
+    doc.object(root,"<< /Type /Outlines /First $first 0 R /Last $last 0 R /Count $count >>")
+    for i in 0..count {
+        let index = if i == 0 { 0u64 } else { pages.len()-count+i }
+        let title = report_string(if i == 0 { "Výsledky meraní" } else { maps[i-1].description })
+        let id = doc.reserve()
+        let prev = if i == 0 { "" } else { "/Prev ${id-1} 0 R" }
+        let next = if id == last { "" } else { "/Next ${id+1} 0 R" }
+        doc.object(id,"<< /Title $title /Parent $root 0 R $prev $next /Dest [${pages[index]} 0 R /Fit] >>")
+    }
+}
+
+fn ReportPdf.finish(move doc:ReportPdf,pages:[u64],info:ProtocolInfo,maps:[Snapshot]) -> Vec<u8> fails { Problem } {
+    let nav = ""
+    if maps.len() > 0 {
+        let id = doc.reserve()
+        doc.outline(id,pages,maps)
+        nav = "/Outlines $id 0 R"
+    }
+    doc.object(1,"<< /Type /Catalog /Pages 2 0 R /Lang (sk-SK) $nav >>")
+    doc.begin(2)
+    doc.data.push_str("<< /Type /Pages /Count ${pages.len()} /Kids [")
+    for id in pages { doc.data.push_str("$id 0 R ") }
+    doc.data.push_str("] >>\nendobj\n")
+    let title = report_string("Protokol o vyhodnotení meraní")
+    let author = if info.author.len() == 0 { "" } else { "/Author ${report_string(info.author)}" }
+    doc.object(3,"<< /Title $title $author /Creator (100mscript) /Producer (100mscript) >>")
+    let start = doc.data.len()
+    let size = doc.offsets.len()
+    doc.data.push_str("xref\n0 $size\n0000000000 65535 f \n")
+    for i in 1..size {
+        let offset = doc.offsets[i]
+        require(offset > 0 && offset <= 9999999999,"Neplatný odkaz na objekt PDF.")?
+        let number = "$offset"
+        doc.data.push_str_range("0000000000",0,10-number.len())
+        doc.data.push_str("$number 00000 n \n")
+    }
+    doc.data.push_str("trailer\n<< /Size $size /Root 1 0 R /Info 3 0 R >>\nstartxref\n$start\n%%EOF\n")
+    std.bytes.Bytes.into_vec(move doc.data)
+}
+
+fn start_report() -> ReportPdf {
+    let doc = ReportPdf {}
+    doc.data.push_str("%PDF-1.7\n")
+    doc.data.push_bytes([37u8,226u8,227u8,207u8,211u8,10u8])
+    // Catalog, page tree, metadata, normal Inter, bold Inter.
+    for _i in 0..5 { let _ = doc.reserve() }
+    doc
+}
+
+fn pdf_point(v:f32) -> str {
+    if v == 0.0 { return "0" }
+    let text = std.text.fmt_f64_fixed_ties_even(v.to_f64(),4)
+    let end = text.len()
+    while end != 0 && text.byte(end-1) == 48 { end -= 1 }
+    if end > 0 && text.byte(end-1) == 46 { end -= 1 }
+    text[..end].clone()
+}
+
+// Separate CIDs preserve Unicode also when multiple characters share a
+// glyph (or Inter renders an unavailable glyph as a missing-character box).
+@derive(std.Default)
+struct ReportEncoding { ids:Map<u32,u64>, codes:Vec<u32> }
+
+fn ReportEncoding.index(mut font:ReportEncoding,code:u32) -> u64 fails { Problem } {
+    if font.ids.lookup(code) is .Some(id) { return id }
+    let id = font.codes.len()+1
+    require(id <= 65535,"Príliš veľa rôznych znakov v jednom protokole.")?
+    font.ids.insert(code,id)
+    font.codes.push(code)
+    id
+}
+
+fn ReportEncoding.unicode(font:ReportEncoding) -> Vec<u8> {
+    let cmap = std.bytes.Bytes.new()
+    cmap.push_str("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /100m-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n")
+    let start = 0u64
+    while start < font.codes.len() {
+        let end = std.num.min(start+100,font.codes.len())
+        cmap.push_str("${end-start} beginbfchar\n")
+        for i in start..end {
+            cmap.push_byte(60)
+            cmap.push_hex(i+1,4,.Upper)
+            cmap.push_str("> <")
+            let u = font.codes[i].to_u64()
+            if u <= 65535 { cmap.push_hex(u,4,.Upper) }
+            else {
+                cmap.push_hex(55296+((u-65536)>>10),4,.Upper)
+                cmap.push_hex(56320+(u & 1023),4,.Upper)
+            }
+            cmap.push_str(">\n")
+        }
+        cmap.push_str("endbfchar\n")
+        start = end
+    }
+    cmap.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n")
+    std.bytes.Bytes.into_vec(move cmap)
+}
+
+fn face_glyph(face:text.font.Face,code:u32) -> text.font.GlyphId {
+    face.glyph_id(code) ?? text.font.GlyphId.NOTDEF
+}
+
+fn ReportEncoding.embed(font:ReportEncoding,mut doc:ReportPdf,id:u64,face:text.font.Face) fails { Problem } {
+    let data = subset_inter(face,font)?
+    let m = face.metrics()
+    let scale = 1000.0f32/m.units_per_em.to_f32()
+    let bounds = face.bounds()
+    let rect = "${pdf_point(bounds.x_min.to_f32()*scale)} ${pdf_point(bounds.y_min.to_f32()*scale)} ${pdf_point(bounds.x_max.to_f32()*scale)} ${pdf_point(bounds.y_max.to_f32()*scale)}"
+    let widths = std.bytes.Bytes.new()
+    let gids = std.bytes.Bytes.new()
+    gids.push_u16_be(0)
+    for code in font.codes {
+        let glyph = face_glyph(face,code)
+        widths.push_str("${pdf_point(face.advance_width(glyph).to_f32()*scale)} ")
+        gids.push_u16_be(glyph.to_u32().to_u16())
+    }
+    let metrics = std.bytes.Bytes.into_str_lossy(move widths)
+    let name = if id == 4 { "MSCNML+InterReport-440" } else { "MSCBLD+InterReport-675" }
+    let weight:u32 = if id == 4 { 400 } else { 700 }
+    let stem:u32 = if id == 4 { 80 } else { 118 }
+    let file = doc.compressed("/Length1 ${data.len()}",data)
+    let unicode = doc.compressed("",font.unicode())
+    let ids = doc.compressed("",gids.view_of())
+    let descriptor = doc.reserve()
+    let asc = pdf_point(m.ascent.to_f32()*scale)
+    let desc = pdf_point(m.descent.to_f32()*scale)
+    let cap = pdf_point(m.cap_height.to_f32()*scale)
+    doc.object(descriptor,"<< /Type /FontDescriptor /FontName /$name /Flags 32 /FontWeight $weight /FontBBox [$rect] /ItalicAngle 0 /Ascent $asc /Descent $desc /CapHeight $cap /StemV $stem /FontFile2 $file 0 R >>")
+    let cid = doc.reserve()
+    doc.object(cid,"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /$name /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor $descriptor 0 R /CIDToGIDMap $ids 0 R /DW 1000 /W [1 [$metrics]] >>")
+    doc.object(id,"<< /Type /Font /Subtype /Type0 /BaseFont /$name /Encoding /Identity-H /DescendantFonts [$cid 0 R] /ToUnicode $unicode 0 R >>")
+}

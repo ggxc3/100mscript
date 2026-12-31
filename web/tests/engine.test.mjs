@@ -11,11 +11,13 @@ import {
   build,
   bin,
   generate,
+  fonts,
   dispose,
   load,
   config,
   protocol,
   sample,
+  fixture,
   syntheticRules,
 } from './fixtures.mjs'
 
@@ -74,7 +76,7 @@ for (const [name, selected] of ['zony', 'pokrytie', 'frekvencie'].flatMap((n) =>
     assert.equal(outputs.length, 2)
     for (const [i, file] of [a, b].entries()) assert.deepEqual(await blobBytes(outputs[i]), readFileSync(file))
     assert.ok(
-      (await run({ cmd: 'pdf', info: { reference: 'Skúšobný protokol' }, maps: [] })
+      (await run({ cmd: 'pdf', info: { reference: 'Skúšobný protokol' }, maps: [] }, fonts())
         .outputs[0].slice(0, 5)
         .text()) === '%PDF-',
     )
@@ -91,7 +93,8 @@ for (const mode of ['points', 'area']) {
     )
     assert.equal(run({ cmd: 'inspect', config: c }, inputs).result.blocked, null)
     const { result } = run({ cmd: 'calculate', config: c, protocol: true }, inputs)
-    const expected = JSON.parse(readFileSync(sample(mode + '.json')))
+    const settings = { ...c, progress_enabled: false, coverage: { ...c.coverage, workbook_path: 'result-' + mode + '.xlsx' } }
+    const expected = JSON.parse(execFileSync(bin, ['-'], { cwd: fixture, input: JSON.stringify(settings).replaceAll('"in/', '"') }))
     assert.deepEqual(result.summary.coverage_stats, expected.coverage_stats)
     assert.deepEqual(result.summary.overall_coverage, expected.overall_coverage)
     assert.equal(result.layers.length, mode === 'area' ? 15 : 5)
@@ -108,7 +111,7 @@ for (const mode of ['points', 'area']) {
       scope: 'both',
       sources: true,
     }
-    const [pdf] = run({ cmd: 'pdf', info, maps: [] }).outputs
+    const [pdf] = run({ cmd: 'pdf', info, maps: [] }, fonts()).outputs
     assert.ok(pdf.size > 15000)
   })
 }

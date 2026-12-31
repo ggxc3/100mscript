@@ -1,0 +1,166 @@
+namespace measure
+
+// User choices are applied at save time. The draft always contains the
+// information required to switch operator scope and redisplay the map.
+@derive(std.Json, std.Default)
+struct CsvHeader { simple:Vec<str>, extended:Vec<str> }
+
+struct TableCursor { pos:csv.Cursor, rec:csv.OwnedRecord }
+
+fn table_cursor() -> TableCursor { TableCursor { pos:csv.Cursor.new(0,1),rec:csv.OwnedRecord.new() } }
+
+fn TableCursor.next(mut t:TableCursor,data:[u8]) -> bool fails { Problem } {
+    let opts = csv.Options { delimiter:59,track_lines:false,max_field_bytes:std.u64.MAX,max_fields_per_row:std.u64.MAX }
+    loop {
+        let v = t.pos.next_record(data,opts,mut t.rec) ?? fail Problem { message:"Neplatný riadok výstupného CSV." }
+        if v is .None { return false }
+        if t.rec.len() == 0 || (t.rec.len() == 1 && t.rec.field(0).len() == 0 && t.rec.raw().len() == 0) { continue }
+        return true
+    }
+}
+
+fn TableCursor.header(mut t:TableCursor,data:[u8],coverage:bool,i:u64) -> CsvHeader fails { Problem } {
+    let names = Vec.new<str>()
+    if t.next(data)? {
+        for j in 0..t.rec.len() { names.push(utf(t.rec.field(j))) }
+    }
+    let count = names.len()
+    if coverage {
+        let v = packed(names)
+        let n = output_header(v.data,v.ends,yes(i != 0))
+        require(n != -1,"Neúplná hlavička pokrytia.")?
+        require(n >= 0,"Neznáma hlavička pokrytia.")?
+        count = n.to_u64()
+    }
+    CsvHeader { simple:names[..count].to_vec(),extended:names }
+}
+
+fn output_choices(c:Config,i:u64) -> Option<Vec<str>> {
+    if task_of(c) == JOB_FREQUENCIES {
+        if i == 0 { c.output_columns.frequencies_5g.clone() } else { c.output_columns.frequencies_lte.clone() }
+    } else if i == 0 { c.output_columns.zones.clone() } else { c.output_columns.stats.clone() }
+}
+
+fn CsvHeader.selection(h:CsvHeader,c:Config,i:u64) -> Vec<u64> fails { Problem } {
+    let cols = if c.coverage_export == "operators" { h.simple } else { h.extended }
+    let names = packed(cols)
+    let choices = output_choices(c,i)
+    if choices is .Some(v) { for name in v { let _ = names.add(name) } }
+    let keep = Vec.filled(cols.len(),0u8)
+    let status = output_selection(names.data,names.ends,cols.len(),yes(choices is .Some(_)),mut keep)
+    if status == 1 { fail Problem { message:"Pre súbor č. ${i+1} vyberte aspoň jeden stĺpec." } }
+    if status > 1 {
+        let name = names.name(cols.len()+(status-2)/2)
+        if status%2 == 0 { fail Problem { message:"Stĺpec „$name“ je vybraný dvakrát." } }
+        fail Problem { message:"Výstup č. ${i+1} neobsahuje stĺpec „$name“." }
+    }
+    let out = Vec.new<u64>()
+    for j in 0..keep.len() { if keep[j] != 0 { out.push(j) } }
+    out
+}
+
+fn projected_csv(data:[u8],c:Config,i:u64,draft:bool) -> Vec<u8> fails { Problem } {
+    let task = task_of(c)
+    let coverage = task >= JOB_COVERAGE
+    let extended = coverage && (draft || c.coverage_export != "operators")
+    let t = table_cursor()
+    let h = t.header(data,extended,i)?
+    let selected = h.selection(c,i)?
+    let w = csv_writer()
+    if (task == JOB_ZONES && i == 0) || task == JOB_FREQUENCIES { w.data.push(10) }
+    let mode = if draft && coverage {
+        match c.coverage_export { "operators" => 1u8, "both" => 0u8, _ => 2u8 }
+    } else { 0u8 }
+    let header = true
+    loop {
+        if !header && !t.next(data)? { break }
+        require(t.rec.len() == h.extended.len(),"Chýba rozsah pokrytia.")?
+        w.names.ends.clear()
+        w.names.data.clear()
+        for k in 0..t.rec.len() { let _ = w.names.add(t.rec.field(k)) }
+        let capacity = 2*w.names.data.len()+3*selected.len()+3
+        if w.buf.len() < capacity { w.buf.resize_u8(capacity,0) }
+        let n = output_row(w.names.data,w.names.ends,selected,if header { 0 } else { mode },mut w.buf)
+        require(n != std.u64.MAX,"Chýba rozsah pokrytia.")?
+        w.data.push_bytes(w.buf[..n])
+        header = false
+    }
+    w.data
+}
+
+struct Calculation {
+    config:Config, target:u8, summary:Summary, map:Collector, dest:Vec<str>, files:Vec<Vec<u8>>
+}
+
+fn Calculation.describe(d:Calculation) -> str fails { Problem } {
+    let headers = Vec.new<CsvHeader>()
+    for i in 0..2 {
+        if d.target == PROTOCOL { headers.push(CsvHeader.default()) }
+        else { let t = table_cursor()
+            headers.push(t.header(d.files[i],task_of(d.config) >= JOB_COVERAGE,i)?) }
+    }
+    let summary = std.json.encode(d.summary)
+    let rows = std.json.encode(d.map.workbook_rows)
+    let signals = std.json.encode(d.map.signals)
+    let layers = std.json.encode(d.map.plots())
+    let paths = std.json.encode(d.dest)
+    "{\"summary\":$summary,\"rows\":$rows,\"signals\":$signals,\"layers\":$layers,\"paths\":$paths,\"headers\":${std.json.encode(headers)}}"
+}
+
+fn Calculation.export_files(d:Calculation,q:std.json.Cursor) -> str needs { Files } fails { Problem } {
+    let c = d.config.clone()
+    if (q.get_field("scope") ?? .None) is .Some(_) {
+        c.coverage_export = request_field<str>(q,"scope")?
+        if c.coverage_export == "best_operator" { c.coverage_export = "any_network" }
+        require(c.coverage_export == "operators" || c.coverage_export == "both" || c.coverage_export == "any_network",
+            "Neplatný rozsah exportu.")?
+    }
+    if (q.get_field("columns") ?? .None) is .Some(_) { c.output_columns = request_field<OutputColumns>(q,"columns")? }
+    let task = task_of(c)
+    if d.target == PROTOCOL { c.coverage.workbook_path = "/out/protokol.xlsx" }
+    else if task == JOB_FREQUENCIES {
+        c.frequency_5g_output_path = "/out/5g.csv"
+        c.frequency_lte_output_path = "/out/lte.csv"
+    } else {
+        c.output_zones_file_path = "/out/zones.csv"
+        c.output_stats_file_path = "/out/stats.csv"
+    }
+    let paths = destinations(c,d.target)
+    require(paths.len() == d.files.len(),"Nesúhlasí počet výstupných súborov.")?
+    for path in paths {
+        require(path.starts_with("/out/") && !path.contains("..") && !path.contains("\\"),"Neplatný výstupný priečinok.")?
+    }
+    for i in 0..paths.len() {
+        let csv_file = d.target != PROTOCOL && i < 2
+        if csv_file && (task >= JOB_COVERAGE || output_choices(c,i) is .Some(_)) {
+            let buf = projected_csv(d.files[i],c,i,true)?
+            Files.output(paths[i],buf)?
+        } else { Files.output(paths[i],d.files[i])? }
+    }
+    "{\"files\":${std.json.encode(paths)}}"
+}
+
+// CLI safety checks run before processing and again immediately before
+// publishing, with the configuration file protected on native hosts.
+pub struct DirectJob {
+    pub progress:bool, pub inputs:Vec<str>, pub dest:Vec<str>, plan:Plan
+}
+
+pub struct Publication { pub summary:str, pub files:Vec<Vec<u8>> }
+
+pub fn direct_job(input:[u8]) -> DirectJob needs { Files,GeoMath } fails { Problem } {
+    let c = decode_config(input)?
+    let p = make_plan(move c,DIRECT)?
+    DirectJob { progress:p.config.progress_enabled,inputs:p.inputs.clone(),dest:p.dest.clone(),plan:p }
+}
+
+pub fn direct_run(move job:DirectJob) -> Publication needs { Files,GeoMath } fails { Problem } {
+    let d = solve(move job.plan,.None)?
+    for i in 0..2 {
+        if output_choices(d.config,i) is .None { continue }
+        d.files[i] = projected_csv(d.files[i],d.config,i,false) catch {
+            Problem { message } => fail Problem { message:"Výber stĺpcov pre ${job.dest[i]}: $message" }
+        }
+    }
+    Publication { summary:std.json.encode_pretty(d.summary),files:d.files }
+}

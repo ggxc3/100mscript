@@ -1,0 +1,205 @@
+namespace measure
+
+const GRID_NAMES:[str;5] = ["POKRYTI","KOD_OBEC","KOD_OKRES","SILNICE","ZELEZNICE"]
+
+// Membership is a separate mask. A measurement outside the selected
+// municipality is different from one missing from the reference file.
+@derive(std.Default)
+struct Grid {
+    cells:Vec<GridCell>, slots:Vec<u32>, labels:Vec<Vec<str>>, members:Vec<u8>
+}
+
+struct GridHeader {
+    names:Vec<str>, fields:[u64;4], labels:[u64;5]
+}
+
+fn grid_header(names:[str],municipality:bool) -> GridHeader fails { Problem } {
+    let seen = Set.new<str>()
+    for name in names {
+        if !seen.insert(col_key(name)) { fail Problem { message:"Duplicitný stĺpec mriežky $name." } }
+    }
+    let required = ["ID","POCET_OBYV","X_UTM","Y_UTM","KOD_OBEC"]
+    let ids = [NO_COLUMN;4]
+    for i in 0..required.len() {
+        if i == 4 && !municipality { break }
+        let k = required[i]
+        let index = find_name(names,[k.clone()])
+        if index == NO_COLUMN { fail Problem { message:"V mriežke chýba stĺpec $k." } }
+        if i < 4 { ids[i] = index }
+    }
+    let extra = [NO_COLUMN;5]
+    for i in 0..5 { extra[i] = find_name(names,[GRID_NAMES[i].clone()]) }
+    GridHeader { names:names.to_vec(),fields:ids,labels:extra }
+}
+
+fn grid_text(bytes:[u8],code:u8) -> str fails { Problem } {
+    let s = input_trim(bytes)
+    if s.len() == 0 { return "" }
+    if std.bytes.find_non_ascii(s,0,s.len()) == s.len() { return utf(s) }
+    utf(decode_block(s.to_vec(),code)?)
+}
+
+struct GridReader {
+    path:str, length:u64, offset:u64, reader:csv.StreamReader,
+    rec:csv.OwnedRecord, header:GridHeader
+}
+
+fn next_grid_record(mut reader:csv.StreamReader, mut record:csv.OwnedRecord, path:str, size:u64, mut at:u64) -> bool
+        needs { Files } fails { Problem } {
+    loop {
+        let v = reader.next_record(mut record) ?? fail Problem { message:"Neplatný formát mriežky." }
+        match v {
+            .Eof => return false,
+            .Row { .. } => {
+                if record.len() > 1 || (record.len() == 1 && record.field(0).len() > 0) { return true }
+            },
+            .NeedMore => {
+                if at >= size { reader.finish() }
+                else {
+                    let bytes = read_part(path,at,std.num.min(PREVIEW_SIZE,size-at))?
+                    reader.feed(bytes)
+                    at += bytes.len()
+                }
+            }
+        }
+    }
+}
+
+fn open_grid(path:str,code:bool,role_check:bool) -> GridReader needs { Files } fails { Problem } {
+    let size = Files.size(path)?
+    let at = 0u64
+    let block = Vec.new<u8>()
+    let first = 0u64
+    while at < size {
+        block = line_block(path,at,size,false)?
+        at += block.len()
+        first = 0
+        while first < block.len() {
+            let end = std.bytes.find_byte(block,first,block.len(),10)
+            if !input_blank(block[first..end]) { break }
+            first = std.num.min(end+1,block.len())
+        }
+        if first < block.len() { break }
+    }
+    let text = no_bom(block[first..])
+    let sep = delimiter(text[..std.bytes.find_byte(text,0,text.len(),10)])
+    let reader = csv.StreamReader.new(csv.Options { delimiter:sep })
+    reader.feed(text)
+    let rec = csv.OwnedRecord.new()
+    let names = Vec.new<str>()
+    if next_grid_record(mut reader,mut rec,path,size,mut at)? {
+        for i in 0..rec.len() {
+            let field = input_trim(rec.field(i))
+            require(std.bytes.is_valid_utf8(field),"Neplatné znaky pre UTF-8")?
+            names.push(utf(field))
+        }
+    }
+    let header = grid_header(names,code) catch { e => {
+        if role_check && find_name(names,["latitude","lat"]) != NO_COLUMN && find_name(names,["longitude","lon","lng"]) != NO_COLUMN {
+            fail Problem { message:"Tu má byť mriežka územia. Súbor obsahuje polohy meraní. Potrebujeme čísla zón a stredy v UTM 34N." }
+        }
+        fail e
+    } }
+    GridReader { path:path.clone(),length:size,offset:at,reader,rec,header }
+}
+
+fn read_grid(path:str,municipality:str,code:u8) -> Grid needs { Files } fails { Problem } {
+    let src = open_grid(path,municipality.len() != 0,false)?
+    let grid = Grid.default()
+    let metadata = Map.new<Vec<str>,u32>()
+    let ids = Vec.new<u32>()
+    let c = src.header.fields
+    let keys = Vec.filled(5,"")
+    while next_grid_record(mut src.reader,mut src.rec,path,src.length,mut src.offset)? {
+        let j = grid.cells.len()
+        let row = j+2
+        if src.rec.len() != src.header.names.len() {
+            fail Problem { message:"Mriežka, riadok $row · očakávam ${src.header.names.len()} stĺpcov, načítaných ${src.rec.len()}." }
+        }
+        if j >= grid.slots.len()/4*3 {
+            let size = std.num.max(grid.slots.len(),512u64)*2
+            grid.slots = Vec.filled(size,0u32)
+            ids = Vec.filled(size,0u32)
+            grid_rebuild(grid.cells,mut ids,mut grid.slots)
+        }
+        grid.cells.push(GridCell.default())
+        let status = grid_insert(input_trim(src.rec.field(c[0])),input_trim(src.rec.field(c[1])),
+            input_trim(src.rec.field(c[2])),input_trim(src.rec.field(c[3])),mut grid.cells,mut ids,mut grid.slots)
+        let item = grid.cells[j]
+        if status != 0 {
+            let error = if status <= 4 { "neplatné pole ${src.header.names[c[status.to_u64()-1]]}" }
+                else if status == 5 { "očakávam stredy UTM 34N v násobkoch 100 m." }
+                else if status == 6 { "duplicitné ID ${item.id}." }
+                else { "duplicitný stred ${item.east}, ${item.north}." }
+            fail Problem { message:"Mriežka, riadok $row · $error" }
+        }
+        for i in 0..keys.len() {
+            let index = src.header.labels[i]
+            if index < src.rec.len() { keys[i] = grid_text(src.rec.field(index),code)? }
+        }
+        let k = metadata.get(keys) ?? grid.labels.len().to_u32()
+        if k.to_u64() == grid.labels.len() {
+            grid.members.push(grid_member(municipality,keys[1]))
+            grid.labels.push(keys.clone())
+            metadata.insert(keys.clone(),k)
+        }
+        grid.cells[j].metadata = k
+    }
+    require(grid.cells.len() > 0,"Prázdna definičná mriežka.")?
+    grid
+}
+
+fn four_corners(xy:[f64]) -> Vec<Vec<f64>> {
+    let v = Vec.new<Vec<f64>>()
+    for i in 0..4 { v.push([xy[2*i],xy[2*i+1]]) }
+    v
+}
+
+@derive(std.Json)
+struct GridInfo { count:u64, corners:Vec<Vec<f64>> }
+@derive(std.Json)
+struct GridHit { id:u32, code:str, center:Vec<i32>, residents:u32, outline:Vec<Vec<f64>> }
+
+struct ReferenceGrid { path:str, code:str, grid:Grid, info:GridInfo }
+
+fn load_reference(path:str,code:str) -> ReferenceGrid needs { Files,GeoMath } fails { Problem } {
+    let grid = read_grid(path,trimmed(code),4)?
+    let bounds = GridExtent.default()
+    grid_bounds(grid.cells,grid.members,mut bounds)
+    require(bounds.count > 0,"V mriežke chýbajú zóny pre túto obec.")?
+    let xy = [0.0f64;8]
+    grid_frame(bounds,mut xy)
+    ReferenceGrid { path:path.clone(),code:code.clone(),grid,info:GridInfo { count:bounds.count,corners:four_corners(xy) } }
+}
+
+fn grid_request(mut s:Session, q:std.json.Cursor, path:str) -> str needs { Files,GeoMath } fails { Problem } {
+    require(path.len() != 0,"Chýba mriežka.")?
+    let code = q.str_or("code","") ?? ""
+    let same = if s.grid is .Some(g) { g.path == path && g.code == code } else { false }
+    if !same { s.grid = .Some(load_reference(path,code)?) }
+    let .Some(g) = s.grid else { fail Problem { message:"Chýba mriežka." } }
+    if (q.get_field("point") ?? .None) is .Some(_) {
+        let p = request_field<Vec<f64>>(q,"point")?
+        require(p.len() == 2,"Neplatný bod.")?
+        let (lon,lat) = wgs84(krovak(),p[0],p[1])
+        let points = [GridSample { lon,lat,row:0,index:0,reject:0 }]
+        let last = NO_COLUMN
+        grid_match_samples(g.grid.cells,g.grid.slots,g.grid.members,mut points,mut last)
+        if points[0].index == 0 { return "null" }
+        let cell = g.grid.cells[points[0].index.to_u64()-1]
+        let xy = [0.0f64;8]
+        grid_outline(cell.east,cell.north,mut xy)
+        return std.json.encode(GridHit { id:cell.id,code:g.grid.labels[cell.metadata.to_u64()][1].clone(),center:[cell.east,cell.north],
+            residents:cell.residents,outline:four_corners(xy) })
+    }
+    if (q.get_field("area") ?? .None) is .Some(_) {
+        let v = request_field<Vec<Vec<f64>>>(q,"area")?
+        require(v.len() == 2 && v[0].len() == 2 && v[1].len() == 2,"Neplatné hranice mriežky.")?
+        let hits = Vec.filled(std.num.min(g.info.count,25000u64),0u32)
+        let n = grid_visible(g.grid.cells,g.grid.slots,g.grid.members,[v[0][0],v[0][1],v[1][0],v[1][1]],mut hits)
+        let values = Vec.filled(n*10,0.0f64)
+        grid_pack(g.grid.cells,hits[..n],mut values)
+        Files.points(values)
+    }
+    std.json.encode(g.info)
+}

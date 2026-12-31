@@ -41,7 +41,6 @@ const LATIN_2: [u16; 128] = [
     0x0159, 0x016f, 0x00fa, 0x0171, 0x00fc, 0x00fd, 0x0163, 0x02d9,
 ]
 
-@export("measure_charset")
 pub fn detect_charset(data: [u8]) -> u8 {
     if std.bytes.is_valid_utf8(data) { return 3 }
     // A bad continuation reports the offending byte. The legacy heuristic
@@ -58,7 +57,6 @@ pub fn detect_charset(data: [u8]) -> u8 {
     legacy_charset(data[start..std.num.min(data.len(),start+1048576)])
 }
 
-@export("measure_decode_legacy")
 pub fn decode_legacy(data: [u8], encoding: u8, mut out: [u8]) -> u64 {
     let pos = 0u64
     for b in data {
@@ -111,7 +109,6 @@ fn pick_separator(line: [u8]) -> u8 {
     if tab > semi && tab > comma { 9 } else if comma > semi { 44 } else { 59 }
 }
 
-@export("measure_delimiter")
 pub fn delimiter(line: [u8]) -> u8 { pick_separator(line) }
 
 // The device defines one record per physical line. Preserve empty fields
@@ -162,7 +159,6 @@ fn read_fields(s: [u8], sep: u8, mut text: [u8], mut ends: [u32]) -> u64 {
     width
 }
 
-@export("measure_csv")
 pub fn csv_line(s: [u8], sep: u8, mut text: [u8], mut ends: [u32]) -> u64 {
     read_fields(s,sep,mut text,mut ends)
 }
@@ -178,7 +174,6 @@ fn canonical_column(s: [u8], mut text: [u8]) -> u64 {
     n
 }
 
-@export("measure_token")
 pub fn normalize(s: [u8], mut text: [u8]) -> u64 { canonical_column(s,mut text) }
 
 // Rank known header patterns. A PCI/SS measurement may lack an explicit
@@ -219,7 +214,7 @@ fn input_line_end(data: [u8], start: u64) -> (u64,u64) {
 }
 fn input_blank(data: [u8]) -> bool { input_trim(data).len() == 0 }
 
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct InputHeader {
     line: u64, first: u64, end: u64, next: u64, separator: u8
 }
@@ -288,7 +283,6 @@ fn input_confirm(data: [u8], from: u64, sep: u8, width: u64) -> bool {
 // A fully recognized header beats all fallbacks, including a wide first
 // metadata row. Otherwise prefer GPS to a plausible table, then the first
 // line of six or more columns. Inspect at most the host's preview block.
-@export("measure_input_header")
 pub fn input_header(data: [u8], mut result: InputHeader) {
     let first = Option<InputHeader>.None
     let candidate = Option<InputHeader>.None
@@ -329,9 +323,9 @@ pub fn input_header(data: [u8], mut result: InputHeader) {
     else if first is .Some(h) { result = h }
 }
 
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct InputRow { line: u64, bytes: u64, fields: u64 }
-@repr(C) @derive(Copy)
+@derive(Copy, std.Default)
 pub struct InputBatch {
     consumed: u64, lines: u64, count: u64, width: u64, need_text: u64, need_ends: u64
 }
@@ -339,7 +333,6 @@ pub struct InputBatch {
 // Decode bounded batches directly into the caller's compact storage. Input
 // offsets remain local to each row. Neither the file nor the whole column
 // table has to be retained in the runtime after returning.
-@export("measure_input_batch")
 pub fn input_batch(data: [u8], sep: u8, mut text: [u8], mut ends: [u32],
                    mut rows: [InputRow], mut batch: InputBatch) {
     let pos = 0u64
