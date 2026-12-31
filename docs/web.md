@@ -15,6 +15,10 @@ Na začiatku si vyberte zóny, protokol, frekvencie alebo pôvodné zóny. Web p
 
 Prehliadač môže úložisko vyprázdniť pri nedostatku miesta, po vymazaní dát stránky alebo pri ukončení súkromného prehliadania. Ak je práca bez siete nevyhnutná, prenosný desktop má celý mapový podklad priamo v balíku. Obe verzie vychádzajú z rovnakej [databázy Freemap Slovakia a OpenStreetMap](../assets/freemap/), zdroj a licenciu ODbL nájdete aj [priamo pri mapových dátach](https://app-100mscript.jakubvysocan.chatgpt.site/atlas/ODbL.txt).
 
+### Pri návrate na mapu
+
+Na prvé otvorenie výrezu potrebuje web príslušné časti Freemap. Tie, ktoré už v tomto profile má, použije znova aj po obnovení stránky. Pri posúvaní načíta iba chýbajúce časti. V otvorenej karte si ponecháva aj nedávno vykreslené dlaždice. Opätovné vykreslenie bodov, popisov a výberov preto zvyčajne trvá kratšie. Pri inej mierke, po zmene podkladu alebo pri nedostatku miesta môže byť potrebné niektoré časti dočítať. Výber meraní a rozpracované výsledky sa do tohto úložiska nezapisujú.
+
 ## Súkromie a limity
 
 - Pri novej úlohe začnite bez filtrov alebo otvorte **Súbory → Filtre sietí → Pridať TXT**. Zapnúť sa dajú iba platné nahrané pravidlá. Pri ďalšej úlohe ich vyberte znova.
@@ -29,34 +33,34 @@ Prehliadač môže úložisko vyprázdniť pri nedostatku miesta, po vymazaní d
 | Umiestnenie | Úloha |
 |---|---|
 | `blood/src`, `blood/workflow`, `blood/cartography` | Spoločné spracovanie meraní, filtrovanie, navigácia a výpočty mapy |
-| `src/lib.rs`, `src/coverage`, `src/sqc`, `src/export*` | Riadenie úloh v Ruste, vstupy, zrušenie výpočtu, výsledky a exporty |
-| `web/panel`, `web/src/panel.ts` | Lokálny modul Bloodu pre formuláre, ovládanie a mapu, vložený do `app.js` |
-| `src/desktop`, `src/cli.rs` | Natívne rozhranie GPUI, spoločné rozloženie PDF a dávkový nástroj |
-| `src/browser` | Rust pre cieľ `wasm32-wasip1`. Spracúva príkazy z pracovného vlákna, používa zdieľané jadro a rozloženie PDF |
+| `blood/src/session.blood`, `blood/src/job.blood` | Kontrola údajov, plán výpočtu, výsledky, mapové vrstvy, CSV, XLSX a PDF |
+| `web/panel`, `web/src/panel.ts` | Samostatný modul Bloodu pre formuláre, ovládanie a mapu, vložený do `app.js` |
+| `desktop`, `native`, `disk` | Natívne rozhranie, dávkový nástroj a súborové operácie mimo prehliadača |
+| `web/engine` | Modul Bloodu pre `wasm32-unknown-unknown`. Spracúva príkazy z pracovného vlákna a používa zdieľané jadro |
 | `web/src` | Rozhranie v TypeScripte a Preacte, webové pracovné vlákno, súborové operácie v pamäti a režim offline |
 | `web/src/map` | Freemap, vrstvy a výber bodov, úprava značiek, mapové prílohy pre PDF |
 | `web/build`, `web/tests`, `web/bench` | Zostavenie, overenie zhody s natívnymi výstupmi, skúšky rozhrania a výkonu |
 
-Metodiku upravujeme v [spoločnom jadre](blood.md). Zmeny obrazoviek overujeme v Preacte aj v GPUI. Po kontrole môže web použiť pripravené merania raz pri nasledujúcom výpočte. Jadro preverí zhodu vstupov a pravidiel, vždy prepočíta výsledky podľa aktuálnych prahov. Pri protokoloch a úlohách s doplnkovými vyhodnotenými sieťami sa údaje pripravujú znovu.
+Metodiku upravujeme v [spoločnom jadre](blood.md). Zmeny obrazoviek overujeme v Preacte aj v [natívnom okne](desktop.md). Web aj desktop si po kontrole môžu ponechať pripravené merania pre jeden výpočet. Pred použitím sa kontrolujú vstupy a pravidlá. Ak sa zmenili účinné prahy alebo korekcie pomocnej siete LTE, jej výber sa zopakuje. Protokoly so šablónou sa pripravujú znova. Aplikácia nepoužíva údaje jednej jazdy na spracovanie ďalšej.
 
 ## Zostavenie a testy
 
-Použite stabilný Rust podľa `rust-toolchain`, Node.js 24 alebo novší, npm, Python 3.9 alebo novší, Blood 0.0.28 a LLVM 21. Nastavte `LLVM_BIN` na priečinok s `llvm-link`, `opt`, `llc`, `llvm-nm` a `llvm-ar`. Na Macu s Apple Silicon sa predvolene použije `/opt/homebrew/opt/llvm@21/bin`. [Príprava zostavy a porovnanie s pôvodným programom](blood.md#zostavenie) opisuje aj beh bez siete.
+Použite Node.js 24 alebo novší, npm, Python 3.9 alebo novší, Git, Blood 0.0.28 a LLVM 21 s LLD. Pre web musí byť dostupný príkaz `wasm-ld`. [Príprava zostavy](blood.md#zostavenie) opisuje aj beh bez siete.
 
 ```sh
-python3 scripts/setup_blood.py
-rustup target add wasm32-wasip1
+python3 scripts/setup_blood.py --web
 npm --prefix web ci --ignore-scripts
 npm --prefix web run check
 npm --prefix web run build
-cargo build --locked --no-default-features --bin measure
+python3 scripts/build.py native
 npm --prefix web test
+python3 tests/replay.py --web
 node web/node_modules/playwright-core/cli.js install chromium
 npm --prefix web run test:browser
 python3 -m http.server 8080 --bind 127.0.0.1 --directory web/dist
 ```
 
-Otvorte [lokálnu adresu](http://127.0.0.1:8080/). Prehliadač potrebuje HTTP na lokálnej slučke alebo HTTPS na hostingu. Dvojité kliknutie na HTML nestačí. Pri zmene iba rozhrania použite `node web/build/app.mjs --ui-only` po prvom úplnom zostavení.
+Otvorte [lokálnu adresu](http://127.0.0.1:8080/). Prehliadač potrebuje HTTP na lokálnej slučke alebo HTTPS na hostingu. Dvojité kliknutie na HTML nestačí. Pri zmene iba kódu v `web/src` použite `node web/build/app.mjs --ui-only` po prvom úplnom zostavení.
 
 Premenná `MEASURE_CHANNEL=chrome` vyberie systémový Chrome. Pre ďalšie prehliadače nainštalujte príslušné binárky Playwrightu a nastavte `MEASURE_BROWSER=firefox` alebo `webkit`. Voľba `MEASURE_TEST_OFFLINE=full` uloží pri skúške aj celý podklad. `MEASURE_TEST_URL` zvolí namiesto lokálnej zostavy adresu už nasadeného webu. Skúšky pracujú s umelými meraniami a ukladajú náhľady do ignorovaného priečinka `output/playwright`.
 

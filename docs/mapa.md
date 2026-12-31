@@ -2,7 +2,7 @@
 
 [Začiatok](../README.md) · [Pokrytie](pokrytie.md) · [Pôvodné zóny a frekvencie](spracovanie.md)
 
-Mapu nájdete v **Zónach a meraniach** aj vo **Výsledkoch** protokolu obce a stanovíšť. Pri protokoloch môžete vybrať čas priamo nad ich vlastnými meraniami cez **Čas → Vybrať na mape**. V kroku **Súbory** použite **Ukázať na mape** (pri menšom okne **Mapa**). CSV alebo [SQC](sqc.md) môžete pretiahnuť aj priamo na mapu. Pri CSV stačia na základnú kontrolu dva stĺpce GPS. Ak úloha využíva obe technológie z jedného SQC, v zozname meraní ich odlíšite podľa označenia LTE a 5G NR. Otvorenie mapy nič neexportuje.
+Mapu nájdete v **Zónach a meraniach** aj vo **Výsledkoch** protokolu obce a stanovíšť. Pri protokoloch môžete vybrať čas priamo nad ich vlastnými meraniami cez **Vybrať na mape** v časti **Časové intervaly** (na webe **Časové úseky**). V kroku **Súbory** použite **Ukázať na mape** (pri menšom okne **Mapa**). CSV alebo [SQC](sqc.md) môžete pretiahnuť aj priamo na mapu. Pri CSV stačia na základnú kontrolu dva stĺpce GPS. Ak úloha využíva obe technológie z jedného SQC, v zozname meraní ich odlíšite podľa označenia LTE a 5G NR. Otvorenie mapy nič neexportuje.
 
 | Pohľad | Čo skontroluješ |
 |---|---|
@@ -30,14 +30,16 @@ Vzhľad sa mení pre celú zvolenú vrstvu alebo kategóriu. Súradnice meraní,
 
 ## Freemap Slovensko
 
-Mapa je súčasťou aplikácie. Otvára sa automaticky a funguje **aj pri prvom spustení bez internetu**. Rovnaký podklad sa používa pri importe meraní, výbere času, kontrole zón aj prezeraní výsledkov. Netreba ho vopred sťahovať, zapínať ani ukladať po okresoch.
+**Na desktope** je Freemap súčasťou balíka. Funguje bez internetu aj pri prvom spustení. Všetky obrazovky používajú rovnaký podklad.
+
+**Na webe** sa pri prvom zobrazení stiahnu potrebné oblasti. Prehliadač ich uloží do svojho úložiska. Pri návrate do rovnakého výrezu aplikácia znova využije aj pripravený podklad v pamäti. Značky, nastavenia a výsledky vykreslí podľa aktuálnej úlohy. Pri presune do nového regiónu alebo výraznom priblížení môže potrebovať ďalší súbor. Pred cestou si môžete [uložiť celé Slovensko](web.md#práca-bez-internetu).
 
 - **Priblížte sa kolieskom** nad miestom, ktoré vás zaujíma. Postupne sa zobrazia ďalšie cesty, železnice, turistické trasy, potoky, vrstevnice, budovy, zastávky a orientačné body. Ikona zemegule zobrazí celé Slovensko. Kláves **0** vás vráti k bodom.
 - **Tunely** zvýrazní tunely fialovou čiarou a označí portály. Pri výbere času môžete kliknúť aj na čiaru. [Ako skontrolovať prejazd](#prejazd-tunelom).
 - **Názvy** skryje alebo zobrazí popisy a orientačné značky. Ak sa na jednom mieste stretáva veľa názvov, prednosť dostanú body merania a výber prejazdu.
 - **Zóny a mriežka** vychádzajú z údajov úlohy. Pri výpočte pre obec alebo územie stále treba dodať požadovanú mriežku. Podklad Freemap neposkytuje počty obyvateľov pre výpočet pokrytia.
 
-Pri posúvaní ani približovaní aplikácia neposiela polohu, zobrazenú oblasť, merania ani výsledky na server. Kliknutím na údaje o autoroch vpravo dole otvoríte v prehliadači všeobecnú stránku zdroja alebo licencie bez súradníc.
+Aplikácia neodosiela merania ani výsledky na server. Web si zo svojho hostingu vyžiada chýbajúce súbory mapy. Podľa ich názvov sa dá nepriamo odhadnúť zobrazovaná oblasť. Ak chcete pracovať úplne bez siete, uložte celý podklad a odpojte internet alebo použite desktopovú aplikáciu.
 
 ## Prvá skúška
 
@@ -48,10 +50,10 @@ Pri posúvaní ani približovaní aplikácia neposiela polohu, zobrazenú oblas�
 
 ## Výber časového výrezu
 
-1. V kroku **Súbory** pridajte meranie s polohou a časom a otvorte **Čas → Vybrať na mape**. Ak už máte otvorenú mapu meraní alebo výsledkov, stlačte hore **Časový výrez**. Zobrazia sa pôvodné GPS body pred filtrami. Výber sa dá urobiť aj pred prvým výpočtom.
+1. V kroku **Súbory** pridajte meranie s polohou a časom a otvorte **Vybrať na mape** v časti **Časové intervaly** (na webe **Časové úseky**). Ak už máte otvorenú mapu meraní alebo výsledkov, vyberte **Vybrať časový výrez** na desktope alebo **Vynechať časový úsek** na webe. Zobrazia sa pôvodné GPS body pred filtrami. Výber sa dá urobiť aj pred prvým výpočtom.
 2. Kliknite na bod **A** a potom na bod **B**. Aplikácia zoradí časy od skoršieho po neskorší a vyznačí oranžovou body v tomto intervale. Pri oboch hraniciach vidíte dátum, čas, zdrojový súbor a riadok. Ak ste cez miesto išli viackrát, šípkami pri **Čas na mieste** zvoľte správny prejazd.
 3. Skontrolujte trvanie. Cez **Zmeniť** môžete vybrať iný začiatok alebo koniec. **Znova** odstráni obe značky. **Zrušiť výber** alebo Esc ponechá pôvodné intervaly bez zmeny.
-4. Stlačte **Použiť časový výrez** a potom **Skontrolovať dáta**. Výrez sa uplatní pri ďalšom výpočte. Pôvodný CSV aj predchádzajúci výsledok ostanú zachované. Pre ďalší výrez použite znova **Vybrať na mape**. Na úpravu existujúceho intervalu slúži **Zmeniť na mape**. Pri ručnom zadávaní potvrďte **Použiť interval**.
+4. Na desktope stlačte **Potvrdiť výrez**, na webe **Pridať úsek** alebo **Zmeniť úsek**. Potom skontrolujte dáta. Výrez sa uplatní pri ďalšom výpočte. Pôvodný CSV aj predchádzajúci výsledok ostanú zachované. Pre ďalší výrez použite znova **Vybrať na mape**. Na úpravu existujúceho intervalu slúži **Zmeniť na mape**. Pri ručnom zadávaní potvrďte **Použiť interval**.
 
 **Čo sa vynechá?** Časový interval platí pre všetky spracované siete a súbory vrátane oboch okamihov. Výber súboru alebo siete v bočnom paneli pomáha nájsť polohu a pri zmene vynuluje rozpracovaný výber. Na trase sa vynechajú celé dotknuté úseky vrátane medzier, takže výsledok môže zasiahnuť aj ďalšie body týchto úsekov. Oranžové body ukazujú časový rozsah pred výpočtom. Voľby **Od úseku** a **Po úsek** samostatne určujú, ktoré čísla úsekov sa majú spracovať.
 
@@ -70,7 +72,8 @@ Body pred tunelom a za ním môžu zahŕňať aj krátku časť jazdy mimo tunel
 
 ## Ako čítať mapu
 
-- **Detail zóny.** Pri vyhodnotení územia zadajte číslo zóny hore a stlačte Enter alebo **Nájsť**. Prepínanie sietí a hodnotenia **Vonku** či **Vnútri** zachová polohu mapy. Pri úprave čísla zóny slúžia šípky a nula na písanie. Esc najprv ukončí úpravu poľa.
+- **Hľadanie podľa CSV.** Na mape výsledkov vyberte sieť. Vpravo pod sieťami, na webe v záložke **Detail**, zadajte číslo zóny, úseku alebo stanovišťa a stlačte Enter alebo **Nájsť**. Ak číslo v danej sieti chýba, ostane v poli na opravu. Vyhľadať môžete aj zónu s výsledkom **Bez meraní**. Pri úprave čísla slúžia šípky a nula na písanie. Esc najprv ukončí úpravu poľa. Pri štvorcoch určených dvojicou súradníc vyberte miesto kliknutím.
+- **Pohyb po mape.** Šípky ← a → prechádzajú body. Tlačidlá + a − menia mierku, nula vráti celý výrez. Prepínanie sietí a hodnotenia **Vonku** či **Vnútri** zachová ručne zvolenú polohu mapy.
 - **Pokrytie.** Plná značka s bodkou znamená vyhovujúce meranie. Pomlčka označuje nesplnenú podmienku, dutá značka chýbajúce meranie. Vpravo porovnajte výkon s minimom, kvalitu a pri NSA aj potvrdenie cez LTE. Pri agregovanom výsledku sa uvádza počet vzoriek a pôvod prvej vzorky výhernej skupiny.
 - **Návrat k meraniu.** V kontrole dát môžete pri príklade riadka bez siete vybrať ikonu polohy. Mapa otvorí pôvodné meranie na danom riadku, ak má použiteľnú polohu. Tlačidlom **Späť na kontrolu** sa vrátite k problému.
 
@@ -115,18 +118,19 @@ Mapové údaje © [Freemap Slovakia](https://www.freemap.sk/) a [OpenStreetMap c
 Bežné zostavenie používa pripravené archívy v `assets/freemap/`. Pri obnove rozbaľte [mapu Slovensko V5](https://download.freemap.sk/LocusMap/freemapV5-slovakia.zip) mimo repozitára. Freemap na rovnakej adrese priebežne vydáva novšie dáta. Použitý súbor `freemapV5-slovakia.osm.map` má SHA-256 `f22150c3d0b9e37fe24209b37b04b95e73bdbf3c3e747eac9af1e30498cbd7b3`.
 
 ```sh
-cargo run --locked --release --no-default-features --example build_freemap -- \
+python3 scripts/build.py freemap
+./target/release/build_freemap \
     /cesta/freemapV5-slovakia.osm.map target/nova-mapa
 cp target/nova-mapa/freemap-*.zip assets/freemap/
-cargo test --locked --no-default-features --example build_freemap
-cargo test --locked --all-features --bin 100mscript offline_archive
+python3 scripts/build.py desktop
+blood test --frozen --offline --release -k Freemap
 ```
 
-[Generátor](../scripts/freemap/main.rs) potrebuje prázdny alebo nový výstupný priečinok. Po aktualizácii skontrolujte dátum zdroja, nové kontrolné súčty a zobrazenie miest aj tunelov. Aplikáciu potom zostavte znova. Podklad sa do nej vkladá pri kompilácii.
+[Generátor](../scripts/freemap/src/main.blood) potrebuje prázdny alebo nový výstupný priečinok. Po aktualizácii skontrolujte dátum zdroja, nové kontrolné súčty a zobrazenie miest aj tunelov. Aplikáciu potom zostavte znova. Desktop ukladá podklad do balíka zdrojov. Web ho pri zostavení rozdelí na časti.
 
-[Formát](../src/desktop/map/basemap/format.rs) používa EPSG:5514. Dlaždice majú názov `úroveň/x/y`. Úrovne 0 až 2 obsahujú prehľad Slovenska, regióny a ulice. Úroveň 3 dopĺňa budovy, chodníky a body záujmu. Úroveň 4 obsahuje jemné vrstevnice. Úrovne 5 až 7 obsahujú tieňovanie, úroveň 8 predpočítané plochy pri pohľade na celé Slovensko. Súbor `ODbL.txt` je v každej časti rovnaký.
+[Formát](../blood/cartography/src/atlas.blood) používa EPSG:5514. Dlaždice majú názov `úroveň/x/y`. Úrovne 0 až 2 obsahujú prehľad Slovenska, regióny a ulice. Úroveň 3 dopĺňa budovy, chodníky a body záujmu. Úroveň 4 obsahuje jemné vrstevnice. Úrovne 5 až 7 obsahujú tieňovanie, úroveň 8 predpočítané plochy pri pohľade na celé Slovensko. Súbor `ODbL.txt` je v každej časti rovnaký.
 
-Každý vektorový záznam obsahuje typ prvku, dĺžku názvu UTF-8 v bajtoch a počet vrcholov v poradí `<BBH`. Za názvom je prvý bod ako dvojica `<HH` od juhozápadného rohu dlaždice. Ďalšie dvojice sú rozdiely súradníc voči predchádzajúcemu bodu, kódované pomocou ZigZag po sedembitových skupinách od najmenej významnej. Najvyšší bit bajtu označuje pokračovanie. Prstence plôch sa uzatvárajú pri kreslení. [Čítačka a skúška archívu](../src/desktop/map/basemap.rs) kontrolujú všetky dlaždice.
+Každý vektorový záznam obsahuje typ prvku, dĺžku názvu UTF-8 v bajtoch a počet vrcholov v poradí `<BBH`. Za názvom je prvý bod ako dvojica `<HH` od juhozápadného rohu dlaždice. Ďalšie dvojice sú rozdiely súradníc voči predchádzajúcemu bodu, kódované pomocou ZigZag po sedembitových skupinách od najmenej významnej. Najvyšší bit bajtu označuje pokračovanie. Prstence plôch sa uzatvárajú pri kreslení. [Príprava balíka](../scripts/resources.py) a [overenie výsledku](../scripts/smoke_package.py) kontrolujú dlaždice použité v aplikácii.
 
 ### Obnova zvýraznenia tunelov
 
@@ -136,5 +140,5 @@ Stiahnite [pôvodný verejný výrez](https://download.geofabrik.de/europe/slova
 python3.12 -m venv .venv-map
 .venv-map/bin/python -m pip install osmium==4.4.0 pyproj==3.8.0 shapely==2.2.0
 .venv-map/bin/python scripts/build_tunnels.py slovakia-261218.osm.pbf assets/tunely.json
-cargo test --locked --all-features --bin 100mscript tunnel
+blood test --frozen --offline --release -k tunnel
 ```

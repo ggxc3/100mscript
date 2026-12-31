@@ -1,6 +1,6 @@
 # Ako 100mscript vyhodnocuje merania
 
-[Prvé spustenie](../README.md) · [Príklady](../examples/AKO_ZACAT.txt) · [Vývoj a testy](rust-gpui.md)
+[Prvé spustenie](../README.md) · [Príklady](../examples/AKO_ZACAT.txt) · [Vývoj a testy](desktop.md)
 
 Tento dokument opisuje **Pôvodné zóny** a **Frekvencie LTE + 5G**. Prvý režim používa priemery za kanál a PCI, druhý najsilnejšie jednotlivé RSRP na fyzickej frekvencii. Pre **Pokrytie** platí [samostatný návod pre trasu, územie a stanovištia](pokrytie.md). Zahŕňa rozdiely pri dopĺňaní sietí, filtrovaní a overení NSA.
 
@@ -48,7 +48,7 @@ Každý interval určuje, čo sa má **vynechať**. Začiatok aj koniec sú zahr
 
 ## Geometria
 
-Veľkosť v metroch musí byť kladná. Predvolená hodnota je 100. Vzdialenosti sa počítajú v S-JTSK (EPSG:5514). [Transformácia](../src/projection.rs) používa WGS84, inverznú Helmertovu transformáciu na Besselov elipsoid a Křovákovo zobrazenie. Parametre prevodu S-JTSK na WGS84 sú posuny 485, 169,5 a 483,8 m, rotácie 7,786, 4,398 a 4,103 oblúkovej sekundy a nulová zmena mierky. Pri návrate k GPS sa spätný odhad spresní numericky.
+Veľkosť v metroch musí byť kladná. Predvolená hodnota je 100. Vzdialenosti sa počítajú v S-JTSK (EPSG:5514). [Transformácia](../blood/src/projection.blood) používa WGS84, inverznú Helmertovu transformáciu na Besselov elipsoid a Křovákovo zobrazenie. Parametre prevodu S-JTSK na WGS84 sú posuny 485, 169,5 a 483,8 m, rotácie 7,786, 4,398 a 4,103 oblúkovej sekundy a nulová zmena mierky. Pri návrate k GPS sa spätný odhad spresní numericky.
 
 | Voľba | `zone_mode` | Súradnice |
 |---|---|---|
@@ -58,7 +58,7 @@ Veľkosť v metroch musí byť kladná. Predvolená hodnota je 100. Vzdialenosti
 
 Mriežka používa celočíselné indexy `floor(x / veľkosť)` a `floor(y / veľkosť)` aj pre záporné súradnice. Štandardné spracovanie vráti aj rozsah mriežky v metroch, teoretický počet buniek v ohraničujúcom obdĺžniku a podiel obsadených buniek.
 
-Úseky sa číslujú od `segment_0` podľa kumulatívnej vzdialenosti. Každý vstupný súbor predstavuje samostatnú trasu. [Spojenie trás](../src/route.rs) zohľadňuje oba smery a berie vzorky podľa prejdenej vzdialenosti, aby opakované GPS body pri státí neskresľovali polohu. Pri hľadaní zhodných bodov používa toleranciu 75 m. Overí aj priebeh celého navrhnutého prekrytia, aby samotná križovatka nespojila dve odlišné cesty. Najmenej 90 % kontrolných bodov musí byť do 150 m a žiadny nesmie prekročiť 300 m. Nadväzujúce merania môžu byť pripojené cez koncové body. Medzery sa zachovajú aj pri vypnutom dopĺňaní.
+Úseky sa číslujú od `segment_0` podľa kumulatívnej vzdialenosti. Každý vstupný súbor predstavuje samostatnú trasu. [Spojenie trás](../blood/src/route.blood) zohľadňuje oba smery a berie vzorky podľa prejdenej vzdialenosti, aby opakované GPS body pri státí neskresľovali polohu. Pri hľadaní zhodných bodov používa toleranciu 75 m. Overí aj priebeh celého navrhnutého prekrytia, aby samotná križovatka nespojila dve odlišné cesty. Najmenej 90 % kontrolných bodov musí byť do 150 m a žiadny nesmie prekročiť 300 m. Nadväzujúce merania môžu byť pripojené cez koncové body. Medzery sa zachovajú aj pri vypnutom dopĺňaní.
 
 Ak niekoľko trás začína v rovnakej milisekunde, pri spájaní sa najskôr použije najdlhšia z nich. Pri rovnakej dĺžke rozhodujú súradnice v poradí jazdy. Výber súborov tak neovplyvní geometriu súčasne začínajúcich trás. Pôvodné poradie riadkov stále rozhoduje o číslovaní zlúčenej tabuľky a výbere medzi meraniami s rovnakým časom a signálom. Ak čas chýba, zachová sa poradie výberu.
 

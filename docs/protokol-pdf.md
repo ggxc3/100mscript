@@ -2,7 +2,7 @@
 
 [Začiatok](../README.md) · [Pokrytie](pokrytie.md) · [Úprava mapy](mapa.md#ako-upraviť-mapu-pre-protokol)
 
-PDF vytvoríte z hotových výsledkov v desktopovej aplikácii. Funguje aj bez internetu. Pri úlohe **Obec alebo územie** stačí meranie SQC alebo CSV a mriežka. Na samotné PDF nepotrebujete šablónu Excelu.
+PDF vytvoríte z hotových výsledkov na desktope aj na webe. Pred prácou bez internetu si v prehliadači [uložte mapu](web.md#práca-bez-internetu). Pri úlohe **Obec alebo územie** stačí meranie SQC alebo CSV a mriežka. Na samotné PDF nepotrebujete šablónu Excelu.
 
 Ak potrebujete vyplniť aj predpísaný zošit, začnite v časti **Protokoly** a pridajte [podklady pre príslušnú šablónu](pokrytie.md#protokoly-v-exceli). Z toho istého výpočtu môžete uložiť XLSX aj PDF.
 
