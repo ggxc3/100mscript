@@ -196,6 +196,7 @@ fn saved_line(mut v:ui.View<Msg>,p:Palette,key:str,path:str,name:str) {
             label(mut v,"✓  $name",p.accent,14.0,true)
             note(mut v,p,path)
         }
+        if measure.has_extension(path,"pdf") { btn(mut v,p,"view","Otvoriť PDF",.Request(.OpenPdf)) }
         btn(mut v,p,"copy","Kopírovať cestu",.Request(.Copy(path.clone())))
         btn(mut v,p,"reveal","Zobraziť v priečinku",.Request(.Reveal(path.clone())))
     }

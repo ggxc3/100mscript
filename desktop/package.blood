@@ -2,7 +2,18 @@ Package {
     name: "desktop"
     entry: "desktop.main"
     caps: [.Env, .Fs, .Stdio, .Process, .Scheduler, .Clock]
-    ffi: Ffi { symbols: ["blood_ui_desktop_*"] }
+    ffi: Ffi {
+        symbols: ["blood_ui_desktop_*","measure_ui_*"]
+        macos: Link {
+            c_sources: ["host/macos.m"]
+            c_flags: ["-fobjc-arc", "-Wall", "-Wextra"]
+            frameworks: ["AppKit"]
+        }
+        windows: Link {
+            c_sources: ["host/windows.c"]
+            libs: ["shell32","user32","comctl32"]
+        }
+    }
     deps: [
         Dep { name: "measure", allow_ffi: true, caps: [.Fs] },
         Dep { name: "disk", allow_ffi: true, caps: [.Fs] },

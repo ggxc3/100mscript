@@ -68,7 +68,7 @@ fn Desk.log_text(s:Desk) -> str {
 }
 
 fn Desk.intent(mut s:Desk,move job:Intent,mut r:ui.app.Runner<u8,Msg>)
-        needs { std.sys.Fs,std.sys.Clock,ui.WindowHost,ui.desktop.Host } fails { measure.Problem } {
+        needs { std.sys.Fs,std.sys.Clock,ui.WindowHost,ui.desktop.Host,WindowFiles } fails { measure.Problem } {
     match move job {
         .PdfPath => {
             if s.active.result is .Some(done) {
@@ -96,6 +96,7 @@ fn Desk.intent(mut s:Desk,move job:Intent,mut r:ui.app.Runner<u8,Msg>)
         .Output(i) => s.pick_output(i)?,
         .Folder => s.folder()?,
         .Attribution => { ui.desktop.open_url("https://www.openstreetmap.org/copyright") catch { e => fail dialog_error(e) } },
+        .OpenPdf => s.open_saved_pdf()?,
         .Reveal(path) => { ui.desktop.reveal_file(path) catch { e => fail dialog_error(e) } },
         .Copy(text) => {
             let copied = false

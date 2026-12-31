@@ -59,6 +59,7 @@ enum Intent {
     Folder
     Preset { remove:bool }
     Reveal(str)
+    OpenPdf
     Attribution
     SaveLog
     Copy(str)
