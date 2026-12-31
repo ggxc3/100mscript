@@ -143,7 +143,7 @@ fn legacy_samples(table: Table, paths: [str], c: Config, mut check: Inspection) 
         let m = table.maps[r.source]
         let cols = [m[6],m[0],m[1],m[7]]
         let p = LegacyFix.default()
-        let status = legacy_sample(r.text,r.ends,r.wide,cols,mut params,c.zone_size_m,mut p)
+        let status = legacy_sample(r,cols,mut params,c.zone_size_m,mut p)
         if status == 0 {
             samples.push(Sample { index:i, datum:i, xy:MapXY { x:p.x,y:p.y }, cell:CellKey { x:p.a,y:p.b },
                 power:p.power,quality:p.quality })

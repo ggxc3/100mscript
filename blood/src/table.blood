@@ -107,9 +107,11 @@ fn merge_columns(mut t: Table, names: Map<str,str>) {
     }
     for r in mut t.rows {
         if same[r.source] && width == r.width() { continue }
-        let row = r.blank(width)
         let start = r.source*width
-        for i in 0..width { row.add(r.raw(plans[start+i])) }
+        let size = 0u64
+        for i in 0..width { size += r.raw(plans[start+i]).len() }
+        let row = r.blank(width,size)
+        for i in 0..width { row.append_cell(i,r.raw(plans[start+i])) }
         r = move row
     }
 }
@@ -182,7 +184,7 @@ fn normalize_frequencies(mut t: Table, c: Config, mut summary: Summary) fails { 
         let f = c.frequency_inputs[i]
         let ids = [m[4],m[5],m[3],m[2],m[0],m[1]]
         let v = FrequencyFields.default()
-        let code = frequency_fields(r.text,r.ends,r.wide,ids,plmn[i],yes(f.plmn_column.len() != 0),mut v)
+        let code = frequency_fields(r,ids,plmn[i],yes(f.plmn_column.len() != 0),mut v)
         if code == 1 { fail Problem { message:"Neplatná hodnota PLMN ${trimmed(r.get(v.invalid))} v ${f.file_path} na riadku ${r.original}" } }
         if code == 2 { fail Problem { message:"Rôzne PLMN na riadku ${r.original}. Vyber konkrétny stĺpec." } }
         if code == 3 { fail Problem { message:"Neplatná súradnica v ${f.file_path} na riadku ${r.original}" } }

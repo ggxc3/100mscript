@@ -229,7 +229,7 @@ fn read_radio(paths:[str],c:Config,p:Profile,rules:[Rule],a:u8,b:u8,
         if primary && skipped.contains(r.original) { continue }
         let col = columns[source]
         let v = RadioData.default()
-        let status = radio(r.text,r.ends,r.wide,col.schema,mut v)
+        let status = radio(r,col.schema,mut v)
         if status != 0 {
             let (idx,reason,expected) = col.issue(status)
             check.reject(table.schemas[source].columns,paths,r,idx,reason,expected)

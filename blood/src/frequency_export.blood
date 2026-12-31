@@ -117,7 +117,7 @@ fn save_frequencies(ds:Dataset,c:Config,rules:[Rule],mut out:Summary,mut map:Col
                 lon = coord_text(x)
             }
             let .Some(rule) = compiled.get_view(r.source) else { continue }
-            let status = bandwidth(r.text,r.ends,r.wide,rule.tests,rule.assignments,v.hz,width)
+            let status = bandwidth(r,rule.tests,rule.assignments,v.hz,width)
             channel_totals([status],mut totals)
             if map.active {
                 let id = map.layer_id(spectrum.names.name(v.mcc),spectrum.names.name(v.mnc),name)

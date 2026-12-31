@@ -66,7 +66,7 @@ fn survey(c:Config,move p:Profile,paths:[str],move b:Batch,move sites:Map<CellKe
             if active != 0 {
                 let r = b.ds.table.rows[s.index]
                 let at = r.source*14
-                extra_channels(r.text,r.ends,r.wide,columns[at..at+active],mut extras[i*active..(i+1)*active])
+                extra_channels(r,columns[at..at+active],mut extras[i*active..(i+1)*active])
             }
             let v = RadioRow.default()
             v.x = s.cell.x

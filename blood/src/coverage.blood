@@ -153,8 +153,8 @@ pub fn extra_plan(technology: u8, mut columns: [u64], mut positions: [u64], mut 
     used
 }
 
-pub fn extra_channels(text: [u8], ends: [u16], wide: [u32], columns: [u64], mut values: [f64]) {
-    for i in 0..columns.len() { values[i] = value(field(text,ends,wide,columns[i])) }
+pub fn extra_channels(row: Row, columns: [u64], mut values: [f64]) {
+    for i in 0..columns.len() { values[i] = value(row.raw(columns[i])) }
 }
 
 // Only per-signal accumulators survive a chunk. No borrowed row, text or

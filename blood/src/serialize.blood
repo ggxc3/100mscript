@@ -97,7 +97,7 @@ fn CsvWriter.line(mut w:CsvWriter,fields:[str],legacy:bool) {
 fn CsvWriter.zone(mut w:CsvWriter,cols:[LegacyColumn],row:Row,fields:[str],generated:bool) {
     w.fields(fields)
     loop {
-        let n = legacy_csv(row.text,row.ends,row.wide,cols,w.names.data,w.names.ends,yes(generated),mut w.buf)
+        let n = legacy_csv(row,cols,w.names.data,w.names.ends,yes(generated),mut w.buf)
         if w.store(n) { break }
     }
 }
@@ -105,7 +105,7 @@ fn CsvWriter.zone(mut w:CsvWriter,cols:[LegacyColumn],row:Row,fields:[str],gener
 fn CsvWriter.channel(mut w:CsvWriter,cols:[u64],row:Row,fields:[str]) {
     w.fields(fields)
     loop {
-        let n = channel_csv(row.text,row.ends,row.wide,cols,w.names.data,w.names.ends,mut w.buf)
+        let n = channel_csv(row,cols,w.names.data,w.names.ends,mut w.buf)
         if w.store(n) { break }
     }
 }

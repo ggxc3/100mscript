@@ -300,9 +300,9 @@ impl RowSink for TrackReader {
         }
         let at = time
         if at == std.i64.MIN {
-            at = local_ms(mut out.cal,field(data,[],ends,out.times[0]),field(data,[],ends,out.times[1]))
+            at = local_ms(mut out.cal,field(data,ends,out.times[0]),field(data,ends,out.times[1]))
         }
-        if at == std.i64.MIN { at = instant(mut out.cal,field(data,[],ends,out.times[2])) }
+        if at == std.i64.MIN { at = instant(mut out.cal,field(data,ends,out.times[2])) }
         out.points.push(DrivePoint { data:p,time:at,row:line,heading:Heading { east:0.0,north:0.0 } })
     }
 }

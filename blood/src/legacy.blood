@@ -12,10 +12,10 @@ pub struct FrequencyFields {
 
 // The physical Hz column, the original channel and any PLMN spelling have
 // different jobs. A PLMN override replaces only the network code.
-pub fn frequency_fields(s: [u8], ends: [u16], wide: [u32], columns: [u64], plmn: [u64], explicit: u8, mut out: FrequencyFields) -> u8 {
+pub fn frequency_fields(row: Row, columns: [u64], plmn: [u64], explicit: u8, mut out: FrequencyFields) -> u8 {
     let mnc = std.f64.NAN
     for i in plmn {
-        let raw = input_trim(field(s, ends, wide, i))
+        let raw = input_trim(row.raw(i))
         if raw.len() == 0 { continue }
         let slash = raw.find_byte(0, raw.len(), 47)
         if slash == raw.len() && explicit == 0 { continue }
@@ -32,7 +32,7 @@ pub fn frequency_fields(s: [u8], ends: [u16], wide: [u32], columns: [u64], plmn:
     out.corrected = 0
     out.valid = 0
     for i in 0..3 {
-        let raw = field(s, ends, wide, columns[i])
+        let raw = row.raw(columns[i])
         let old = value(raw)
         let override_mnc = i == 1 && std.f64.is_finite(mnc)
         if override_mnc && old != mnc { out.corrected = 1 }
@@ -42,9 +42,9 @@ pub fn frequency_fields(s: [u8], ends: [u16], wide: [u32], columns: [u64], plmn:
         if i == 0 { out.mcc = v } else if i == 1 { out.mnc = v } else { out.pci = v }
         out.change = out.change | (1u8 << i.to_u8())
     }
-    if value(field(s,ends,wide,columns[3])) > 0.0 { out.valid = 1 }
+    if value(row.raw(columns[3])) > 0.0 { out.valid = 1 }
     for i in 4..6 {
-        let raw = field(s,ends,wide,columns[i])
+        let raw = row.raw(columns[i])
         let maximum = if i == 4 { 90.0 } else { 180.0 }
         if raw.len() != 0 && !(std.f64.abs(value(raw)) <= maximum) { return 3 }
     }
@@ -163,12 +163,12 @@ pub struct LegacyFix {
     x: f64, y: f64, a: i64, b: i64, power: f64, quality: f64
 }
 
-fn legacy_sample(data: [u8], ends: [u16], wide: [u32], columns: [u64],
+fn legacy_sample(row: Row, columns: [u64],
                      mut map: FixProjection, size: f64, mut out: LegacyFix) -> u8 needs { GeoMath } {
-    out.power = value(field(data,ends,wide,columns[0]))
+    out.power = value(row.raw(columns[0]))
     if !std.f64.is_finite(out.power) { return 1 }
-    let lat = input_trim(field(data,ends,wide,columns[1]))
-    let lon = input_trim(field(data,ends,wide,columns[2]))
+    let lat = input_trim(row.raw(columns[1]))
+    let lon = input_trim(row.raw(columns[2]))
     if lat.len() == 0 { return 2 }
     if lon.len() == 0 { return 3 }
     let x = value(lon)
@@ -181,7 +181,7 @@ fn legacy_sample(data: [u8], ends: [u16], wide: [u32], columns: [u64],
     out.y = n
     out.a = survey_cell(e,size)
     out.b = survey_cell(n,size)
-    out.quality = value(field(data,ends,wide,columns[3]))
+    out.quality = value(row.raw(columns[3]))
     0
 }
 

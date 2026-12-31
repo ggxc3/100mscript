@@ -75,11 +75,7 @@ fn synchronize(mut t: Table, c: Config, paths: [str], files: [str], rules: [Rule
         mobile_match(mut timeline,fields.data,fields.ends,mut probes,tol,mut hit)
         for i in at..end {
             let flag = if probes[i-at].flag == 2 { "yes" } else { "no" }
-            if id < t.rows[i].width() { t.rows[i].edit([Edit { index:id,text:flag }]) }
-            else {
-                while t.rows[i].width() < id { t.rows[i].add("") }
-                t.rows[i].add(flag)
-            }
+            t.rows[i].edit([Edit { index:id,text:flag }])
         }
         at = end
     }

@@ -44,13 +44,13 @@ pub fn csv_text(text: [u8], ends: [u64], legacy: u8, mut out: [u8]) -> u64 {
     csv_byte(mut out,pos,10)
 }
 
-pub fn legacy_csv(data: [u8], ends: [u16], wide: [u32], columns: [LegacyColumn],
+pub fn legacy_csv(row: Row, columns: [LegacyColumn],
                   extra: [u8], offsets: [u64], generated: u8, mut out: [u8]) -> u64 {
     let pos = csv_byte(mut out,0,10)
     for col in columns {
         let role = if generated != 0 { col.generated } else { col.measured }
         if role == 0 {
-            pos = csv_cell(mut out,pos,input_trim(field(data,ends,wide,col.source)))
+            pos = csv_cell(mut out,pos,input_trim(row.raw(col.source)))
         } else {
             pos = csv_cell(mut out,pos,col_bytes(extra,offsets,role.to_u64()-1))
         }
@@ -61,11 +61,11 @@ pub fn legacy_csv(data: [u8], ends: [u16], wide: [u32], columns: [LegacyColumn],
     csv_cell(mut out,pos,col_bytes(extra,offsets,9))
 }
 
-pub fn channel_csv(data: [u8], ends: [u16], wide: [u32], selected: [u64],
+pub fn channel_csv(row: Row, selected: [u64],
                    extra: [u8], offsets: [u64], mut out: [u8]) -> u64 {
     let pos = 0u64
     for col in selected {
-        pos = csv_cell(mut out,pos,field(data,ends,wide,col))
+        pos = csv_cell(mut out,pos,row.raw(col))
         pos = csv_byte(mut out,pos,59)
     }
     for i in 0..offsets.len() {

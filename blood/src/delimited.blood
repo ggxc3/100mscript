@@ -86,7 +86,7 @@ fn CsvState.parse<S:RowSink>(mut s: CsvState, block: [u8], preview: bool, mut ro
                 let raw = s.data[pos..v.bytes]
                 let ends = s.offsets[from..v.fields]
                 if preview {
-                    s.sample_date = display_date(field(raw,[],ends,s.date))
+                    s.sample_date = display_date(field(raw,ends,s.date))
                     if s.sample_date is .Some(_) { break }
                 } else {
                     RowSink.accept(mut rows,raw,ends,s.source,s.line+v.line,std.i64.MIN)
@@ -108,15 +108,18 @@ fn parse_csv<S:RowSink>(path: str, encoding: u8, source: u64, preview: bool, mut
     let first = line_block(path,0,size,preview)?
     let offset = first.len()
     let scanned = 0.0f64
+    let extra_lines = 0u64
+    let inspected = offset
     let selected = if encoding == 4 { detect_charset(first) } else { encoding }
     // A long ASCII preamble need not have the same encoding as later rows.
     if encoding == 4 && !preview {
-        let scan = offset
-        while selected == 3 && scan < size {
-            let part = line_block(path,scan,size,false)?
+        while selected == 3 && inspected < size {
+            let part = line_block(path,inspected,size,false)?
             selected = detect_charset(part)
-            scan += part.len()
-            scanned = 0.15*(scan.to_f64()/size.to_f64())
+            extra_lines += std.bytes.count_byte(part,10)
+            inspected += part.len()
+            if inspected == size && part.len() > 0 && part[part.len()-1] != 10 { extra_lines += 1 }
+            scanned = 0.15*(inspected.to_f64()/size.to_f64())
             progress.advance(scanned)
         }
     }
@@ -135,7 +138,17 @@ fn parse_csv<S:RowSink>(path: str, encoding: u8, source: u64, preview: bool, mut
         }
     } else {
         let lines = std.bytes.count_byte(text[info.next..],10)
-        RowSink.plan(mut rows,std.num.min(1000000u64,size.saturating_mul(lines)/offset))
+        // The encoding scan already visited every complete block for
+        // automatic UTF-8. Reuse its line count. Underestimating even a
+        // handful of rows would double the buffer at the end of a drive.
+        let total = if inspected == size {
+            let last = yes(offset == size && info.next < text.len() && text[text.len()-1] != 10)
+            lines+extra_lines+last.to_u64()
+        } else {
+            let estimate = size.saturating_mul(lines)/offset
+            estimate+estimate/50+1
+        }
+        RowSink.plan(mut rows,std.num.min(1000000u64,total))
     }
     s.parse(text[info.next..],preview,mut rows)
     while !preview && offset < size {

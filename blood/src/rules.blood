@@ -140,7 +140,7 @@ fn resolve_rules(t: Table, rules: [Rule], source: u64) -> Rules fails { Problem 
 
 fn Rules.choose(r: Rules, row: Row, hz: f64) -> u64 {
     let col = if row.source < r.source_hz.len() { r.source_hz[row.source] } else { NO_COLUMN }
-    select_rule(row.text,row.ends,row.wide,r.tests,hz,col)
+    select_rule(row,r.tests,hz,col)
 }
 
 fn combinations(set: Map<u64,Vec<f64>>, columns: [str]) -> Vec<Vec<Edit>> fails { Problem } {

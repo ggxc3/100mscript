@@ -1,15 +1,9 @@
 namespace measure
 
-fn field(text: [u8], ends: [u16], wide: [u32], i: u64) -> [u8] from { text } {
-    if i < ends.len() {
-        let start = if i == 0 { 0u64 } else { ends[i-1].to_u64() }
-        return text[start..ends[i].to_u64()]
-    }
-    if i < wide.len() {
-        let start = if i == 0 { 0u64 } else { wide[i-1].to_u64() }
-        return text[start..wide[i].to_u64()]
-    }
-    text[0..0]
+fn field(text: [u8], ends: [u32], i: u64) -> [u8] from { text } {
+    if i >= ends.len() { return text[0..0] }
+    let start = if i == 0 { 0u64 } else { ends[i-1].to_u64() }
+    text[start..ends[i].to_u64()]
 }
 fn value(data: [u8]) -> f64 {
     let v = input_trim(data)
@@ -24,7 +18,7 @@ pub struct Predicate {
 }
 // Each AND group stores its width. Ignore shorter groups and leave an equal
 // match with the earlier file. Frequency probes operate in physical Hz.
-fn select_rule(text: [u8], ends: [u16], wide: [u32], tests: [Predicate], hz: f64, source_hz: u64) -> u64 {
+fn select_rule(row: Row, tests: [Predicate], hz: f64, source_hz: u64) -> u64 {
     let best = 0u64
     let size = 0u64
     let start = 0u64
@@ -35,7 +29,7 @@ fn select_rule(text: [u8], ends: [u16], wide: [u32], tests: [Predicate], hz: f64
             let yes = for i in start..(start + count) {
                 let t = tests[i]
                 let index = if t.kind == 2 { source_hz } else { t.column }
-                let x = if t.kind == 1 { hz } else { value(field(text, ends, wide, index)) }
+                let x = if t.kind == 1 { hz } else { value(row.raw(index)) }
                 let ok = if t.low == t.high { x == t.low } else { x >= t.low && x < t.high }
                 if !ok { break false }
             } else { true }
@@ -51,19 +45,19 @@ fn select_rule(text: [u8], ends: [u16], wide: [u32], tests: [Predicate], hz: f64
 
 @derive(Copy, std.Default)
 pub struct Assignment { rule: u64, column: u64, expected: f64 }
-fn accepts(text: [u8], ends: [u16], wide: [u32], tests: [Predicate], assignments: [Assignment], hz: f64) -> bool {
+fn accepts(row: Row, tests: [Predicate], assignments: [Assignment], hz: f64) -> bool {
     if tests.len() == 0 { return true }
-    let rule = select_rule(text, ends, wide, tests, hz, std.u64.MAX)
+    let rule = select_rule(row, tests, hz, std.u64.MAX)
     if rule == 0 { return false }
     for a in assignments {
-        if a.rule + 1 == rule && a.expected != value(field(text,ends,wide,a.column)) { return false }
+        if a.rule + 1 == rule && a.expected != value(row.raw(a.column)) { return false }
     }
     true
 }
-pub fn bandwidth(text: [u8], ends: [u16], wide: [u32], tests: [Predicate], assignments: [Assignment], hz: f64, width: f64) -> u8 {
-    if !accepts(text, ends, wide, tests, assignments, hz) { return 0 }
-    if width == 0.0 || (accepts(text, ends, wide, tests, assignments, hz - width) &&
-        accepts(text, ends, wide, tests, assignments, hz + width)) { 2 } else { 1 }
+pub fn bandwidth(row: Row, tests: [Predicate], assignments: [Assignment], hz: f64, width: f64) -> u8 {
+    if !accepts(row, tests, assignments, hz) { return 0 }
+    if width == 0.0 || (accepts(row, tests, assignments, hz - width) &&
+        accepts(row, tests, assignments, hz + width)) { 2 } else { 1 }
 }
 
 fn valid_id(x: f64, minimum: f64, maximum: f64) -> bool {
@@ -155,42 +149,42 @@ pub struct RadioData {
 
 // The first failed input is part of the user-visible diagnostics contract.
 // A channel number and a physical frequency have different validity rules.
-pub fn radio(text: [u8], ends: [u16], wide: [u32], c: RadioSchema, mut out: RadioData) -> u8 {
-    out.lat = value(field(text,ends,wide,c.lat))
+pub fn radio(row: Row, c: RadioSchema, mut out: RadioData) -> u8 {
+    out.lat = value(row.raw(c.lat))
     if !(std.f64.abs(out.lat) <= 90.0) { return 1 }
-    out.lon = value(field(text,ends,wide,c.lon))
+    out.lon = value(row.raw(c.lon))
     if !(std.f64.abs(out.lon) <= 180.0) { return 2 }
     if out.lon == 0.0 && out.lat == 0.0 { return 3 }
-    out.power = value(field(text,ends,wide,c.power))
+    out.power = value(row.raw(c.power))
     if !std.f64.is_finite(out.power) { return 4 }
     if (c.technology == GSM || c.technology == LTE) && out.power >= 40.0 { return 5 }
     if c.technology == GSM && c.require_both != 0 {
-        if !(value(field(text,ends,wide,c.total)) < 40.0) { return 6 }
-        if !(value(field(text,ends,wide,c.sch)) < 40.0) { return 7 }
+        if !(value(row.raw(c.total)) < 40.0) { return 6 }
+        if !(value(row.raw(c.sch)) < 40.0) { return 7 }
     }
     if std.f64.is_finite(c.max_speed) {
-        let speed = field(text,ends,wide,c.speed)
+        let speed = row.raw(c.speed)
         if input_trim(speed).len() != 0 {
             let v = value(speed)
             if !(v >= 0.0 && v <= c.max_speed) { return 8 }
         }
     }
-    out.quality = value(field(text,ends,wide,c.quality))
+    out.quality = value(row.raw(c.quality))
     if c.require_quality != 0 && !std.f64.is_finite(out.quality) { return 9 }
     if c.technology != GSM {
-        let pci = value(field(text,ends,wide,c.pci))
+        let pci = value(row.raw(c.pci))
         if !valid_id(pci, 0.0, 65535.0) { return 10 }
         out.pci = pci.to_u16()
     }
-    let channel = value(field(text,ends,wide,c.channel))
+    let channel = value(row.raw(c.channel))
     if !valid_id(channel, 0.0, 9007199254740991.0) { return 11 }
     out.channel = channel.to_u64()
-    let hz = if c.hz == c.channel { channel } else { value(field(text,ends,wide,c.hz)) }
+    let hz = if c.hz == c.channel { channel } else { value(row.raw(c.hz)) }
     if c.hz == c.channel && !(hz > 0.0) { return 12 }
     out.hz = if hz > 0.0 { hz } else { std.f64.NAN }
-    out.mcc = value(field(text,ends,wide,c.mcc))
-    out.mnc = value(field(text,ends,wide,c.mnc))
-    out.nr = if c.technology == LTE && flag_value(field(text,ends,wide,c.nr)) == 2 { 1 } else { 0 }
+    out.mcc = value(row.raw(c.mcc))
+    out.mnc = value(row.raw(c.mnc))
+    out.nr = if c.technology == LTE && flag_value(row.raw(c.nr)) == 2 { 1 } else { 0 }
     0
 }
 
@@ -200,11 +194,9 @@ test "half-open frequency ranges and specificity" {
         Predicate { rule: 1, count: 2, column: 0, kind: 1, low: 10.0, high: 12.0 },
         Predicate { rule: 1, count: 2, column: 0, kind: 0, low: 231.0, high: 231.0 },
     ]
-    let cols: Vec<u16> = [3]
-    let wide = Vec.new<u32>()
-    assert select_rule("231", cols, wide, rules, 10.0, 0) == 2
-    assert select_rule("230", cols, wide, rules, 10.0, 0) == 1
-    assert select_rule("231", cols, wide, rules, 12.0, 0) == 0
+    assert select_rule(record("231",[3u32],0,0,0), rules, 10.0, 0) == 2
+    assert select_rule(record("230",[3u32],0,0,0), rules, 10.0, 0) == 1
+    assert select_rule(record("231",[3u32],0,0,0), rules, 12.0, 0) == 0
 }
 
 // The legacy mobile job permits non-numeric operator labels and a global
