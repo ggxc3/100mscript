@@ -1,0 +1,94 @@
+namespace desktop
+
+// Resolve the first invalid *visible* input only after a rejected submission.
+// A forgotten value belonging to another radio must never block this job.
+struct Setting { key:str, path:Vec<str>, kind:u8 = 0 }
+fn Editor.invalid_setting(e:Editor) -> Option<Setting> {
+    let list = Vec.new<Setting>()
+    let mode = e.mode()
+    if mode == workflow.STATIONS {
+        list.push(Setting { key:"radius",path:["radius"],kind:1 })
+    } else if mode <= workflow.COVERAGE {
+        list.push(Setting { key:"size",path:["geometry","size","value"],kind:1 })
+    }
+    if e.coverage() {
+        list.push(Setting { key:"power${e.tech}",path:["limits","minimum"] })
+        if e.tech != measure.GSM && e.sinr {
+            list.push(Setting { key:"quality${e.tech}",path:["limits","minimum"] })
+        }
+        for key in ["antenna","building"] {
+            list.push(Setting { key:key.clone(),path:["limits","corrections"] })
+        }
+        if e.needs_lte() && mode == workflow.AREA {
+            list.push(Setting { key:"power1",path:["lte","pair"] })
+            if e.lte_sinr { list.push(Setting { key:"quality1",path:["lte","pair"] }) }
+        }
+        if workflow.needs_gsm(e.task) { list.push(Setting { key:"power0",path:["gsm"] }) }
+        list.push(Setting { key:"speed",path:["advanced"],kind:2 })
+    } else if mode == workflow.FREQUENCIES {
+        for key in ["bw0","bw1"] { list.push(Setting { key:key.clone(),path:["bw","bands"],kind:2 }) }
+    } else {
+        for key in ["power","quality"] { list.push(Setting { key:key.clone(),path:["zones","signal"] }) }
+    }
+    if (mode == workflow.COVERAGE || mode == workflow.ZONES) && e.needs_lte() {
+        list.push(Setting { key:"tolerance",path:["sync"],kind:3 })
+    }
+    for field in move list {
+        if measure.editor_issue(e.fields.value(field.key),field.kind) != 0 { return .Some(move field) }
+    }
+    if mode == workflow.ZONES && e.empty && e.custom && (try e.operators()) is .Err(_) {
+        return .Some(Setting { key:"operators",path:["zones"] })
+    }
+    .None
+}
+
+fn Desk.focus_invalid(mut s:Desk,mut cmds:ui.Cmds<Msg>) {
+    let .Some(field) = s.active.e.invalid_setting() else { return }
+    if field.key == "speed" { s.active.e.advanced = true }
+    if s.page != FILES || (field.key != "size" && field.key != "radius") { s.navigate(SETTINGS) }
+    let page = ui.key("app").child("main").child("page-${s.page}")
+    let id = page
+    for parent in field.path { id = id.child(parent) }
+    id = id.child("field-${field.key}").child(field.key)
+    s.reveal = .Some(RevealSetting { page,id })
+    cmds.focus(id)
+}
+
+// The desktop shell cannot focus a field outside the presented scroll
+// viewport. Wait for the newly opened form, then move its own scroll only.
+// Measure the view, as font size and the height of the warning can vary.
+struct RevealSetting { page:ui.Id,id:ui.Id,attempts:u8 = 0 }
+
+fn Desk.reveal_invalid(mut s:Desk,mut scene:ui.Scene<Msg>) -> Option<ui.Id> {
+    let .Some(request) = s.reveal.take() else { return .None }
+    if s.error == "" || request.attempts >= 3 { return .None }
+    request.attempts += 1
+    let field = request.id
+    let page = request.page
+    if scene.rect_of(field) is .Some(f) && scene.rect_of(page) is .Some(viewport)
+            && scene.scroll_range_of(page) is .Some(range) {
+        if f.y < viewport.y+36.0 || f.y+f.h+32.0 > viewport.y+viewport.h {
+            let delta = f.y + (f.h-viewport.h)*0.5
+            if scene.eph.scroll_by(page,delta,range.most,scene.now_ns) {
+                scene.invalidate()
+                s.reveal = .Some(move request)
+                return .None
+            }
+        }
+        if scene.focused() != field { return .Some(field) }
+    } else { s.reveal = .Some(move request) }
+    .None
+}
+
+fn Desk.focus_after_draw(mut s:Desk,mut r:ui.app.Runner<u8,Msg>) needs { ui.WindowHost } {
+    if s.reveal is .None { return }
+    let .Some(index) = r.find_slot(0) else { return }
+    let .Some(slot) = r.take_slot(index) else { return }
+    let focus = s.reveal_invalid(mut slot.session.scene)
+    r.restore_slot(index,move slot)
+    if focus is .Some(id) { let _ = r.send(mut s,0,.FocusSetting(id),update) }
+    if s.reveal is .Some(_) || focus is .Some(_) {
+        r.invalidate_all()
+        r.wake_now()
+    }
+}

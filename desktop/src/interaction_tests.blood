@@ -164,7 +164,11 @@ fn run_wizard(task:u8,files:str,dir:str,shots:str)
     assert s.checked && s.page == REVIEW
     if task == workflow.STATIONS {
         assert if s.active.checked is .Some(v) { v.report.blocked is .Some(_) } else { false }
-        s.edit(.Field("radius"),"100")
+        activate(mut s,footer_key("inputs"))
+        assert s.page == FILES
+        let input_id = page_key(FILES).child("radius").child("field-radius").child("radius")
+        replace_number(mut s,input_id,"100")
+        assert s.active.e.fields.value("radius") == "100"
         activate(mut s,footer_key("review"))
         drain(mut s)
         assert s.checked && !s.accepted
@@ -321,4 +325,63 @@ test "changed headings prompt for a fresh review without an automatic retry loop
             assert s.page == REVIEW && s.checked && s.error == ""
         } }?
     }
+}
+
+fn replace_number(mut s:Desk,id:ui.Id,value:str) {
+    let scene = ui.Scene.open<Msg>(2048,990.0,640.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},test_draw)
+    scene.input_with(mut s,.Focus { id },test_draw,test_on)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},test_draw)
+    assert scene.focused() == id
+    scene.input_with(mut s,.Key { key:.Char { ch:'a' },mods:ui.Mods { cmd:true } },test_draw,test_on)
+    scene.input_with(mut s,.Commit { text:value.clone() },test_draw,test_on)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},test_draw)
+}
+
+test "invalid numeric fields focus the right form, including hidden speed and old radio limits" {
+    let s = Desk { page:FILES }
+    s.active.e.sources.push(Source { path:"demo.csv" })
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.open<Msg>(2048,990.0,640.0)
+    let route = page_key(FILES).child("geometry").child("size").child("value").child("field-size").child("size")
+    replace_number(mut s,route,"0")
+    assert s.active.e.fields.value("size") == "0"
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},test_draw)
+    scene.input_with(mut s,.Activate { id:footer_key("review") },test_draw,test_on)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},test_draw)
+    assert s.error != "" && s.page == FILES && scene.focused() == route && s.busy is .None
+    s.edit(.Field("size"),"100")
+    s.edit(.Field("speed"),"-1")
+    assert !s.active.e.advanced
+    scene.invalidate()
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},test_draw)
+    assert s.page == FILES
+    assert if s.active.e.invalid_setting() is .Some(field) { field.key == "speed" } else { false }
+    assert (try s.active.e.configure()) is .Err(_)
+    scene.input_with(mut s,.Activate { id:footer_key("review") },test_draw,test_on)
+    assert s.error != ""
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},test_draw)
+    let speed = page_key(SETTINGS).child("advanced").child("field-speed").child("speed")
+    assert s.error != ""
+    assert s.page == SETTINGS
+    assert s.active.e.advanced
+    for _ in 0..4 {
+        if s.reveal_invalid(mut scene) is .Some(id) {
+            ui.dispatch_with(mut scene,mut s,.FocusSetting(id),test_draw,test_on)
+        }
+        let _ = scene.step_with(s,mut sh,ui.OutlineText {},test_draw)
+    }
+    assert scene.focused() == speed
+    assert scene.scroll_of(page_key(SETTINGS)) > 0.0
+    assert if scene.rect_of(speed) is .Some(rect) { rect.y > 0.0 && rect.y+rect.h < 580.0 } else { false }
+    s.edit(.Field("speed"),"")
+    s.edit(.Field("power3"),"--100")
+    assert s.active.e.invalid_setting() is .None
+    s.active.e.tech = measure.NSA
+    assert if s.active.e.invalid_setting() is .Some(field) { field.key == "power3" } else { false }
+    s.active.e.task = workflow.FREQUENCIES
+    assert s.active.e.invalid_setting() is .None
+    s.edit(.Field("bw1"),"-2")
+    assert if s.active.e.invalid_setting() is .Some(field) { field.key == "bw1" } else { false }
 }

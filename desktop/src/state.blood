@@ -75,6 +75,7 @@ struct Desk {
     page:u8 = 0, parents:Vec<u8> = [], dark:bool = false, compact:bool = false,
     art:Vec<ui.ImageId> = [], preset:Option<Preset> = .None, preset_file:str = "",
     resources:str = "", credits:Vec<str> = [], logs:Vec<str> = [], error:str = "", failed:Option<Role> = .None, notice:str = "", notice_until:u64 = 0,
+    reveal:Option<RevealSetting> = .None,
     rule:Option<measure.Rule> = .None, rule_path:str = "",
     closing:bool = false, quit:bool = false, requested:Option<Intent> = .None,
     next:Option<Job> = .None, busy:Option<Busy> = .None, cancel:bool = false,
@@ -91,6 +92,7 @@ fn Desk.log(mut s:Desk,text:str) {
 fn Desk.flash(mut s:Desk,text:str) { s.notice = text.clone()
     s.notice_until = s.clock+3500000000 }
 fn Desk.clear_error(mut s:Desk) {
+    s.reveal = .None
     s.error = ""
     s.failed = .None
 }

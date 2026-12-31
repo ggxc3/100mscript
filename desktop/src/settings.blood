@@ -137,6 +137,14 @@ fn extra_limits(mut v:ui.View<Msg>,p:Palette,e:Editor) {
         }
     }
 }
+fn station_radius(mut v:ui.View<Msg>,p:Palette,e:Editor) {
+    let b = panel(mut v,p)
+    v.col("radius",b) { mut v =>
+        field(mut v,p,e.fields,"radius","Polomer stanovišťa (m)","1,5",1)
+        note(mut v,p,"Stred je priemer polôh v súbore. Započítajú sa aj body presne na hranici.")
+    }
+}
+
 fn settings_page(mut v:ui.View<Msg>,s:Desk,p:Palette) {
     let e = s.active.e
     let m = e.mode()
@@ -145,13 +153,7 @@ fn settings_page(mut v:ui.View<Msg>,s:Desk,p:Palette) {
         else { "Upravte minimá podľa metodiky. Rovnosť s prahom stačí." }
     title(mut v,p,"Nastavenia · ${e.name()}",text)
     if m <= workflow.COVERAGE { geometry(mut v,p,e) }
-    if m == workflow.STATIONS {
-        let b = panel(mut v,p)
-        v.col("radius",b) { mut v =>
-            field(mut v,p,e.fields,"radius","Polomer stanovišťa (m)","1,5",1)
-            note(mut v,p,"Stred je priemer polôh v súbore. Započítajú sa aj body presne na hranici.")
-        }
-    }
+    if m == workflow.STATIONS { station_radius(mut v,p,e) }
     if m == workflow.FREQUENCIES {
         let b = panel(mut v,p)
         v.col("bw",b) { mut v =>

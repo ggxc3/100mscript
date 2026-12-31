@@ -63,6 +63,7 @@ fn run(mut s:Desk,shot:str,jobs:std.sync.Channel<Job>,out:std.sync.Channel<Compl
         }
         if !headless && s.file_events(mut r) { r.invalidate_all()
             r.wake_now() }
+        s.focus_after_draw(mut r)
         let now = std.sys.Clock.now()
         if s.busy.take() is .Some(job) {
             if s.next is .Some(_) { job.start = now }

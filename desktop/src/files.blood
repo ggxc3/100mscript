@@ -221,6 +221,9 @@ fn file_page(mut v:ui.View<Msg>,s:Desk,p:Palette) {
     }
     title(mut v,p,a,b)
     if e.coverage() { technology(mut v,p,e) }
+    // The radius can be the reason no samples pass the first inspection.
+    // Keep it editable before the user has a review or a result.
+    if e.mode() == workflow.STATIONS { station_radius(mut v,p,e) }
     for role in e.parts() {
         source_panel(mut v,s,p,role)
         if role == .Main && e.task == workflow.ZONES {
@@ -238,6 +241,7 @@ fn file_page(mut v:ui.View<Msg>,s:Desk,p:Palette) {
             if e.mobile { note(mut v,p,"Porovnáme 5G s LTE podľa času a kódov siete. Zo SQC sa použijú oba záznamy.") }
         }
     }
+    if e.mode() <= workflow.COVERAGE && e.sources.len() > 0 { geometry(mut v,p,e) }
     options_bar(mut v,s,p)
     note(mut v,p,"Súbory môžete aj presunúť do príslušného poľa.")
 }

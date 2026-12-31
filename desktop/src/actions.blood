@@ -20,6 +20,7 @@ enum Text {
 }
 enum Msg {
     Report(ReportAction)
+    FocusSetting(ui.Id)
     LeaveInput
     Chart(MapEvent)
     Tick
@@ -260,7 +261,7 @@ fn Desk.handle(mut s:Desk,move msg:Msg) fails { measure.Problem } {
         return
     }
     match move msg {
-        .Tick | .Cancel | .Pick(_) | .LeaveInput => {},
+        .Tick | .Cancel | .Pick(_) | .LeaveInput | .FocusSetting(_) => {},
         .Dismiss => { s.clear_error()
             s.collisions.clear()
             s.notice = "" },
@@ -454,9 +455,15 @@ fn Desk.handle(mut s:Desk,move msg:Msg) fails { measure.Problem } {
 }
 
 fn update(mut s:Desk,move msg:Msg,mut cmds:ui.Cmds<Msg>) {
+    if msg is .FocusSetting(id) { cmds.focus(id)
+        return }
     let find = msg is .Chart(.FindPlace)
     let leave = msg is .LeaveInput
-    s.handle(move msg) catch { e => s.problem(e.message) }
+    let submit = msg is .Review || msg is .Start || msg is .Accept || msg is .Continue
+    s.handle(move msg) catch { e => {
+        if submit && s.active.e.missing() is .None { s.focus_invalid(mut cmds) }
+        s.problem(e.message)
+    } }
     if leave || (find && s.active.viewer.place_error == "") { cmds.focus(ui.Id.none()) }
     if s.quit { cmds.quit() }
 }
