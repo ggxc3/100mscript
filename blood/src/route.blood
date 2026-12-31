@@ -6,11 +6,6 @@ namespace measure
 const TOL: f64 = 75.0
 const MAX_SAMPLES: u64 = 2000
 
-@derive(Copy, std.Default)
-pub struct RoutePoint { x: f64, y: f64, time: i64, source: u64, distance: f64, id: i64 }
-@derive(Copy, std.Default)
-pub struct Knot { id: i64, x: f64, y: f64 }
-
 @derive(Copy)
 struct Vertex { row: u64, x: f64, y: f64, d: f64 }
 @derive(Copy)
@@ -326,38 +321,43 @@ fn position_tracks(tracks: [Track], size: f64, coverage: bool, mut places: [Plac
     }
     true
 }
-fn boundaries(a: Vertex, b: Vertex, size: f64, mut knots: Map<i64, Knot>) -> bool {
-    if a.d == b.d { return true }
+fn boundaries(a: Vertex, b: Vertex, size: f64, mut knots: Map<CellKey,MapXY>) fails { Problem } {
+    if a.d == b.d { return }
     let low = segment(std.f64.min(a.d, b.d), size)
     let high = segment(std.f64.max(a.d, b.d), size)
-    if high == std.i64.MAX || high - low > 10000000 { return false }
-    for n in (low + 1)..=high {
-
-        if knots.contains(n) { continue }
-        let z = lerp(a, b, std.f64.clamp((n.to_f64() * size - a.d) / (b.d - a.d), 0.0, 1.0))
-        knots.insert(n, Knot { id: n, x: z.x, y: z.y })
+    require(high != std.i64.MAX && high-low <= 10000000,"Priveľa úsekov medzi bodmi. Skontroluj GPS a veľkosť úseku.")?
+    for n in (low+1)..=high {
+        let key = CellKey { x:n,y:0 }
+        if knots.contains(key) { continue }
+        let z = lerp(a,b,std.f64.clamp((n.to_f64()*size-a.d)/(b.d-a.d),0.0,1.0))
+        knots.insert(key,MapXY { x:z.x,y:z.y })
     }
-    true
 }
+
 // Reserve once per acquisition. Repeated geometric growth of interleaved
 // tracks can strand several large allocations in WASM's linear heap.
-fn build_tracks(rows: [RoutePoint], sources: u64, coverage: bool) -> Vec<Track> needs { GeoMath } {
+fn build_tracks(ds: Dataset,c: Config,coverage: bool) -> Vec<Track> needs { GeoMath } {
+    let sources = ds.table.schemas.len()
+    let source_track = Vec.with_capacity<u64>(sources)
+    for i in 0..sources { source_track.push(track_index(c,i)) }
     let lengths = Vec.filled(sources,0u64)
-    for r in rows { lengths[r.source] = lengths[r.source]+1 }
+    for s in ds.samples { lengths[source_track[ds.table.rows[s.index].source]] += 1 }
     let indices = Vec.filled(sources,std.u64.MAX)
     let tracks = Vec.new<Track>()
-    for i in 0..rows.len() {
-
-        let point = rows[i]
-        let index = indices[point.source]
+    for i in 0..ds.samples.len() {
+        let point = ds.samples[i]
+        let source = source_track[ds.table.rows[point.index].source]
+        let index = indices[source]
         if index == std.u64.MAX {
             index = tracks.len()
-            indices[point.source] = index
-            let length = lengths[point.source]
-            tracks.push(Track { start: point.time, vertices: Vec.with_capacity<Vertex>(length),
-                                samples: Vec.with_capacity<Vertex>(std.num.min(length,MAX_SAMPLES)) })
+            indices[source] = index
+            let length = lengths[source]
+            let ms = ds.table.rows[point.index].time
+            let start = if ms == std.i64.MIN { std.i64.MAX } else { ms }
+            tracks.push(Track { start, vertices:Vec.with_capacity<Vertex>(length),
+                                samples:Vec.with_capacity<Vertex>(std.num.min(length,MAX_SAMPLES)) })
         }
-        let v = Vertex { row: i, x: point.x, y: point.y, d: 0.0 }
+        let v = Vertex { row:i, x:point.xy.x, y:point.xy.y, d:0.0 }
         let n = tracks[index].vertices.len()
         if n != 0 {
             let previous = tracks[index].vertices[n - 1]
@@ -388,60 +388,65 @@ fn build_tracks(rows: [RoutePoint], sources: u64, coverage: bool) -> Vec<Track> 
     tracks
 }
 
-// A positive result is the required number of knots. If the caller's
-// estimate was too small it may retry with exactly that much space.
-pub fn route(mut rows: [RoutePoint], size: f64, coverage: u8, fill: u8, mut output: [Knot], mut routes: [i64], mut count: u64) -> i64 needs { GeoMath } {
-    if rows.len() == 0 { count = 0
-        return 0
-    }
-    let tracks = build_tracks(rows,routes.len(),coverage != 0)
-    if tracks.len() == 0 { return -3 }
-    let places = Vec.filled(tracks.len(), Placement {})
+// Track vertices remember sample indices. Assign in place and fill the
+// dataset's cell map directly, with no second array of projected fixes or
+// retry based on a guessed number of route boundaries.
+fn Dataset.assign(mut ds: Dataset, c: Config) -> Vec<u64> needs { GeoMath } fails { Problem } {
+    if ds.samples.len() == 0 { return [] }
+    let size = c.zone_size_m
+    let coverage = task_of(c) == JOB_COVERAGE
+    let tracks = build_tracks(ds,c,coverage)
+    let places = Vec.filled(tracks.len(),Placement {})
     let starts = Vec.new<i64>()
-    if !position_tracks(tracks, size, coverage != 0, mut places, mut starts) { return -1 }
-    count = starts.len()
-    for i in 0..starts.len() { routes[i] = starts[i] }
-    let knots = Map.new<i64, Knot>()
-    let stitch = tracks.len() > 1 && fill != 0 && coverage == 0
-    let all = Vec.with_capacity<Vertex>(if stitch { rows.len() } else { 0 })
+    require(position_tracks(tracks,size,coverage,mut places,mut starts),"Neplatná dĺžka trasy.")?
+    let stitch = tracks.len() > 1 && c.include_empty_zones && !coverage
+    let all = Vec.with_capacity<Vertex>(if stitch { ds.samples.len() } else { 0 })
     for i in 0..tracks.len() {
         let p = places[i]
-        let id = segment(p.offset, size)
-        if p.offset == 0.0 || (starts.contains(id) && std.f64.abs(p.offset - id.to_f64() * size) <= EPS) {
-            let v = endpoint(tracks[i], p.reverse)
-            if !knots.contains(id) { knots.insert(id, Knot { id, x: v.x, y: v.y }) }
+        let id = segment(p.offset,size)
+        if p.offset == 0.0 || (starts.contains(id) && std.f64.abs(p.offset-id.to_f64()*size) <= EPS) {
+            let v = endpoint(tracks[i],p.reverse)
+            let _ = ds.points.ensure(CellKey { x:id,y:0 },MapXY { x:v.x,y:v.y })
         }
         let previous = Option<Vertex>.None
         for v in tracks[i].vertices {
-
-            let d = global_d(tracks[i], p, v.d)
+            let d = global_d(tracks[i],p,v.d)
             let now = Vertex { d, ..v }
-            if previous is .Some(a) {
-                if !boundaries(a, now, size, mut knots) { return -2 }
-            }
+            if previous is .Some(a) { boundaries(a,now,size,mut ds.points)? }
             if stitch { all.push(now) }
             previous = .Some(now)
-            rows[v.row].distance = d
-            rows[v.row].id = segment(d, size)
+            ds.samples[v.row].distance = d
+            ds.samples[v.row].cell = CellKey { x:segment(d,size),y:0 }
         }
     }
-    all.sort_unstable_by { a, b => vertex_order(a, b) }
-    for i in 1..all.len() {
-
-        if !boundaries(all[i - 1], all[i], size, mut knots) { return -2 }
-    }
+    all.sort_unstable_by { a,b => vertex_order(a,b) }
+    for i in 1..all.len() { boundaries(all[i-1],all[i],size,mut ds.points)? }
     for t in tracks {
         for v in t.vertices {
-
-            let id = rows[v.row].id
-            if !knots.contains(id) { knots.insert(id, Knot { id, x: v.x, y: v.y }) }
+            let _ = ds.points.ensure(ds.samples[v.row].cell,MapXY { x:v.x,y:v.y })
         }
     }
-    if output.len() >= knots.len() {
-        let data = knots.values_view()
-        for i in 0..data.len() { output[i] = data[i] }
+    let result = Vec.with_capacity<u64>(starts.len())
+    for id in starts { result.push(id.to_u64()) }
+    result
+}
+
+test "a long track emits all segment boundaries without losing the source row or retrying" {
+    provide { GeoMath } {
+        let ds = Dataset.default()
+        ds.table.schemas.push(Schema.default())
+        for i in 0..2 {
+            ds.table.rows.push(record("a",[1u32],0,i+3,i.to_i64()))
+            ds.samples.push(Sample { index:i,datum:i,cell:CellKey.default(),power:-90.0,quality:20.0,
+                xy:MapXY { x:i.to_f64()*66000.5,y:1.0 } })
+        }
+        let _ = ds.assign(Config { zone_mode:"segments",zone_size_m:1.0 })?
+        assert ds.points.len() == 66001
+        assert ds.samples[1].distance == 66000.5 && ds.samples[1].cell.x == 66000
+        assert ds.table.rows[ds.samples[1].index].original == 4
+        let last = ds.points.get(CellKey { x:66000,y:0 }) ?? MapXY.default()
+        assert std.f64.abs(last.x-66000.0) < 0.000001 && last.y == 1.0
     }
-    knots.len().to_i64()
 }
 
 test "a short diversion cannot hide behind a long shared route" {

@@ -21,39 +21,6 @@ fn projected(p: Krovak, xy: MapXY) -> MapXY needs { GeoMath } {
     MapXY { x,y }
 }
 
-fn Dataset.assign(mut ds: Dataset, c: Config) -> Vec<u64> needs { GeoMath } fails { Problem } {
-    let rows = Vec.with_capacity<RoutePoint>(ds.samples.len())
-    let sources = 0u64
-    for s in ds.samples {
-        let source = track_index(c,ds.table.rows[s.index].source)
-        let ms = ds.table.rows[s.index].time
-        sources = std.num.max(sources,source+1)
-        rows.push(RoutePoint { x:s.xy.x, y:s.xy.y, time:if ms == std.i64.MIN { std.i64.MAX } else { ms },
-            source, distance:0.0, id:0 })
-    }
-    let starts = Vec.filled(sources,0i64)
-    let count = 0u64
-    let knots = Vec.filled(std.num.min(65536u64,std.num.max(256u64,rows.len())),Knot.default())
-    loop {
-        let n = route(mut rows,c.zone_size_m,yes(task_of(c) == JOB_COVERAGE),yes(c.include_empty_zones),
-            mut knots,mut starts,mut count)
-        require(n != -1,"Neplatná dĺžka trasy.")?
-        require(n >= 0,"Priveľa úsekov medzi bodmi. Skontroluj GPS a veľkosť úseku.")?
-        if n.to_u64() <= knots.len() { knots.truncate(n.to_u64())
-            break }
-        knots = Vec.filled(n.to_u64(),Knot.default())
-    }
-    for i in 0..rows.len() {
-        ds.samples[i].cell = CellKey { x:rows[i].id,y:0 }
-        ds.samples[i].distance = rows[i].distance
-    }
-    ds.points.reserve(knots.len())
-    for k in knots { ds.points.insert(CellKey { x:k.id,y:0 },MapXY { x:k.x,y:k.y }) }
-    let result = Vec.new<u64>()
-    for i in 0..count { result.push(starts[i].to_u64()) }
-    result
-}
-
 fn Dataset.cut(mut ds: Dataset, c: Config, cuts: [Interval], mut out: Summary) {
     if cuts.len() == 0 { return }
     let before = ds.samples.len()

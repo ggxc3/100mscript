@@ -16,7 +16,7 @@ fn frequencies(ds:Dataset,c:Config,mut out:Summary) -> Spectrum needs { Files } 
         batch.push(ChannelRow { x:s.cell.x,y:s.cell.y,
             mcc:names.id(r.raw(m[4])),mnc:names.id(r.raw(m[5])),pci:names.id(r.raw(m[3])),
             tech:yes(c.frequency_inputs[r.source].technology == "lte").to_u32(),
-            hz:number(r.raw(m[2])),power:s.power,index:i,count:0,other_at:0 })
+            hz:number(r.raw(m[2])),power:s.power,index:s.index,count:0,other_at:0 })
         if batch.len() == 4096 || i+1 == ds.samples.len() {
             let base = i+1-batch.len()
             if base > 0 && 8*base/ds.samples.len() != 8*(base-4096)/ds.samples.len() {
@@ -75,7 +75,7 @@ fn channel_layout(t:Table,c:Config,tech:u32) -> ChannelLayout fails { Problem } 
     ChannelLayout { names,indices }
 }
 
-fn save_frequencies(ds:Dataset,c:Config,rules:[Rule],mut out:Summary,mut map:Collector) -> Vec<Vec<u8>>
+fn save_frequencies(move ds:Dataset,c:Config,rules:[Rule],mut out:Summary,mut map:Collector) -> Vec<Vec<u8>>
         needs { Files,GeoMath } fails { Problem } {
     let compiled = Vec.new<Rules>()
     let sources = Vec.new<str>()
@@ -85,6 +85,9 @@ fn save_frequencies(ds:Dataset,c:Config,rules:[Rule],mut out:Summary,mut map:Col
         sources.push(if map.active && path.starts_with("in/") { std.path.file_name(path) ?? path.clone() } else { path.clone() })
     }
     let spectrum = frequencies(ds,c,mut out)
+    // Winners carry the original table index and cell. Release the full
+    // set of projected measurements before allocating both CSVs and maps.
+    ds.samples = []
     let projection = CellProjection.new(ds)
     let files = Vec.new<Vec<u8>>()
     let j = 0u64
@@ -105,14 +108,14 @@ fn save_frequencies(ds:Dataset,c:Config,rules:[Rule],mut out:Summary,mut map:Col
         while j < spectrum.rows.len() && spectrum.rows[j].tech == tech {
             let v = spectrum.rows[j]
             j += 1
-            let s = ds.samples[v.index]
-            let .Some(r) = ds.table.rows.get_view(s.index) else { continue }
-            if current != .Some(s.cell) {
-                current = .Some(s.cell)
-                let slot = ds.points.index_of(s.cell) ?? fail Problem { message:"Chýba poloha zóny." }
+            let cell = CellKey { x:v.x,y:v.y }
+            let .Some(r) = ds.table.rows.get_view(v.index) else { continue }
+            if current != .Some(cell) {
+                current = .Some(cell)
+                let slot = ds.points.index_of(cell) ?? fail Problem { message:"Chýba poloha zóny." }
                 xy = ds.points.values_view()[slot]
                 let (x,y) = projection.at(slot,xy.x,xy.y)
-                label = s.cell.label(c)
+                label = cell.label(c)
                 lat = coord_text(y)
                 lon = coord_text(x)
             }
@@ -121,7 +124,7 @@ fn save_frequencies(ds:Dataset,c:Config,rules:[Rule],mut out:Summary,mut map:Col
             channel_totals([status],mut totals)
             if map.active {
                 let id = map.layer_id(spectrum.names.name(v.mcc),spectrum.names.name(v.mnc),name)
-                map.layers[id].channel(s.cell,xy,ds.heading(s.index),Channel { hz:v.hz,power:v.power,samples:v.count,
+                map.layers[id].channel(cell,xy,ds.heading(v.index),Channel { hz:v.hz,power:v.power,samples:v.count,
                     matching:status != 0,matching_bw:status == 2 })
             }
             let other = ""
@@ -144,7 +147,7 @@ fn finish_legacy(move data:Legacy,p:Plan,mut map:Collector) -> (Summary,Vec<Vec<
         needs { Files,GeoMath } fails { Problem } {
     if map.active { data.ds.orient_map(p.config,p.cuts)? }
     if p.flow.frequency != 0 {
-        let files = save_frequencies(data.ds,p.config,data.rules,mut data.summary,mut map)?
+        let files = save_frequencies(move data.ds,p.config,data.rules,mut data.summary,mut map)?
         data.summary.frequency_5g_file = p.dest[0].clone()
         data.summary.frequency_lte_file = p.dest[1].clone()
         return (data.summary,files)
