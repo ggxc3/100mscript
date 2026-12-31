@@ -52,8 +52,13 @@ def render(path, prefix):
 
 
 def verify(before, after):
-    names = {p.name for p in before.iterdir()}
-    if names != {p.name for p in after.iterdir()}:
+    # The new per-tab update dialog has no counterpart in the old release.
+    # Its three states are validated in the browser integration test itself.
+    def comparable(folder):
+        return {p.name for p in folder.iterdir() if not (p.is_dir() and p.name == "updates")}
+
+    names = comparable(before)
+    if names != comparable(after):
         raise SystemExit("Different screenshots or downloads")
     counts = Counter(Path(name).suffix for name in names)
     if not all(counts[ext] for ext in (".pdf", ".csv", ".xlsx", ".png")):

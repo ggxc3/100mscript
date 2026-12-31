@@ -9,6 +9,7 @@
     "test:browser": "node --test tests/browser.mjs",
     "test:blood": "node bench/filters.mjs && node bench/panel.mjs && node bench/navigation.mjs && node bench/spatial.mjs --all && node bench/documents.mjs",
     "bench": "node bench/compare.mjs",
+    "bench:map-cache": "node bench/map-cache.mjs",
     "bench:blood": "node bench/blood.mjs",
     "bench:blood-map": "node bench/blood-ui.mjs"
   },

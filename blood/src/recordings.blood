@@ -43,7 +43,20 @@ fn sqc_catalog(path: str) -> Vec<Schema> needs { Files, GeoMath } fails { Proble
     list
 }
 
-fn parse_sqc(path: str, tech: u8, source: u64, preview: bool, mut rows: Vec<Row>,mut progress:FileProgress) -> Schema
+// Validations and exports keep editable records. The map can consume the
+// very same fields in place without retaining two allocations per sample.
+trait RowSink {
+    fn plan(mut out:Self, count:u64) from {}
+    fn accept(mut out:Self, data:[u8], ends:[u32], source:u64, line:u64, time:i64) from {}
+}
+impl RowSink for Vec<Row> {
+    fn plan(mut out:Vec<Row>,count:u64) { out.reserve(count) }
+    fn accept(mut out:Vec<Row>,data:[u8],ends:[u32],source:u64,line:u64,time:i64) {
+        out.push(record(data,ends,source,line,time))
+    }
+}
+
+fn parse_sqc<S:RowSink>(path: str, tech: u8, source: u64, preview: bool, mut rows: S,mut progress:FileProgress) -> Schema
     needs { Files, GeoMath } fails { Problem } {
     require(tech != GSM,"SQC sa dá načítať pre LTE a 5G NR. Pre GSM vyberte samostatné meranie CSV.")?
     let device = if tech == LTE { LTE_DEVICE } else { NR_DEVICE }
@@ -79,7 +92,7 @@ fn parse_sqc(path: str, tech: u8, source: u64, preview: bool, mut rows: Vec<Row>
                 (when-second*1000).to_u16(),mut data,mut ends)
             require(count > 0,"Neúplný riadok výstupu SQC.")?
             line += 1
-            rows.push(record(data[..ends[count-1].to_u64()],ends[..count],source,line,when))
+            RowSink.accept(mut rows,data[..ends[count-1].to_u64()],ends[..count],source,line,when)
         }
     }
     if line == 0 {
@@ -89,7 +102,7 @@ fn parse_sqc(path: str, tech: u8, source: u64, preview: bool, mut rows: Vec<Row>
     schema
 }
 
-fn source_rows(path: str, encoding: u8, tech: u8, source: u64, preview: bool, mut rows: Vec<Row>,mut progress:FileProgress) -> Schema
+fn source_rows<S:RowSink>(path: str, encoding: u8, tech: u8, source: u64, preview: bool, mut rows: S,mut progress:FileProgress) -> Schema
     needs { Files, GeoMath } fails { Problem } {
     try {
         if is_sqc(path) { parse_sqc(path,tech,source,preview,mut rows,mut progress)? }

@@ -1,7 +1,17 @@
 Package {
     name: "measure"
     caps: [.Fs]
-    deps: [Dep { name: "cartography" }, Dep { name: "workflow" }, Dep { name: "zip", source: .Blood }, Dep { name: "xml", source: .Blood }, Dep { name: "csv", source: .Blood }, Dep { name: "text.font", source: .Blood }, Dep { name: "time", source: .Blood, caps: [.Fs] }, Dep { name: "image", source: .Blood }]
+    deps: [
+        Dep { name: "cartography" },
+        Dep { name: "workflow" },
+        Dep { name: "zip", source: .Blood },
+        Dep { name: "xml", source: .Blood },
+        Dep { name: "csv", source: .Blood },
+        Dep { name: "text.font", source: .Blood },
+        Dep { name: "time", source: .Blood, caps: [.Fs] },
+        Dep { name: "image", source: .Blood },
+        Dep { name: "cache", source: .Blood }
+    ]
     ffi: Ffi {
         symbols: ["__sincos_stret", "sin", "cos", "tan", "asin", "atan", "atan2", "pow", "log10",
                   "hypot", "hypotf", "fmod", "sinh", "cosh", "asinh", "atanh"]

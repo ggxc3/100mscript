@@ -72,7 +72,7 @@ fn display_date(raw: [u8]) -> Option<str> {
     .Some("${two_digits(c.day.to_i64())}.${two_digits(c.month.to_i64())}.${c.year}")
 }
 
-fn CsvState.parse(mut s: CsvState, block: [u8], preview: bool, mut rows: Vec<Row>) {
+fn CsvState.parse<S:RowSink>(mut s: CsvState, block: [u8], preview: bool, mut rows: S) {
     let at = 0u64
     while at < block.len() {
         let b = InputBatch.default()
@@ -89,7 +89,7 @@ fn CsvState.parse(mut s: CsvState, block: [u8], preview: bool, mut rows: Vec<Row
                     s.sample_date = display_date(field(raw,[],ends,s.date))
                     if s.sample_date is .Some(_) { break }
                 } else {
-                    rows.push(record(raw,ends,s.source,s.line+v.line,std.i64.MIN))
+                    RowSink.accept(mut rows,raw,ends,s.source,s.line+v.line,std.i64.MIN)
                 }
                 pos = v.bytes
                 from = v.fields
@@ -102,7 +102,7 @@ fn CsvState.parse(mut s: CsvState, block: [u8], preview: bool, mut rows: Vec<Row
     }
 }
 
-fn parse_csv(path: str, encoding: u8, source: u64, preview: bool, mut rows: Vec<Row>,mut progress:FileProgress) -> Schema
+fn parse_csv<S:RowSink>(path: str, encoding: u8, source: u64, preview: bool, mut rows: S,mut progress:FileProgress) -> Schema
     needs { Files } fails { Problem } {
     let size = Files.size(path)?
     let first = line_block(path,0,size,preview)?
@@ -135,7 +135,7 @@ fn parse_csv(path: str, encoding: u8, source: u64, preview: bool, mut rows: Vec<
         }
     } else {
         let lines = std.bytes.count_byte(text[info.next..],10)
-        rows.reserve(std.num.min(1000000u64,size.saturating_mul(lines)/offset))
+        RowSink.plan(mut rows,std.num.min(1000000u64,size.saturating_mul(lines)/offset))
     }
     s.parse(text[info.next..],preview,mut rows)
     while !preview && offset < size {

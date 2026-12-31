@@ -6,7 +6,7 @@ import { root, temp, config, sample, protocol, syntheticRules } from '../tests/f
 
 const file = (name) => join(temp, name)
 const env = process.env
-function generateCsv(nr, csvSize) {
+export function generateCsv(nr, csvSize) {
   const name = nr ? 'meranie_5g.csv' : 'meranie_lte.csv'
   const head = readFileSync(join(root, 'examples', name), 'utf8').split(/\r?\n/)[0]
   const pad = (i) => String(i).padStart(2, '0')

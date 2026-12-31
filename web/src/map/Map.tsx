@@ -1,5 +1,5 @@
 import { UpdateButton } from '../update'
-import { useEffect, useMemo, useRef } from 'preact/hooks'
+import { useLayoutEffect, useMemo, useRef } from 'preact/hooks'
 import {
   ArrowLeft,
   Check,
@@ -357,7 +357,7 @@ export function MapPage() {
   const c = useMemo(() => new MapController(state), [state])
   const m = c.m
   const ref = useRef<HTMLCanvasElement>(null)
-  useEffect(() => c.connect(ref.current!), [c])
+  useLayoutEffect(() => c.connect(ref.current!), [c])
   const side = () => {
     c.collapsed = !c.collapsed
     ui.refresh()

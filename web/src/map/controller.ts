@@ -81,10 +81,13 @@ export class MapController {
       const rect = el.getBoundingClientRect()
       if (rect.width < 5 || rect.height < 5) return
       const factor = Math.min(2.5, devicePixelRatio || 1)
+      const width = Math.round(rect.width * factor)
+      const height = Math.round(rect.height * factor)
+      if (rect.width === this.w && rect.height === this.h && el.width === width && el.height === height) return
       this.w = rect.width
       this.h = rect.height
-      el.width = Math.round(this.w * factor)
-      el.height = Math.round(this.h * factor)
+      el.width = width
+      el.height = height
       const v = this.view
       if (v && (!this.steered || this.scene)) {
         this.set({ ...v, width: this.w, height: this.h }, false, this.m.manualView)
@@ -93,6 +96,9 @@ export class MapController {
     if (this.cut) this.m.stage = 'raw'
     this.observer = new ResizeObserver(resize)
     this.observer.observe(el)
+    // Size and start the first frame in the mount pass. Waiting for the
+    // observer also delays a fully cached view by one or two screen refreshes.
+    resize()
     this.keyEvents(true)
     void tunnels()
       .then((t) => {
@@ -163,9 +169,16 @@ export class MapController {
       const scene = await m.scene(v, ui.dark, stage === 'raw' ? undefined : m.active, stage)
       if (!this.mounted || id !== this.ticket) return
       this.scene = scene
-      this.draw()
-      ui.refresh()
+      // Most repeat visits have the whole background in memory. Give it
+      // one frame, then show the measurements first on slower connections.
+      const preview = requestAnimationFrame(() => {
+        if (this.mounted && id === this.ticket && this.busy) {
+          this.draw()
+          ui.refresh()
+        }
+      })
       const base = await bg
+      cancelAnimationFrame(preview)
       if (!this.mounted || id !== this.ticket) return
       this.busy = false
       this.base = base

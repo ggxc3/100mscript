@@ -23,21 +23,17 @@ pub struct PlotPoint {
     power: f32, quality: f32, mcc: u32, mnc: u32, pci: u32
 }
 
-pub fn observation(text: [u8], ends: [u16], wide: [u32], columns: [u64], params: Krovak, mut p: PlotPoint) -> u8 needs { GeoMath } {
-    p.lon = value(field(text,ends,wide,columns[1]))
-    p.lat = value(field(text,ends,wide,columns[0]))
-    if !(std.f64.abs(p.lon) <= 180.0 && std.f64.abs(p.lat) <= 90.0) || (p.lon == 0.0 && p.lat == 0.0) { return 0 }
-    let xy = sjtsk(params,p.lon,p.lat)
-    if !std.f64.is_finite(xy.0) || !std.f64.is_finite(xy.1) { return 0 }
-    p.x = xy.0
-    p.y = xy.1
-    p.mcc = display_id(field(text,ends,wide,columns[2]))
-    p.mnc = display_id(field(text,ends,wide,columns[3]))
-    p.power = value(field(text,ends,wide,columns[4])).to_f32()
-    p.quality = value(field(text,ends,wide,columns[5])).to_f32()
-    p.pci = display_id(field(text,ends,wide,columns[6]))
-    p.frequency = value(field(text,ends,wide,columns[7]))
-    1
+fn read_observation(text:[u8],wide:[u32],columns:[u64],mut p:PlotPoint) -> bool {
+    p.lon = value(field(text,[],wide,columns[1]))
+    p.lat = value(field(text,[],wide,columns[0]))
+    if !(std.f64.abs(p.lon) <= 180.0 && std.f64.abs(p.lat) <= 90.0) || (p.lon == 0.0 && p.lat == 0.0) { return false }
+    p.mcc = display_id(field(text,[],wide,columns[2]))
+    p.mnc = display_id(field(text,[],wide,columns[3]))
+    p.power = value(field(text,[],wide,columns[4])).to_f32()
+    p.quality = value(field(text,[],wide,columns[5])).to_f32()
+    p.pci = display_id(field(text,[],wide,columns[6]))
+    p.frequency = value(field(text,[],wide,columns[7]))
+    true
 }
 
 pub fn square(x: i64, y: i64, size: f64, mut out: [f64]) {

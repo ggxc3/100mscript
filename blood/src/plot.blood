@@ -284,6 +284,59 @@ fn raw_observations(path:str,q:std.json.Cursor) -> str needs { Files,GeoMath } f
 
 @derive(Copy)
 pub struct DrivePoint { data:PlotPoint, time:i64, row:u64, heading:Heading }
+// The original row is only needed while reading the fields. Keep the
+// measurements themselves in order, even if several radios share a GPS fix.
+struct TrackReader {
+    cols:[u64;8], times:[u64;3], cal:Calendar, points:Vec<DrivePoint> = [], skipped:u64 = 0
+}
+
+impl RowSink for TrackReader {
+    fn plan(mut out:TrackReader,count:u64) { out.points.reserve(count) }
+    fn accept(mut out:TrackReader,data:[u8],ends:[u32],source:u64,line:u64,time:i64) {
+        let p = PlotPoint.default()
+        if !read_observation(data,ends,out.cols,mut p) {
+            out.skipped += 1
+            return
+        }
+        let at = time
+        if at == std.i64.MIN {
+            at = local_ms(mut out.cal,field(data,[],ends,out.times[0]),field(data,[],ends,out.times[1]))
+        }
+        if at == std.i64.MIN { at = instant(mut out.cal,field(data,[],ends,out.times[2])) }
+        out.points.push(DrivePoint { data:p,time:at,row:line,heading:Heading { east:0.0,north:0.0 } })
+    }
+}
+
+// This cache lives only for one scan. Use the exact bits as keys so a
+// nearby coordinate is never rounded onto another measurement or grid cell.
+fn TrackReader.project(mut t:TrackReader) needs { GeoMath } fails { Problem } {
+    let cacheXY = cache.Lru.new<(u64,u64),(f64,f64)>(16384) ?? fail Problem { message:"Chyba pri príprave mapy." }
+    let proj = krovak()
+    let fixes = Vec.with_capacity<Fix>(t.points.len())
+    let count = 0u64
+    for i in 0..t.points.len() {
+        let pt = t.points[i]
+        let key = (pt.data.lon.to_bits(),pt.data.lat.to_bits())
+        let (x,y) = cacheXY.get(key) ?? {
+            let at = sjtsk(proj,pt.data.lon,pt.data.lat)
+            let _ = cacheXY.put(key,at)
+            at
+        }
+        if !std.f64.is_finite(x) || !std.f64.is_finite(y) {
+            t.skipped += 1
+            continue
+        }
+        if count != i { t.points[count] = pt }
+        t.points[count].data.x = x
+        t.points[count].data.y = y
+        fixes.push(Fix { x,y,time:pt.time,east:0.0,north:0.0 })
+        count += 1
+    }
+    t.points.truncate(count)
+    orient(mut fixes,[])
+    for i in 0..fixes.len() { t.points[i].heading = Heading { east:fixes[i].east,north:fixes[i].north } }
+}
+
 pub fn raw_track(path:str,encoding:str,source:str,names:Map<str,str>) -> (Observed,Vec<DrivePoint>)
         needs { Files,GeoMath } fails { Problem } {
     require(source.len() == 0 || slug(tech_code(source)) == source,"Neznáma technológia merania.")?
@@ -299,27 +352,32 @@ pub fn raw_track(path:str,encoding:str,source:str,names:Map<str,str>) -> (Observ
     let label = if source.len() > 0 { tech_label(kind) }
         else if schema.technology == "unknown" { "CSV" } else if kind == SA { "5G" } else { tech_label(kind) }
     let cols = observation_columns(schema.columns,names,kind)?
-    let times = clock_columns(schema.columns)
-    let _ = source_rows(path,charset(encoding)?,kind,0,false,mut rows,mut progress)?
-    let cal = calendar()
-    let proj = krovak()
-    let skipped = 0u64
-    let points = Vec.with_capacity<DrivePoint>(rows.len())
-    let fixes = Vec.with_capacity<Fix>(rows.len())
-    for r in move rows {
-        let p = PlotPoint.default()
-        if observation(r.text,r.ends,r.wide,cols,proj,mut p) == 0 { skipped += 1
-            continue }
-        let time = r.time
-        if time == std.i64.MIN { time = local_ms(mut cal,r.raw(times[0]),r.raw(times[1])) }
-        if time == std.i64.MIN { time = instant(mut cal,r.raw(times[2])) }
-        fixes.push(Fix { x:p.x,y:p.y,time,east:0.0,north:0.0 })
-        points.push(DrivePoint { data:p,time,row:r.original,heading:Heading { east:0.0,north:0.0 } })
-    }
-    orient(mut fixes,[])
-    for i in 0..fixes.len() {
-        points[i].heading = Heading { east:fixes[i].east,north:fixes[i].north }
-    }
+    let t = TrackReader { cols,times:clock_columns(schema.columns),cal:calendar() }
+    let _ = source_rows(path,charset(encoding)?,kind,0,false,mut t,mut progress)?
+    t.project()?
     (Observed { tech:label,power:if cols[4] < schema.columns.len() { schema.columns[cols[4]].clone() } else { "" },
-        frequency:if cols[7] < schema.columns.len() { schema.columns[cols[7]].clone() } else { "" },size:fixes.len(),skipped },points)
+        frequency:if cols[7] < schema.columns.len() { schema.columns[cols[7]].clone() } else { "" },size:t.points.len(),skipped:t.skipped },move t.points)
+}
+
+test "matching GPS fixes reuse coordinates without merging radios, times, gaps or adjacent fixes" {
+    provide { GeoMath } {
+        let t = TrackReader {
+            cols:[0u64,1,2,3,4,5,6,7], times:[NO_COLUMN;3],cal:calendar()
+        }
+        let lengths = [2u32,4,7,9,13,14,16,19]
+        RowSink.accept(mut t,"481723101-104714800",lengths,0,1,1000)
+        RowSink.accept(mut t,"000023102-106615801",lengths,0,2,1200)
+        RowSink.accept(mut t,"481723102-101816802",lengths,0,3,1600)
+        RowSink.accept(mut t,"4817.00000123103-103317803",[2u32,11,14,16,20,21,23,26],0,4,1800)
+        t.project()?
+        assert t.skipped == 1 && t.points.len() == 3
+        assert t.points[0].row == 1 && t.points[1].row == 3 && t.points[2].row == 4
+        let a = t.points[0].data
+        let b = t.points[1].data
+        let c = t.points[2].data
+        assert a.mnc == 1 && b.mnc == 2 && c.mnc == 3
+        assert a.x.to_bits() == b.x.to_bits() && a.y.to_bits() == b.y.to_bits() && b.x != c.x
+        assert a.power == -104.0 && b.power == -101.0 && c.power == -103.0
+        assert t.points[0].time == 1000 && t.points[1].time == 1600 && t.points[2].time == 1800
+    }
 }

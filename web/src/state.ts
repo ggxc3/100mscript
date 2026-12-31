@@ -5,6 +5,7 @@ import { Job, createSource, preview } from './model'
 import { friendly, nice, tasks } from './types'
 import type { Evaluation, Page, Params, Review, Role, Scope, Source, Task, Tech, WindowTime } from './types'
 import { MapData } from './map/data'
+import { warmIndex } from './map/cache'
 import type { MapScreen } from './map/data'
 
 export type ExportFile = { blob: Blob; name: string }
@@ -276,6 +277,7 @@ export class Controller {
   }
   add = async (role: Role, list: File[], replace?: number) => {
     if (!list.length || this.progress) return
+    if (role === 'main') warmIndex()
     const j = this.job
     await this.work('Načítavam podklady', async (update) => {
       let i = 0

@@ -46,6 +46,14 @@ export function atlasIndex() {
     throw e
   }))
 }
+// Parsing the already installed index while the input is being opened saves
+// a round trip on the first frame. This never fetches regional map files.
+export function warmIndex() {
+  if (navigator.serviceWorker?.controller) void atlasIndex().catch(() => {})
+}
+
+let generation = 0
+export const mapGeneration = () => generation
 const memory = new Map<string, Uint8Array>()
 const busy = new Map<string, Promise<Uint8Array>>()
 async function validate(bytes: Uint8Array<ArrayBuffer>, key: string, len: number) {
@@ -54,20 +62,27 @@ async function validate(bytes: Uint8Array<ArrayBuffer>, key: string, len: number
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
   return key.startsWith(Array.from(hash.slice(0, 10), (b) => b.toString(16).padStart(2, '0')).join(''))
 }
-async function load(key: string, len: number) {
+async function load(key: string, len: number, version: number) {
   const uri = url(key)
-  const storage = await globalThis.caches?.open(name).catch(() => undefined)
-  const cached = await storage?.match(uri).catch(() => undefined)
-  if (cached) {
-    const data = new Uint8Array(await cached.arrayBuffer())
-    if (await validate(data, key, len)) return data
-    await storage?.delete(uri)
+  let storage: Cache | undefined
+  let repair = false
+  try {
+    storage = await globalThis.caches?.open(name)
+    const cached = await storage?.match(uri)
+    if (cached) {
+      repair = true
+      const data = new Uint8Array(await cached.arrayBuffer())
+      if (await validate(data, key, len)) return data
+      await storage?.delete(uri)
+    }
+  } catch {
+    // Even accessing Cache Storage may be denied. Online viewing still works.
   }
-  const resp = await fetch(uri)
+  const resp = await fetch(uri, repair ? { cache: 'reload' } : undefined)
   if (!resp.ok) throw Error('Časť mapy · HTTP ' + resp.status)
   const bytes = new Uint8Array(await resp.arrayBuffer())
   if (!(await validate(bytes, key, len))) throw Error('Časť podkladu je neúplná.')
-  if (storage)
+  if (storage && version === generation)
     await storage
       .put(uri, new Response(bytes, { headers: { 'Content-Type': 'application/octet-stream' } }))
       .catch(() => {})
@@ -82,14 +97,16 @@ export function bundle([key, size]: [string, number]) {
   }
   const pending = busy.get(key)
   if (pending) return pending
-  const p = load(key, size)
+  const version = generation
+  const p = load(key, size, version)
     .then((data) => {
+      if (version !== generation) return data
       if (memory.size >= 20) memory.delete(memory.keys().next().value!)
       memory.set(key, data)
       return data
     })
     .finally(() => {
-      busy.delete(key)
+      if (version === generation) busy.delete(key)
     })
   busy.set(key, p)
   return p
@@ -127,6 +144,8 @@ export async function storeMap(progress: (percent: number) => void, cancel: Abor
     throw Error('Prehliadač neuložil všetky časti mapy. Skontrolujte voľný priestor a skúste znova.')
 }
 export async function dropMap() {
+  generation++
   memory.clear()
+  busy.clear()
   return caches.delete(name)
 }

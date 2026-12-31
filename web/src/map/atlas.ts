@@ -1,6 +1,6 @@
 import { scratch } from '../panel'
 import { inflateSync } from 'fflate'
-import { atlasIndex, bundle } from './cache'
+import { atlasIndex, bundle, mapGeneration } from './cache'
 import type { Index } from './cache'
 import { bounds, screen } from './data'
 import type { View, Box } from './data'
@@ -92,7 +92,13 @@ type Label = { x: number; y: number; name: string; type: string; length: number 
 type ShapeTile = Address & { paths: Record<string, Path2D>; labels: Label[] }
 type Raster = Address & { image: HTMLCanvasElement }
 type Tile = ShapeTile | Raster
-export type Backdrop = { tiles: Tile[]; incomplete: boolean }
+export type Backdrop = { tiles: Tile[]; incomplete: boolean; view?: View; dark?: boolean }
+let last: Backdrop | undefined
+let generation = 0
+let requestId = 0
+function sameView(a: View | undefined, b: View) {
+  return a?.x === b.x && a.y === b.y && a.scale === b.scale && a.width === b.width && a.height === b.height
+}
 const decoder = new TextDecoder()
 function decode(key: Address, bytes: Uint8Array): ShapeTile {
   const { z, x, y } = key
@@ -170,16 +176,18 @@ async function tile(key: Address, index: Index, dark: boolean) {
   }
   const job = pending.get(k)
   if (job) return job
+  const version = generation
   const [part, start, n] = index.tiles[key.id]
   const p = bundle(index.chunks[part])
     .then((buf) => {
       const f = inflateSync(buf.subarray(start, start + n))
       const result = key.z >= 5 ? texture(key, f, dark) : decode(key, f)
+      if (version !== generation) return result
       if (tiles.size >= 100) tiles.delete(tiles.keys().next().value!)
       tiles.set(k, result)
       return result
     })
-    .finally(() => pending.delete(k))
+    .finally(() => { if (version === generation) pending.delete(k) })
   pending.set(k, p)
   return p
 }
@@ -204,14 +212,26 @@ function addresses(area: Box, s: number, index: Index) {
   })
 }
 export async function backdrop(v: View, dark: boolean): Promise<Backdrop> {
+  const id = ++requestId
+  if (generation !== mapGeneration()) {
+    generation = mapGeneration()
+    last = undefined
+    frame = undefined
+    tiles.clear()
+    pending.clear()
+  }
+  if (last && last.dark === dark && sameView(last.view, v)) return last
   try {
     const index = await atlasIndex()
     const list = addresses(bounds(v), v.scale, index)
     const settled = await Promise.allSettled(list.map((key) => tile(key, index, dark)))
-    return {
+    const result = {
       tiles: settled.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : [])),
       incomplete: settled.some((r) => r.status === 'rejected'),
+      view: { ...v }, dark,
     }
+    if (id === requestId && !result.incomplete) last = result
+    return result
   } catch {
     return { tiles: [], incomplete: true }
   }
@@ -285,18 +305,11 @@ function names(ctx: CanvasRenderingContext2D, v: View, labels: Label[], dark: bo
   }
   ctx.restore()
 }
-export function paintBase(
-  ctx: CanvasRenderingContext2D,
-  v: View,
-  base: Backdrop,
-  dark: boolean,
-  labels: boolean,
-  reserved: Box[] = [],
-) {
+function geography(ctx: CanvasRenderingContext2D, v: View, base: Backdrop, dark: boolean) {
   ctx.save()
   ctx.fillStyle = dark ? '#202c2e' : '#f6f5ee'
   ctx.fillRect(0, 0, v.width, v.height)
-  const shapes = base.tiles.filter((t): t is ShapeTile => 'paths' in t)
+  const shapes = shapesIn(base)
   const raster = base.tiles.filter((t): t is Raster => 'image' in t).sort((a, b) => b.z - a.z)
   ctx.lineCap = ctx.lineJoin = 'round'
   const draw = (name: string, fill: string, width = 0, dash: number[] = []) => {
@@ -334,12 +347,48 @@ export function paintBase(
     if (name === 'Rail' && v.scale >= 0.15) draw(name, 'fffefa 433e51', width * 0.55, [6, 4])
   }
   ctx.restore()
-  if (labels)
-    names(
-      ctx,
-      v,
-      shapes.flatMap((s) => s.labels),
-      dark,
-      reserved,
-    )
+}
+
+// One opaque public background at the actual display resolution. Never
+// cache labels displaced by measurements, the overlays, or a copy of the
+// user's canvas. A pan/zoom while dragging draws directly from nearby tiles.
+// This in-memory image is not stored in Cache Storage or the project.
+type Frame = { base: Backdrop; canvas: HTMLCanvasElement; sx: number; sy: number }
+let frame: Frame | undefined
+const shapesIn = (base: Backdrop) => base.tiles.filter((t): t is ShapeTile => 'paths' in t)
+
+function reuse(ctx: CanvasRenderingContext2D, v: View, base: Backdrop, dark: boolean) {
+  const { width, height } = ctx.canvas
+  if (base !== last || dark !== base.dark || !sameView(base.view, v) || width * height > 8_000_000) return false
+  const transform = ctx.getTransform()
+  const { a: sx, d: sy } = transform
+  if (transform.b || transform.c || transform.e || transform.f || sx <= 0 || sy <= 0) return false
+  if (frame?.base !== base || frame.canvas.width !== width || frame.canvas.height !== height ||
+      frame.sx !== sx || frame.sy !== sy) {
+    const canvas = document.createElement('canvas')
+    canvas.width = width
+    canvas.height = height
+    const context = canvas.getContext('2d', { alpha: false })
+    if (!context) return false
+    context.setTransform(transform)
+    geography(context, v, base, dark)
+    frame = { base, canvas, sx, sy }
+  }
+  ctx.save()
+  ctx.resetTransform()
+  ctx.drawImage(frame.canvas, 0, 0)
+  ctx.restore()
+  return true
+}
+
+export function paintBase(
+  ctx: CanvasRenderingContext2D,
+  v: View,
+  base: Backdrop,
+  dark: boolean,
+  labels: boolean,
+  reserved: Box[] = [],
+) {
+  if (!reuse(ctx, v, base, dark)) geography(ctx, v, base, dark)
+  if (labels) names(ctx, v, shapesIn(base).flatMap((s) => s.labels), dark, reserved)
 }
