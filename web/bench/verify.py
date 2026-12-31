@@ -63,7 +63,7 @@ def output(case, local):
     if "referenceRounding" not in case:
         return
     info = case["referenceRounding"]
-    assert case["name"] in ("CSV NSA", "CSV LTE + NR") and info["changes"]
+    assert case["name"] in ("CSV NSA", "SQC NSA", "CSV LTE + NR") and info["changes"]
     frequencies = case["name"] == "CSV LTE + NR"
     assert info["webFiles"][0] != result["files"][0]
     assert info["webFiles"][1:] == result["files"][1:]

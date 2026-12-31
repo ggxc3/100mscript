@@ -54,7 +54,7 @@ function coordinates(mac, web, frequencies) {
 export async function compareReferenceHosts(work, temp, ref, ext, nativeFiles, webFiles) {
   assert.equal(process.platform, 'darwin')
   const frequencies = work.name === 'CSV LTE + NR'
-  assert.ok(work.name === 'CSV NSA' || frequencies)
+  assert.ok(work.name === 'CSV NSA' || work.name === 'SQC NSA' || frequencies)
   assert.equal(!!work.config.frequency_mode_enabled, frequencies)
   assert.equal(nativeFiles.length,2)
   assert.equal(webFiles.length,2)

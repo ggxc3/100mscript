@@ -1,5 +1,20 @@
 namespace disk
 
+priv fn pairs(names:[str],columns:[str],kind:str) -> Vec<(u64,u64)> fails { measure.Problem } {
+    let indices = Vec.new<(u64,u64)>()
+    for i in 0..names.len() {
+        let name = names[i]
+        // Some ROMES versions shift the standalone UTC month. The app
+        // uses local Date and Time. Compare both including milliseconds.
+        if name == "UTC" { continue }
+        let j = for n in 0..columns.len() {
+            if columns[n] == name { break n }
+        } else { fail measure.Problem { message:"$kind · chýba stĺpec $name." } }
+        indices.push((i,j))
+    }
+    indices
+}
+
 // Optional local comparison before any filtering, GPS interpolation, sorting
 // or aggregation. Never print field contents or include recordings in a build.
 priv fn compare_exports(source:str,other:str,tech:u8)
@@ -13,17 +28,7 @@ priv fn compare_exports(source:str,other:str,tech:u8)
     std.sys.Stdio.eprintln("$kind · SQC ${a.len()}, CSV ${b.len()}")
     measure.require(a.len() != 0 && a.len() == b.len(),"Rozdielny počet meraní $kind.")?
     if !csv.columns.contains("extra_col_1") { csv.columns.push("extra_col_1") }
-    let indices = Vec.new<(u64,u64)>()
-    for i in 0..scanner.columns.len() {
-        let name = scanner.columns[i]
-        // Some ROMES versions shift the standalone UTC month. The app
-        // uses local Date and Time. Compare both including milliseconds.
-        if name == "UTC" { continue }
-        let j = for n in 0..csv.columns.len() {
-            if csv.columns[n] == name { break n }
-        } else { fail measure.Problem { message:"$kind · chýba stĺpec $name." } }
-        indices.push((i,j))
-    }
+    let indices = pairs(scanner.columns,csv.columns,kind)?
     let different = Vec.filled(scanner.columns.len(),0u64)
     for i in 0..a.len() {
         for pair in indices {
@@ -41,6 +46,12 @@ priv fn compare_exports(source:str,other:str,tech:u8)
 }
 
 test "ROMES ordered export comparison" {
+    let scanner:Vec<str> = ["Date","Time","UTC","SS-RSRP","SS-SINR"]
+    let csv:Vec<str> = ["Time","Date","SS-SINR","RSRP","SS-RSRP"]
+    let indices = pairs(scanner,csv,"NR")?
+    assert indices.len() == 4 && indices[0] == (0u64,1u64) && indices[1] == (1u64,0u64)
+    assert indices[2] == (3u64,4u64) && indices[3] == (4u64,2u64)
+    assert (try pairs(scanner,csv[..4],"NR")) is .Err(_)
     provide { std.sys.Host,measure.GeoMath } {
         let source = std.os.env("SQC_SOURCE") ?? ""
         let lte = std.os.env("SQC_LTE_CSV") ?? ""
