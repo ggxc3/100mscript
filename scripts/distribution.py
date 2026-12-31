@@ -61,6 +61,9 @@ PACKAGES = ("blood", "blood/workflow", "blood/cartography", "disk", "desktop", "
             "web/panel", "web/engine", "scripts/wasm_link", "scripts/freemap", "web/bench/native")
 GUIDES = ("blood", "mapa", "pokrytie", "protokol-pdf", "spracovanie", "sqc",
           "web", "vykon-webu", "vykon-blood", "desktop", "zony-app-licencia")
+# Only the published synthetic fixtures. A user may store other timing reports locally.
+BENCHMARKS = ("none", "rules", "million", "firefox", "webkit", "map", "pure-none",
+              "pure-rules", "reparse", "cache-previous", "cache")
 
 
 def source_files(root=ROOT):
@@ -80,6 +83,7 @@ def source_files(root=ROOT):
         *(f"web/src/**/*.{ext}" for ext in ("ts", "tsx", "css", "js", "mjs")),
         *(f"{folder}/{part}" for folder in PACKAGES for part in ("package.blood", "src/*.blood")),
         *(f"docs/{name}.md" for name in GUIDES),
+        *(f"docs/benchmarks/{name}.json" for name in BENCHMARKS),
         *(f"examples/{name}" for name in EXAMPLES),
     ]
     paths = {p for pattern in patterns for p in root.glob(pattern) if p.is_file()}

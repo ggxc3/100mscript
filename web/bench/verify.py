@@ -81,7 +81,30 @@ def output(case, local):
         assert abs(int(a.replace(".", "")) - int(b.replace(".", ""))) == 1
 
 
+def verify_cache(report):
+    for key in ("js", "wasm", "sw", "raster"):
+        assert DIGEST.fullmatch(report[key])
+    samples = report["samples"]
+    assert samples and report["rows"] > 0
+    assert samples[0]["cold"]["pixels"] == report["raster"]
+    for phase in ("cold", "reopen", "offline"):
+        for sample in samples:
+            event = sample[phase]
+            assert 0 < event["ready"] <= event["frame"]
+            assert DIGEST.fullmatch(event["pixels"])
+            if not report["diagnostics"]:
+                assert event["pixels"] == report["raster"]
+            if phase == "cold":
+                assert event["requests"] > 0
+            else:
+                assert event["requests"] == 0
+        close(report["median"][phase], median(s[phase]["frame"] for s in samples))
+
+
 def verify(report):
+    if "samples" in report:
+        verify_cache(report)
+        return
     n = report["rounds"]
     assert n > 0 and re.fullmatch("[a-f0-9]{40}", report["reference"])
     if "versions" in report:
@@ -121,9 +144,17 @@ def main():
         raise SystemExit("Run Python without -O to enable verification.")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reports", nargs="*", type=Path)
+    parser.add_argument("--directory", type=Path, default=DEFAULT,
+                        help="Directory holding the complete suite")
+    parser.add_argument("--extended", action="store_true",
+                        help="Include the pre-migration, reparse and cache comparisons")
     args = parser.parse_args()
+    if args.reports and args.extended:
+        parser.error("--extended requires the whole suite, without individual filenames")
     saved = ("none", "rules", "million", "firefox", "webkit", "map")
-    paths = args.reports or [DEFAULT / (name + ".json") for name in saved]
+    if args.extended:
+        saved += ("pure-none", "pure-rules", "reparse", "cache-previous", "cache")
+    paths = args.reports or [args.directory / (name + ".json") for name in saved]
     data = {}
     for path in paths:
         print(path.name)
@@ -132,7 +163,7 @@ def main():
         data[path.stem] = report
     if not args.reports:
         base = data["none"]
-        assert all(r["reference"] == base["reference"] for r in data.values())
+        assert all(data[k]["reference"] == base["reference"] for k in saved[:6])
         for name in saved[:5]:
             r = data[name]
             assert r["binaries"] == base["binaries"]
@@ -144,6 +175,32 @@ def main():
             assert [(c["name"], c["result"]) for c in data[name]["cases"]] == [
                 (c["name"], c["result"]) for c in base["cases"][:4]
             ]
+        if args.extended:
+            assert data["pure-none"]["reference"] != base["reference"]
+            assert data["pure-none"]["reference"] == data["pure-rules"]["reference"]
+            assert data["pure-none"]["binaries"] == data["pure-rules"]["binaries"]
+            assert data["reparse"]["reference"] == base["reference"]
+            assert data["reparse"]["binaries"] == base["binaries"]
+            for name in ("pure-none", "pure-rules", "reparse"):
+                r = data[name]
+                expected = data["rules"] if name == "pure-rules" else base
+                assert r["reuse"] == (name != "reparse")
+                assert r["binaries"]["blood"] == base["binaries"]["blood"]
+                for key in ("cpu", "arch", "rounds", "browser", "rows", "fixes", "rules"):
+                    assert r[key] == expected[key]
+                cases = expected["cases"][:4] if name == "reparse" else expected["cases"]
+                assert [(c["name"], c["result"]) for c in r["cases"]] == [
+                    (c["name"], c["result"]) for c in cases
+                ]
+            for name, method in zip(("cache-previous", "cache"), METHODS):
+                cache = data[name]
+                assert len(cache["samples"]) == data["map"]["rounds"]
+                assert cache["rows"] == data["map"]["rows"]
+                assert cache["viewport"] == data["map"]["viewport"]
+                assert cache["platform"] + " " + cache["version"] == data["map"]["browser"]
+                assert cache["diagnostics"] == (method == "baseline")
+                for key in ("wasm", "js"):
+                    assert cache[key] == data["map"]["versions"][method][key]
     print(f"Verified {len(paths)} reports")
 
 

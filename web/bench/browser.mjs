@@ -21,7 +21,7 @@ export async function load() {
   await prepare()
   return performance.now() - start
 }
-export async function run({ config, paths, protocol, all }) {
+export async function run({ config, paths, protocol, all, reuse = true }) {
   const files = Array.from(document.querySelector('input').files)
   const inputs = Object.fromEntries(all.map((name, i) => [name, files[i]]))
   if (!all.every((name) => inputs[name]?.name === name.split('/').pop())) throw Error('Missing benchmark input')
@@ -30,8 +30,9 @@ export async function run({ config, paths, protocol, all }) {
     const start = performance.now()
     for (const path of paths) await reader.request({ cmd: 'preview', path }, { [path]: inputs[path] })
     const first = performance.now()
-    const { result: review } = await calc.request({ cmd: 'inspect', config, prepare: true }, inputs)
+    const { result: review } = await calc.request({ cmd: 'inspect', config, prepare: reuse }, inputs)
     if (review.blocked) throw Error(review.blocked)
+    if (!reuse && review.prepared) throw Error('Uncached benchmark unexpectedly prepared its inputs')
     const second = performance.now()
     const {
       result: { summary, layers },

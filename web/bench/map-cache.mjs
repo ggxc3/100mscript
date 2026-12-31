@@ -1,10 +1,11 @@
 // Compare the first visit, another look at the same track and a new tab
 // without a network connection. Only serve static files from the build.
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { chromium, firefox, webkit } from 'playwright-core'
-import { temp, dispose, browserOptions } from '../tests/fixtures.mjs'
+import { build, temp, dispose, browserOptions } from '../tests/fixtures.mjs'
 import { serve } from '../tests/serve.mjs'
 import { generateCsv } from './workloads.mjs'
 
@@ -73,12 +74,17 @@ const measure = async (page, reload = true) => {
     console.error(JSON.stringify({ value, metrics, reload, requests: chunks.length-before, box: await page.locator('.map-canvas').boundingBox() }))
   } else assert.equal(value, raster, 'Rendering differs between visits')
   await page.locator('.topbar .back').click()
-  return { ...metrics, requests: chunks.length - before }
+  return { ready: +metrics.ready.toFixed(3), frame: +metrics.frame.toFixed(3), requests: chunks.length - before, pixels: value }
 }
 
 try {
   browser = await { chromium, firefox, webkit }[platform].launch(browserOptions(platform))
-  const report = { platform, version: browser.version(), rows, viewport, samples: [] }
+  const hash = file => createHash('sha256').update(readFileSync(join(build, file))).digest('hex')
+  const report = {
+    platform, version: browser.version(), rows, viewport,
+    js: hash('app.js'), wasm: hash('measure.wasm'), sw: hash('sw.js'),
+    diagnostics: Boolean(diagnostics), samples: [],
+  }
   for (let run = 0; run < runs; run++) {
     const context = await browser.newContext({ viewport })
     try {
@@ -99,7 +105,7 @@ try {
   }
   const median = (key) => {
     const a = report.samples.map((s) => s[key].frame).sort((a,b) => a-b)
-    return +((a[Math.floor(runs/2)] + a[Math.ceil(runs/2)-1])/2).toFixed(2)
+    return +((a[Math.floor(runs/2)] + a[Math.ceil(runs/2)-1])/2).toFixed(3)
   }
   console.log(JSON.stringify({ ...report, raster, median: {
     cold: median('cold'), reopen: median('reopen'), offline: median('offline'),

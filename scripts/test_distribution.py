@@ -31,11 +31,12 @@ class SourcePackage(unittest.TestCase):
                 "tests/cases/requests.json", "web/tests/replay.mjs",
                 "examples/meranie_lte.csv", "examples/meranie_5g.csv",
                 "examples/pokrytie.json", "examples/zony.json", "examples/frekvencie.json",
-                "examples/AKO_ZACAT.txt",
+                "examples/AKO_ZACAT.txt", "docs/benchmarks/none.json",
             }
             private = {
                 "data/measurements.csv", "data/results/audit.json", "data/notes.txt",
                 "filters/old.txt", "filtre_5G/old.txt", "blood/src/example.txt", "web/dist/measure.wasm",
+                "docs/benchmarks/private.json", "docs/benchmarks/drive.json",
                 "target/benchmarks/none.json", "target/toolchain/local/bin/blood",
                 "examples/meranie_lte_zones.csv", "examples/own.csv", "examples/custom.json",
                 "examples/meranie_lte_zones.xlsx", "docs/private.docx", "tests/cases/private.json",
