@@ -1,14 +1,42 @@
 namespace measure
 
 /// Recoverable input, computation or publication failure, already localized for the user.
-pub struct Problem { pub message: str }
+@derive(Copy, Eq)
+pub enum Input { Main, Lte, Gsm, Grid, Template, Rules }
+pub struct Problem {
+    pub message: str,
+    pub source: Option<Input> = .None,
+    pub causes: Vec<str> = []
+}
+
+fn Input.field(i:Input) -> str {
+    match i {
+        .Main => "main", .Lte => "lte", .Gsm => "gsm", .Grid => "grid",
+        .Template => "template", .Rules => "filter"
+    }
+}
+
+fn input_error(i:Input,p:Problem) -> Problem {
+    let label = match i {
+        .Main => "Hlavné meranie", .Lte => "Doplnkové meranie LTE", .Gsm => "Meranie GSM",
+        .Grid => "Mriežka územia", .Template => "Šablóna XLSX", .Rules => "Pravidlá sietí"
+    }
+    let failure = message_at(label,p)
+    failure.source = .Some(i)
+    failure
+}
 
 fn require(ok: bool, message: str) fails { Problem } {
     if !ok { fail Problem { message:message.clone() } }
 }
 
 fn message_at(message: str, p: Problem) -> Problem {
-    Problem { message:"$message: ${p.message}" }
+    // Keep individual context entries for the command line and identify
+    // file controls by their role, independent of the localized text.
+    let causes:Vec<str> = [message.clone()]
+    if p.causes.len() == 0 { causes.push(p.message.clone()) }
+    else { causes.append_cloned(p.causes) }
+    Problem { message:"$message: ${p.message}",source:p.source,causes }
 }
 
 fn utf(bytes: [u8]) -> str {

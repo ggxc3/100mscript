@@ -18,8 +18,9 @@ from pypdf import PdfReader
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def capture(dist, output):
+def capture(dist, output, *, legacy=False):
     env = dict(os.environ, MEASURE_BROWSER="chromium", MEASURE_CHANNEL="chrome",
+               MEASURE_LEGACY_REFERENCE="1" if legacy else "0",
                MEASURE_COMPARE_PIXELS="1", MEASURE_TEST_OFFLINE="full",
                MEASURE_TEST_BUILD=str(dist.resolve()), MEASURE_COMPARE_OUTPUT=str(output))
     env.pop("MEASURE_TEST_URL", None)
@@ -51,7 +52,7 @@ def render(path, prefix):
     return sorted(prefix.parent.glob(prefix.name + "-*.ppm"))
 
 
-def verify(before, after, *, reports=False):
+def verify(before, after, *, reports=False, legacy=False):
     # The new per-tab update dialog has no counterpart in the old release.
     # Its three states are validated in the browser integration test itself.
     def comparable(folder):
@@ -60,6 +61,12 @@ def verify(before, after, *, reports=False):
     names = comparable(before)
     if names != comparable(after):
         raise SystemExit("Different screenshots or downloads")
+    if legacy:
+        # The old alert was attached to the top of the form. Now the invalid
+        # input takes focus and includes the alert. Test those semantics in
+        # Playwright, and keep both screenshots available for human review.
+        names.remove("error.png")
+        print("Deliberately changed in the new UI: error.png (focused workbook), updates/ (new dialog)")
     counts = Counter(Path(name).suffix for name in names)
     required = (".pdf",) if reports else (".pdf", ".csv", ".xlsx", ".png")
     if not all(counts[ext] for ext in required):
@@ -104,15 +111,18 @@ def main():
     parser.add_argument("candidate", type=Path, nargs="?", default=ROOT / "web/dist")
     parser.add_argument("--captures", action="store_true", help="Compare existing capture directories")
     parser.add_argument("--reports", action="store_true", help="Compare directories containing only synthetic PDFs")
+    parser.add_argument("--legacy", action="store_true", help="Compare against the pre-migration interface (7cf4b6f)")
     args = parser.parse_args()
+    if args.reports and args.legacy:
+        parser.error("--reports compares PDF content only")
     if args.captures or args.reports:
-        verify(args.reference, args.candidate, reports=args.reports)
+        verify(args.reference, args.candidate, reports=args.reports, legacy=args.legacy)
         return
     with TemporaryDirectory(prefix="screen-check-", dir=ROOT / "target") as tmp:
         before, after = Path(tmp) / "before", Path(tmp) / "after"
-        capture(args.reference, before)
+        capture(args.reference, before, legacy=args.legacy)
         capture(args.candidate, after)
-        verify(before, after)
+        verify(before, after, legacy=args.legacy)
 
 
 if __name__ == "__main__":

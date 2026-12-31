@@ -133,7 +133,7 @@ fn area_form(slots:[SheetSlot],opt:CoverageOptions,surveys:[Survey],stats:[Cover
 }
 
 fn sheet_issue(p:Plan,e:Problem) -> Problem {
-    message_at("Šablóna XLSX",message_at(p.config.coverage.template_path,e))
+    input_error(.Template,message_at(p.config.coverage.template_path,e))
 }
 
 fn check_workbook(p:Plan) needs { Files } fails { Problem } {

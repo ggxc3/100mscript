@@ -218,6 +218,20 @@ test('Single-use checked input yields fresh thresholds and exactly the same maps
     assert.throws(() => run({ ...q, prepared: true }, inputs), /znova vstupy/)
   }
 })
+test('Identify the invalid workbook without asking for the other inputs again', async () => {
+  const run = await makeRuntime(module)
+  for (const mode of ['points', 'area']) {
+    const c = protocol(mode)
+    c.coverage.template_path = mode === 'points' ? 'in/area.xlsx' : 'in/points.xlsx'
+    for (const cmd of ['inspect', 'calculate']) {
+      assert.throws(() => run({ cmd, config: c, protocol: true }, inputs), {
+        input: 'template', message: /Šablóna XLSX/,
+      })
+    }
+    assert.ok(run({ cmd: 'inspect', config: protocol(mode) }, inputs).result)
+  }
+})
+
 test('Prevent stale reuse after a changed rule, changed recording or multi-radio template', async () => {
   const run = await makeRuntime(module)
   const c = { ...config('pokrytie'), filter_paths: filters }

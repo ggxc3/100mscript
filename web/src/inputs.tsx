@@ -1,5 +1,5 @@
 import type { ComponentChildren } from 'preact'
-import { useState } from 'preact/hooks'
+import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import {
   ArrowDown,
   ArrowRight,
@@ -23,7 +23,7 @@ import {
 } from 'lucide-preact'
 import { ui } from './state'
 import { reader } from './compute'
-import { Bar, Fold, IconButton, Note, Panel, Select, Tabs, Text, Title, Toggle } from './components'
+import { Bar, Fold, IconButton, Note, Notice, Panel, Select, Tabs, Text, Title, Toggle } from './components'
 import { encoding, family, friendly, number, tasks, technologies, token } from './types'
 import type { Filter, Names, Role, Source, Tech, WindowTime } from './types'
 
@@ -250,8 +250,21 @@ function SourceFile({ s, role, index, list }: { s: Source; role: Role; index: nu
 }
 function DropPanel({ role, title, children }: { role: Role; title: string; children: ComponentChildren }) {
   const [drag, dragging] = useState(false)
+  const failed = ui.failedInput === role
+  const panel = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    if (failed) {
+      panel.current?.focus({ preventScroll: true })
+      panel.current?.scrollIntoView({ block: 'start' })
+    }
+  }, [failed, ui.error])
   return (
     <section
+      ref={panel}
+      data-input={role}
+      aria-label={title}
+      aria-invalid={failed || undefined}
+      tabIndex={failed ? -1 : undefined}
       class={'panel drop ' + (drag ? 'drag' : '')}
       onDragOver={(e) => {
         e.preventDefault()
@@ -268,6 +281,7 @@ function DropPanel({ role, title, children }: { role: Role; title: string; child
         void ui.add(role, files)
       }}
     >
+      {failed && <Notice />}
       {children}
     </section>
   )

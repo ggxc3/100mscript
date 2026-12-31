@@ -33,14 +33,24 @@ fn Desk.receive(mut s:Desk,move item:Completed) {
             s.active.viewer.dirty = true
         },
         .Tracks(raw) => s.received_tracks(move raw),
-        .Failure { message } => {
+        .Failure(issue) => {
+            let message = issue.message
             if b.stage == .Compute && message.contains("Zmenil sa vstup") {
                 s.active.checked = .None
                 s.changed()
                 s.navigate(REVIEW)
             }
             if b.stage == .Filter { s.rule = .None }
-            s.problem(message)
+            if (b.stage == .Inspect || b.stage == .Compute) && issue.source is .Some(i) {
+                let role = match i {
+                    .Main => Role.Main, .Lte => if s.active.e.task == workflow.ZONES { Role.Nsa } else { Role.Lte },
+                    .Gsm => Role.Gsm, .Template => Role.Template, .Grid => Role.Grid, .Rules => Role.Rules
+                }
+                s.navigate(if role == .Rules { RULES } else { FILES })
+                s.active.expanded = .Some(role)
+                s.problem(message)
+                s.failed = .Some(role)
+            } else { s.problem(message) }
         },
         .Headers { list,grid,issue } => {
             if s.active.e.fields.value("grid") == grid { s.active.e.grid_error = issue }
@@ -59,8 +69,10 @@ fn Desk.receive(mut s:Desk,move item:Completed) {
             }
             s.active.e.rebuild(false)
             let problem = s.error.clone()
+            let failed = s.failed
             s.changed()
             s.error = problem
+            s.failed = failed
             s.log("Náhľad · ${list.len()} súborov, ${s.active.e.mappings[0].items.len()} stĺpcov")
             if s.page == MAP { let d = s.active.viewer.setup.stage
                 s.display(d) }
@@ -132,20 +144,29 @@ fn Desk.pump(mut s:Desk,jobs:std.sync.Channel<Job>,out:std.sync.Channel<Complete
         let id = active.load(.Acquire)
         if id != std.u64.MAX { let _ = active.compare_exchange(id,0,.AcqRel,.Acquire) }
         if s.busy is .Some(b) && b.stage != .Save {
+            let stage = b.stage
             s.busy = .None
             s.next = .None
+            if stage == .Inspect { s.navigate(FILES) }
+            else if stage == .Compute { s.navigate(SETTINGS) }
             s.flash("Spracovanie bolo zrušené.")
             dirty = true
         }
         s.cancel = false
     }
     if s.busy is .Some(b) && b.stage == .Headers && s.clock-b.start >= 300000000000 {
+        let slow = b.path.clone()
         active.store(0,.Release)
         s.busy = .None
         s.next = .None
         for i in 0..s.active.e.sources.len() {
-            if s.active.e.sources[i].schemas.len() == 0 { s.active.e.sources[i].error = "Načítanie trvá príliš dlho. Obnovte súbory." }
+            if s.active.e.sources[i].schemas.len() == 0 || s.active.e.sources[i].path == slow {
+                s.active.e.sources[i].error = "Načítanie trvá príliš dlho. Obnovte súbory."
+                s.active.e.sources[i].version = ""
+            }
         }
+        s.active.checked = .None
+        s.changed()
         s.problem("Čas na načítanie meraní vypršal. Skontrolujte súbor a skúste ho obnoviť.")
         dirty = true
     }
@@ -174,7 +195,7 @@ test "published workspaces do not mix inputs and a late reply cannot reach anoth
     s.choose(workflow.REPORT_AREA)
     assert s.active.e.sources.len() == 0
     s.attach(.Main,["second.csv"])
-    s.receive(Completed { id:1,reply:.Failure { message:"from old job" } })
+    s.receive(Completed { id:1,reply:.Failure(measure.Problem { message:"from old job" }) })
     assert s.error == "" && s.active.e.sources[0].path == "second.csv"
     s.choose(workflow.AREA)
     assert s.active.e.sources[0].path == "first.csv" && s.active.e.task == workflow.AREA
@@ -186,4 +207,39 @@ test "editing a confirmed interval suspends it until the new interval is confirm
     assert c.applied() is .Some(_)
     c.to_time = "08:21:01"
     assert c.applied() is .None
+}
+
+test "a timeout or cancellation invalidates late work without losing attachments" {
+    let jobs = std.sync.Channel.unbounded<Job>()
+    let out = std.sync.Channel.unbounded<Completed>()
+    let events = std.sync.Channel.unbounded<Progress>()
+    let active = std.sync.Atomic.new<u64>(0)
+    let s = Desk {}
+    s.choose(workflow.REPORT_AREA)
+    s.attach(.Main,["slow.sqc"])
+    assert s.pump(jobs,out,events,active)
+    let id = active.load(.Acquire)
+    assert id != 0
+    s.clock += 300000000000
+    assert s.pump(jobs,out,events,active)
+    assert s.busy is .None && active.load(.Acquire) == 0 && s.error.contains("vypršal")
+    assert s.active.e.part_issue(.Main).contains("Obnovte")
+    s.receive(Completed { id,reply:.Headers { list:[],grid:"",issue:"old" } })
+    assert s.error.contains("vypršal") && s.active.e.grid_error == ""
+    for stage in [Stage.Inspect,Stage.Compute] {
+        s.navigate(if stage == .Inspect { REVIEW } else { SETTINGS })
+        s.busy = .Some(Busy { id,phase:"",start:s.clock,stage })
+        active.store(id,.Release)
+        s.cancel = true
+        assert s.pump(jobs,out,events,active)
+        assert s.page == (if stage == .Inspect { FILES } else { SETTINGS })
+        assert s.busy is .None && active.load(.Acquire) == 0 && s.error == ""
+        assert s.active.e.sources.len() == 1
+        s.receive(Completed { id,reply:.Failure(measure.Problem { message:"old" }) })
+        assert s.error == "" && s.failed is .None
+    }
+    let _ = std.sync.Atomic.into_inner(move active)
+    std.sync.Channel.release(move out)
+    std.sync.Channel.release(move events)
+    std.sync.Channel.release(move jobs)
 }

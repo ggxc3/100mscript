@@ -16,6 +16,7 @@ let address = process.env.MEASURE_TEST_URL,
 const target = process.env.MEASURE_BROWSER || 'chromium'
 const output = process.env.MEASURE_COMPARE_OUTPUT || join(root, 'output', 'playwright', target)
 const offline = process.env.MEASURE_TEST_OFFLINE === 'full'
+const legacyReference = process.env.MEASURE_LEGACY_REFERENCE === '1' && !!process.env.MEASURE_TEST_BUILD && !process.env.MEASURE_TEST_URL
 // Public shell, license files and content-addressed map chunks only. Never
 // permit arbitrary query strings, paths or names derived from the input.
 const assets = new Set([
@@ -590,9 +591,15 @@ test('Narrow viewport, input error recovery and invalid template', async (t) => 
   await a.pick('Vybrať šablónu XLSX', sample('points.xlsx'))
   await a.click('Skontrolovať podklady')
   await a.end()
-  await a.page.getByRole('alert').first().waitFor()
+  const failed = a.page.locator('[data-input="template"][aria-invalid=true]')
+  const alert = legacyReference ? a.page.getByRole('alert') : failed.getByRole('alert')
+  await alert.waitFor()
+  assert.match(await alert.innerText(), /Šablóna XLSX/)
+  if (!legacyReference) assert.equal(await failed.evaluate((el) => el === document.activeElement), true)
+  assert.equal(await a.page.getByRole('alert').count(), 1)
   await a.screenshot('error')
   await a.pick('Vymeniť · points.xlsx', sample('area.xlsx'))
+  assert.equal(await failed.count(), 0)
   await a.run(true)
   await a.heading('Náhľad protokolu')
 })
@@ -660,7 +667,7 @@ test('Offline restart and new calculation' + (offline ? ' with full Freemap' : '
   }
 })
 
-if (!process.env.MEASURE_TEST_URL) {
+if (!process.env.MEASURE_TEST_URL && !legacyReference) {
   const identity = (page) => page.evaluate(() => document.documentElement.dataset.build)
   const prompt = (page) => page.getByRole('dialog', { name: 'Nová verzia je pripravená' })
   const worker = (page) => page.evaluate(() => fetch('./compute.js').then((r) => r.text()))

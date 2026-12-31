@@ -1,7 +1,15 @@
+import type { Role } from './types'
+
+export class InputProblem extends Error {
+  constructor(message: string, readonly input: Role) {
+    super(message)
+  }
+}
+
 export type Inputs = Record<string, File | Blob | Uint8Array>
 export type Progress = { phase?: string; percent?: number; file?: string | null }
 export type ResponseData<T> = { result: T; chunks: ArrayBuffer[]; outputs: Blob[] }
-type Message = ResponseData<unknown> & { id: number; error?: string; fatal?: boolean; progress?: Progress }
+type Message = ResponseData<unknown> & { id: number; error?: string; input?: Role; fatal?: boolean; progress?: Progress }
 let code: Promise<WebAssembly.Module> | undefined
 export function prepare() {
   return (code ??= (async () => {
@@ -55,7 +63,7 @@ export class Engine {
         if (!job) return
         if (m.progress) return job.progress?.(m.progress)
         this.pending.delete(m.id)
-        if (m.error) job.reject(new Error(m.error))
+        if (m.error) job.reject(m.input ? new InputProblem(m.error, m.input) : new Error(m.error))
         else job.resolve(m)
         if (m.fatal) this.stop()
       }

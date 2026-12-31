@@ -116,7 +116,7 @@ fn Desk.edit(mut s:Desk,move target:Text,value:str) {
                 r.pdf.fields.set(key,value)
                 s.active.result = .Some(move r)
                 s.collisions.clear()
-                s.error = ""
+                s.clear_error()
             }
             return
         },
@@ -254,7 +254,7 @@ fn Desk.handle(mut s:Desk,move msg:Msg) fails { measure.Problem } {
     }
     match move msg {
         .Tick | .Cancel | .Pick(_) => {},
-        .Dismiss => { s.error = ""
+        .Dismiss => { s.clear_error()
             s.collisions.clear()
             s.notice = "" },
         .EraseLog => s.logs.clear(),
@@ -441,7 +441,7 @@ fn Desk.handle(mut s:Desk,move msg:Msg) fails { measure.Problem } {
             }
             s.active.result = .Some(move r)
             s.collisions.clear()
-            s.error = ""
+            s.clear_error()
         }
     }
 }

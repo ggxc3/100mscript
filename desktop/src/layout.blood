@@ -89,12 +89,13 @@ fn toolbar(mut v:ui.View<Msg>,s:Desk,p:Palette) {
     line(mut v,"toolbar-edge",p)
 }
 
-fn banner(mut v:ui.View<Msg>,p:Palette,message:str,bad:bool) {
+fn banner(mut v:ui.View<Msg>,p:Palette,message:str,bad:bool,full:str = "") {
     let b = block(mut v,if bad { p.amber } else { p.panel })
     v.row(if bad { "error" } else { "notice" },ui.Box { align:.Center,..b }) { mut v =>
         let color = if bad { p.error } else { p.sub }
         label(mut v,if bad { "!" } else { "ⓘ" },color,17.0,true)
         v.col("details",ui.Box.col(4.0)) { mut v => label(mut v,message,color,14.0) }
+        if bad { button(mut v,p,"copy-error","Kopírovať chybu",.Plain,.Request(.Copy(full.clone()))) }
         button(mut v,p,"clear","×",.Plain,.Dismiss)
     }
 }
@@ -114,7 +115,15 @@ fn chooser(mut v:ui.View<Msg>,c:Chooser,p:Palette) {
 fn page(mut v:ui.View<Msg>,s:Desk,p:Palette) {
     if s.chooser is .Some(c) { chooser(mut v,c,p)
         return }
-    if s.error != "" { banner(mut v,p,s.error,true) }
+    if s.error != "" {
+        let detail = s.error.clone()
+        if s.failed is .Some(role) {
+            for path in role.files(s.active.e) {
+                if path != "" && detail.contains(path) { detail = detail.replace(path,base(path)) }
+            }
+        }
+        banner(mut v,p,detail,true,s.error)
+    }
     else if s.notice != "" { banner(mut v,p,s.notice,false) }
     if s.busy is .Some(job) {
         let b = block(mut v,p.tint)

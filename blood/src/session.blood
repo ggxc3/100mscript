@@ -60,9 +60,11 @@ pub fn answer(mut s: Session, data: [u8]) -> str needs { Files, GeoMath } {
     try {
         let v = dispatch(mut s,std.json.Cursor.new(data))?
         "{\"ok\":$v}"
-    } catch { Problem { message } => {
-        let error = std.json.encode(message)
-        "{\"error\":$error}"
+    } catch { failure => {
+        let error = std.json.encode(failure.message)
+        if failure.source is .Some(input) {
+            "{\"error\":$error,\"input\":\"${input.field()}\"}"
+        } else { "{\"error\":$error}" }
     } }
 }
 

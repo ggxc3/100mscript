@@ -1020,6 +1020,11 @@ hr {
     background 0.1s,
     border-color 0.1s;
 }
+.drop[aria-invalid='true'] {
+  border-color: var(--error);
+  outline: 1px solid var(--error);
+  scroll-margin-block-start: 1rem;
+}
 .drop.drag {
   background: var(--tint);
   border-color: var(--accent);

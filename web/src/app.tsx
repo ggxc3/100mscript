@@ -445,7 +445,7 @@ function App() {
             <Header />
             <div class="scroll" key={ui.page}>
               <main class={ui.page === 'home' ? 'home' : ''}>
-                <Notice />
+                {!ui.failedInput && <Notice />}
                 {(ui.page === 'home' || ui.page === 'about') && ui.webUpdate === 'installing' && (
                   <Note>Sťahuje sa nová verzia. Môžete ďalej pracovať.</Note>
                 )}

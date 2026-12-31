@@ -138,7 +138,7 @@ fn Calculation.export_files(d:Calculation,q:std.json.Cursor) -> str needs { File
     for i in 0..paths.len() {
         let csv_file = d.target != PROTOCOL && i < 2
         if csv_file && (task >= JOB_COVERAGE || output_choices(c,i) is .Some(_)) {
-            let buf = projected_csv(d.files[i],c,i,true)?
+            let buf = projected_csv(d.files[i],c,i,true) catch { e => fail message_at("Zápis do ${paths[i]}",e) }
             Files.output(paths[i],buf)?
         } else { Files.output(paths[i],d.files[i])? }
     }
@@ -164,7 +164,7 @@ pub fn direct_run(move job:DirectJob) -> Publication needs { Files,GeoMath } fai
     for i in 0..2 {
         if output_choices(d.config,i) is .None { continue }
         d.files[i] = projected_csv(d.files[i],d.config,i,false) catch {
-            Problem { message } => fail Problem { message:"Výber stĺpcov pre ${job.dest[i]}: $message" }
+            e => fail message_at("Výber stĺpcov pre ${job.dest[i]}",e)
         }
     }
     Publication { summary:std.json.encode_pretty(d.summary),files:d.files }

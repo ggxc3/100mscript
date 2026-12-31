@@ -4,10 +4,16 @@ fn output(text: str) needs { std.sys.Stdio } fails { measure.Problem } {
     std.sys.Stdio.write_out(text) catch { e => fail disk.io_error(e) }
 }
 
-fn diagnostic(path:str,p:measure.Problem) -> measure.Problem {
-    let prefix = "$path: "
-    if !p.message.starts_with(prefix) { return p.clone() }
-    measure.Problem { message:"$path\n\nCaused by:\n    ${p.message[prefix.len()..]}" }
+fn diagnostic(problem:measure.Problem) -> str {
+    let labels = problem.causes
+    if labels.len() < 2 { return problem.message.clone() }
+    let text = "${labels[0]}\n\nCaused by:"
+    for i in 1..labels.len() {
+        text.push("\n    ")
+        if labels.len() > 2 { text.push("${i-1}: ") }
+        text.push(labels[i])
+    }
+    text
 }
 
 fn read_job(path:str) -> Vec<u8> needs { std.sys.Fs } fails { measure.Problem } {
@@ -33,7 +39,7 @@ fn command(args: [str]) needs { std.sys.Fs, std.sys.Stdio, measure.GeoMath } fai
                 let reason = if std.text.lower(path).ends_with(".sqc") { "Vyberte súbor merania SQC." } else { "Vyber bežný súbor." }
                 fail measure.Problem { message:"$path\n\nCaused by:\n    $reason" }
             } }
-            let text = provide { disk.Local(false) } { measure.preview_lines(path) catch { e => fail diagnostic(path,e) } }
+            let text = provide { disk.Local(false) } { measure.preview_lines(path)? }
             output(text)?
         }
         return
@@ -49,12 +55,7 @@ fn command(args: [str]) needs { std.sys.Fs, std.sys.Stdio, measure.GeoMath } fai
     let initial = disk.check_paths(dest,inputs,path)?
     let progress = job.progress
     let publication = provide { disk.Local(progress) } {
-        measure.direct_run(move job) catch { e => {
-            for source in inputs {
-                if e.message.starts_with("$source: ") { fail diagnostic(source,e) }
-            }
-            fail e
-        } }
+        measure.direct_run(move job)?
     }
     if progress { std.sys.Stdio.eprintln(" 99%  Uloženie výstupov") }
     disk.publish(dest,publication.files,inputs,path,initial)?
@@ -67,8 +68,8 @@ pub fn main() -> u8 {
         try {
             command(std.os.args())?
             0u8
-        } catch { measure.Problem { message } => {
-            std.sys.Stdio.eprintln("Error: $message")
+        } catch { problem => {
+            std.sys.Stdio.eprintln("Error: ${diagnostic(problem)}")
             1u8
         } }
     }

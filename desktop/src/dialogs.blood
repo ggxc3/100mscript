@@ -43,7 +43,7 @@ fn Desk.pick_output(mut s:Desk,index:u64) needs { std.sys.Fs,ui.desktop.Host } f
     if choice is .Some(path) {
         s.active.e.fields.set(r.output_key(index),path)
         s.collisions.clear()
-        s.error = ""
+        s.clear_error()
     }
 }
 fn Desk.folder(mut s:Desk) needs { std.sys.Fs,ui.desktop.Host } fails { measure.Problem } {
@@ -56,7 +56,7 @@ fn Desk.folder(mut s:Desk) needs { std.sys.Fs,ui.desktop.Host } fails { measure.
     if choice is .Some(folders) && folders.len() == 1 {
         for i in 0..paths.len() { s.active.e.fields.set(r.output_key(i),std.path.join(folders[0],base(paths[i]))) }
         s.collisions.clear()
-        s.error = ""
+        s.clear_error()
     }
 }
 

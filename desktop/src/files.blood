@@ -128,19 +128,21 @@ fn source_panel(mut v:ui.View<Msg>,s:Desk,p:Palette,r:Role) {
     let loaded = paths.len() > 0
     let embedded = (r == .Nsa || r == .Lte) && e.embedded()
     let issue = e.part_issue(r)
+    let failed = s.failed == .Some(r)
     let expanded = s.active.expanded == .Some(r) || !e.protocol() || !loaded || issue != ""
     let count = paths.len()
     let selected = 0u64
     for path in paths { if text_in(e.selected,selection_id(r,path)) { selected += 1 } }
-    let b = panel(mut v,p,if p.small { 13.0 } else { 17.0 },10.0)
+    let pad = if p.small { 13.0 } else { 17.0 }
+    let b = if failed { block(mut v,p.amber,pad,10.0) } else { panel(mut v,p,pad,10.0) }
     v.col("part-${role_key(r)}",b) { mut v =>
         v.row("header",ui.Box.row(9.0)) { mut v =>
             v.col("intro",ui.Box.col(5.0)) { mut v =>
                 v.row("label",ui.Box.row(10.0)) { mut v =>
                     heading(mut v,p,source_title(e,r))
-                    let mark = if issue != "" { "Skontrolovať" } else if embedded { "LTE zo SQC" }
+                    let mark = if failed || issue != "" { "Skontrolovať" } else if embedded { "LTE zo SQC" }
                         else if loaded { "Pridané · $count" } else if e.required(r) { "Povinné" } else { "Voliteľné" }
-                    label(mut v,mark,if issue != "" { p.error } else if loaded || embedded { p.accent } else { p.sub },12.0,true)
+                    label(mut v,mark,if failed || issue != "" { p.error } else if loaded || embedded { p.accent } else { p.sub },12.0,true)
                 }
                 if !expanded && loaded { note(mut v,p,base(paths[0])) }
             }

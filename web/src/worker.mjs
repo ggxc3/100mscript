@@ -8,6 +8,6 @@ self.onmessage = async ({ data: { id, module, query, inputs } }) => {
     const output = run(query, inputs)
     self.postMessage({ id, ...output }, output.chunks)
   } catch (e) {
-    self.postMessage({ id, error: String(e.message || e), fatal: e.fatal || false })
+    self.postMessage({ id, error: String(e.message || e), input: e.input, fatal: e.fatal || false })
   }
 }

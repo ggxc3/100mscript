@@ -1,5 +1,5 @@
 import * as workflow from './navigation'
-import { Engine, reader } from './compute'
+import { Engine, InputProblem, reader } from './compute'
 import type { Progress } from './compute'
 import { Job, createSource, preview } from './model'
 import { friendly, nice, tasks } from './types'
@@ -113,6 +113,7 @@ export class Controller {
   preset = readPreset()
   webUpdate?: 'installing' | 'ready'
   error = ''
+  failedInput?: Role
   message = ''
   logs: string[] = []
   progress?: TaskProgress
@@ -162,6 +163,7 @@ export class Controller {
     this.repaint()
   }
   clear() {
+    this.failedInput = undefined
     this.error = ''
     this.message = ''
   }
@@ -179,6 +181,12 @@ export class Controller {
   }
   fail = (e: unknown) => {
     if (e instanceof DOMException && e.name === 'AbortError') return
+    this.failedInput = undefined
+    if (e instanceof InputProblem && !this.progress) {
+      const page = e.input === 'filter' ? 'rules' : 'files'
+      if (this.page !== page) this.go(page)
+      this.failedInput = e.input
+    }
     this.error = friendly(e)
     this.message = ''
     this.log(this.error)
@@ -197,7 +205,7 @@ export class Controller {
     this.page = p
     this.refresh()
     queueMicrotask(() => {
-      document.querySelector('.scroll')?.scrollTo(0, 0)
+      if (!this.failedInput) document.querySelector('.scroll')?.scrollTo(0, 0)
     })
   }
   back = () => {
@@ -265,6 +273,7 @@ export class Controller {
     try {
       await fn(update)
     } catch (e) {
+      if (this.progress === active) this.progress = undefined
       this.fail(e)
     } finally {
       if (this.progress === active) this.progress = undefined

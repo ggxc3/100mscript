@@ -44,7 +44,7 @@ test "removing a slow source discards its pending preview and late replies" {
     assert s.busy is .Some(_)
     s.handle(.Remove { role:.Main,all:true,one:"" })?
     assert s.busy is .None && s.next is .None
-    s.receive(Completed { id:1,reply:.Failure { message:"unrelated" } })
+    s.receive(Completed { id:1,reply:.Failure(measure.Problem { message:"unrelated" }) })
     assert s.error == "" && s.active.e.sources.len() == 0
 }
 test "comparison of network counts is pinned to the original files and settings" {
@@ -136,6 +136,26 @@ fn run_wizard(task:u8,files:str,dir:str,shots:str)
         }
     }
     drain(mut s)
+    if protocol {
+        let template = s.active.e.fields.value("template").clone()
+        let other = if task == workflow.REPORT_AREA { "points.xlsx" } else { "area.xlsx" }
+        let sources = s.active.e.main_files()
+        s.attach(.Template,[std.path.join(files,other)])
+        activate(mut s,footer_key("review"))
+        drain(mut s)
+        assert s.error.contains("Šablóna XLSX") && s.page == FILES && s.failed == .Some(.Template)
+        assert s.active.expanded == .Some(.Template) && s.active.result is .None
+        checkpoint(mut s,shots,"template-error-$task")
+        if task == workflow.REPORT_STATIONS {
+            let tech = page_key(FILES).child("technology")
+            activate(mut s,tech.child("tech-2"))
+            assert s.active.e.fields.value("template") == "" && s.failed is .None && s.error == ""
+            activate(mut s,tech.child("tech-3"))
+        }
+        s.attach(.Template,[template])
+        assert s.failed is .None && s.error == "" && s.active.e.main_files() == sources
+        drain(mut s)
+    }
     checkpoint(mut s,shots,"files-$task")
     activate(mut s,footer_key("review"))
     drain(mut s)

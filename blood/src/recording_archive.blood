@@ -141,8 +141,11 @@ fn FrameStream.drain(mut stream: FrameStream, mut s: Scanner,mut progress:FilePr
         if n > stream.data.len()-from { break }
         push_frame(mut s,stream.data[from..from+n],stream.pos,mut stream.info) catch {
             RomesError { message } => {
-                if stream.pos == 0 { fail Problem { message:"Neplatná alebo nepodporovaná hlavička ROMES. $message" } }
-                fail Problem { message:"Blok ROMES na pozícii ${stream.pos}: $message" }
+                if stream.pos == 0 {
+                    let head = "Neplatná alebo nepodporovaná hlavička ROMES."
+                    fail Problem { message:"$head $message",causes:[head,message] }
+                }
+                fail message_at("Blok ROMES na pozícii ${stream.pos}",Problem { message })
             }
         }
         if stream.pos == 0 {

@@ -74,7 +74,7 @@ struct Desk {
     active:Workspace = Workspace {}, parked:Map<u8,Workspace> = Map.new<u8,Workspace>(),
     page:u8 = 0, parents:Vec<u8> = [], dark:bool = false, compact:bool = false,
     art:Vec<ui.ImageId> = [], preset:Option<Preset> = .None, preset_file:str = "",
-    resources:str = "", credits:Vec<str> = [], logs:Vec<str> = [], error:str = "", notice:str = "", notice_until:u64 = 0,
+    resources:str = "", credits:Vec<str> = [], logs:Vec<str> = [], error:str = "", failed:Option<Role> = .None, notice:str = "", notice_until:u64 = 0,
     rule:Option<measure.Rule> = .None, rule_path:str = "",
     closing:bool = false, quit:bool = false, requested:Option<Intent> = .None,
     next:Option<Job> = .None, busy:Option<Busy> = .None, cancel:bool = false,
@@ -90,7 +90,12 @@ fn Desk.log(mut s:Desk,text:str) {
 }
 fn Desk.flash(mut s:Desk,text:str) { s.notice = text.clone()
     s.notice_until = s.clock+3500000000 }
+fn Desk.clear_error(mut s:Desk) {
+    s.error = ""
+    s.failed = .None
+}
 fn Desk.problem(mut s:Desk,text:str) {
+    s.failed = .None
     s.notice = ""
     s.error = text.clone()
     s.log("Chyba · $text")
@@ -120,7 +125,7 @@ fn Desk.step(s:Desk) -> u8 {
 }
 
 fn Desk.changed(mut s:Desk) {
-    s.error = ""
+    s.clear_error()
     s.collisions.clear()
     if s.active.viewer.range_start is .Some(_) && s.active.result is .Some(r) && !s.active.route_matches(r) { s.active.viewer.range_start = .None }
     s.current = false
@@ -145,7 +150,7 @@ fn Desk.navigate(mut s:Desk,to:u8) {
     let n = measure.editor_history(s.page,to,s.parents)
     if n < 0 { return }
     if n.to_u64() > s.parents.len() { s.parents.push(s.page) } else { s.parents.truncate(n.to_u64()) }
-    s.error = ""
+    s.clear_error()
     s.collisions.clear()
     if s.page == RULES || s.page == REVIEW { s.rule = .None
         s.rule_path = "" }
@@ -193,7 +198,7 @@ fn Desk.reset(mut s:Desk,reuse:bool) {
 
 fn Desk.begin(mut s:Desk,stage:Stage,label:str,move work:Work,automatic:bool = false) {
     s.generation += 1
-    s.error = ""
+    s.clear_error()
     s.next = .Some(Job { id:s.generation,work })
     s.busy = .Some(Busy { id:s.generation,phase:label.clone(),stage,start:s.clock,automatic })
     s.cancel = false

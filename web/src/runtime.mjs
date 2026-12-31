@@ -74,7 +74,7 @@ export async function makeRuntime(module, progress = () => {}) {
     } finally {
       inputs.clear()
     }
-    if (response.error) throw new Error(response.error)
+    if (response.error) throw Object.assign(new Error(response.error), { input: response.input })
     const result = response.ok
     const saved = (result?.files || []).map((name) => {
       const file = outputs.get(key(name))

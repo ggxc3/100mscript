@@ -29,7 +29,7 @@ fn prepare_campaign(p:Plan,with_map:bool,mut check:Inspection,inactive:[str]) ->
     let c = p.config
     let opt = c.coverage
     Files.progress("Príprava pokrytia",0)
-    let rules = load_rules(p.filters) catch { e => fail message_at("Pravidlá sietí",e) }
+    let rules = load_rules(p.filters) catch { e => fail input_error(.Rules,e) }
     let grid = Grid.default()
     if p.flow.grid != 0 {
         let path = opt.grid_file_path
@@ -37,7 +37,7 @@ fn prepare_campaign(p:Plan,with_map:bool,mut check:Inspection,inactive:[str]) ->
         Files.source(path)
         let encoding = charset(c.encoding_overrides.lookup_str(path) ?? "auto")?
         grid = read_grid(path,opt.municipality_code,encoding) catch {
-            e => fail message_at("Mriežka územia",message_at(path,e))
+            e => fail input_error(.Grid,message_at(path,e))
         }
     }
     Files.source("")
@@ -45,15 +45,15 @@ fn prepare_campaign(p:Plan,with_map:bool,mut check:Inspection,inactive:[str]) ->
     let map = Collector.default()
     map.active = with_map
     if p.flow.load_lte != 0 {
-        let lte = secondary(p,opt.lte.input_file_paths,LTE,rules,grid,mut out,mut diag,mut map,with_map) catch { e => fail message_at("Doplnkové meranie LTE",e) }
+        let lte = secondary(p,opt.lte.input_file_paths,LTE,rules,grid,mut out,mut diag,mut map,with_map) catch { e => fail input_error(.Lte,e) }
         aux.push(move lte)
     }
     if p.flow.reporting != 0 {
-        let gsm = secondary(p,opt.gsm.input_file_paths,GSM,rules,grid,mut out,mut diag,mut map,with_map) catch { e => fail message_at("Meranie GSM",e) }
+        let gsm = secondary(p,opt.gsm.input_file_paths,GSM,rules,grid,mut out,mut diag,mut map,with_map) catch { e => fail input_error(.Gsm,e) }
         aux.push(move gsm)
     }
     let primary = profile(c,tech_code(opt.technology))
-    let batch = read_radio(p.paths,c,primary,rules,p.flow.main_from,p.flow.main_to,mut diag,mut check,inactive) catch { e => fail message_at("Hlavné meranie",e) }
+    let batch = read_radio(p.paths,c,primary,rules,p.flow.main_from,p.flow.main_to,mut diag,mut check,inactive) catch { e => fail input_error(.Main,e) }
     if p.flow.sync_lte != 0 { sync_sidecar(mut batch,c,rules,mut diag)? }
     Files.progress("Priradenie meraní",62)
     let sites = locate(mut batch,p,p.paths,grid,mut out,mut diag,mut map,with_map)?

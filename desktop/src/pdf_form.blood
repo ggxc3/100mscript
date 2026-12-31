@@ -6,7 +6,7 @@ fn Desk.report(mut s:Desk,event:ReportAction) fails { measure.Problem } {
     if event is .Save(replace) { return s.save_pdf(replace)? }
     let .Some(r) = s.active.result.take() else { return }
     s.collisions.clear()
-    s.error = ""
+    s.clear_error()
     match event {
         .Maps(choice) => r.pdf.maps = choice,
         .Scope(scope) => r.pdf.scope = scope,

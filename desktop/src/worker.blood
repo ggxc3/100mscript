@@ -106,7 +106,7 @@ enum Reply {
     Tracks(Recordings)
     Grid(measure.ReferenceGrid)
     SavedResults(Saved)
-    Failure { message:str }
+    Failure(measure.Problem)
     Headers { list:Vec<Header>,grid:str,issue:str }
     Filter { path:str,rule:measure.Rule }
     Checked(Verified)
@@ -143,7 +143,7 @@ fn perform(move work:Work,id:u64,active:std.sync.Atomic<u64>) -> Reply needs { m
 
 fn execute(move job:Job,active:std.sync.Atomic<u64>,events:std.sync.Channel<Progress>) -> Reply needs { std.sys.Fs,measure.GeoMath,measure.MapMath } {
     provide { Local(job.id,active,events) } {
-        perform(move job.work,job.id,active) catch { measure.Problem { message } => Reply.Failure { message } }
+        perform(move job.work,job.id,active) catch { p => Reply.Failure(move p) }
     }
 }
 
