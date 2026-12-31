@@ -9,8 +9,12 @@ struct TableCursor { pos:csv.Cursor, rec:csv.OwnedRecord }
 
 fn table_cursor() -> TableCursor { TableCursor { pos:csv.Cursor.new(0,1),rec:csv.OwnedRecord.new() } }
 
+fn export_options() -> csv.Options {
+    csv.Options { delimiter:59,track_lines:false,max_field_bytes:std.u64.MAX,max_fields_per_row:std.u64.MAX }
+}
+
 fn TableCursor.next(mut t:TableCursor,data:[u8]) -> bool fails { Problem } {
-    let opts = csv.Options { delimiter:59,track_lines:false,max_field_bytes:std.u64.MAX,max_fields_per_row:std.u64.MAX }
+    let opts = export_options()
     loop {
         let v = t.pos.next_record(data,opts,mut t.rec) ?? fail Problem { message:"Neplatný riadok výstupného CSV." }
         if v is .None { return false }
@@ -71,21 +75,59 @@ fn projected_csv(data:[u8],c:Config,i:u64,draft:bool) -> Vec<u8> fails { Problem
     let mode = if draft && coverage {
         match c.coverage_export { "operators" => 1u8, "both" => 0u8, _ => 2u8 }
     } else { 0u8 }
-    let header = true
+    // The draft already uses our canonical CSV encoding. Keep contiguous
+    // selected columns as runs so even the default operator-only export
+    // copies one slice per included row. Use CSV spans, never split lines:
+    // a source label may contain a quote, delimiter or a line break.
+    let header = Vec.new<str>()
+    let runs = Vec.new<(u64,u64)>()
+    for col in selected {
+        header.push(h.extended[col].clone())
+        let n = runs.len()
+        if n > 0 && runs[n-1].1+1 == col { runs[n-1].1 = col }
+        else { runs.push((col,col)) }
+    }
+    w.line(header,false)
+    let opts = export_options()
+    let spans = Vec.with_capacity<csv.FieldSpan>(h.extended.len())
     loop {
-        if !header && !t.next(data)? { break }
-        require(t.rec.len() == h.extended.len(),"Chýba rozsah pokrytia.")?
-        w.names.ends.clear()
-        w.names.data.clear()
-        for k in 0..t.rec.len() { let _ = w.names.add(t.rec.field(k)) }
-        let capacity = 2*w.names.data.len()+3*selected.len()+3
-        if w.buf.len() < capacity { w.buf.resize_u8(capacity,0) }
-        let n = output_row(w.names.data,w.names.ends,selected,if header { 0 } else { mode },mut w.buf)
-        require(n != std.u64.MAX,"Chýba rozsah pokrytia.")?
-        w.data.push_bytes(w.buf[..n])
-        header = false
+        let item = t.pos.next_row(data,opts,mut spans) ?? fail Problem { message:"Neplatný riadok výstupného CSV." }
+        if item is .None { break }
+        let count = spans.len()
+        if count == 0 || (count == 1 && spans[0].quoting == .Plain && spans[0].start == spans[0].end) { continue }
+        require(count == h.extended.len(),"Chýba rozsah pokrytia.")?
+        if mode != 0 {
+            let operator = std.bytes.eq(spans[count-1].slice(data),"operator")
+            if operator != (mode == 1) { continue }
+        }
+        let before = w.data.len()
+        for i in 0..runs.len() {
+            if i != 0 { w.data.push(59) }
+            let first = spans[runs[i].0]
+            let last = spans[runs[i].1]
+            let a = if first.quoting == .Plain { first.start } else { first.start-1 }
+            let b = if last.quoting == .Plain { last.end } else { last.end+1 }
+            w.data.push_bytes(data[a..b])
+        }
+        if before == w.data.len() { w.data.push_bytes("\"\"") }
+        w.data.push(10)
     }
     w.data
+}
+
+test "CSV draft projection keeps separators, embedded line breaks, blank cells and hidden scope distinct" {
+    let data = "A;B;C;Networks_measured;Networks_outside;Networks_inside;Scope\n\"a;b\";;\"c\"\"d\nsecond\";1;1;0;operator\n2;3;4;1;1;0;any_network\n"
+    let c = Config { mode:.Some("coverage"),coverage_export:"operators" }
+    assert utf(projected_csv(data,c,0,true)?) == "A;B;C\n\"a;b\";;\"c\"\"d\nsecond\"\n"
+    c.output_columns.zones = .Some(["C","A"])
+    assert utf(projected_csv(data,c,0,true)?) == "A;C\n\"a;b\";\"c\"\"d\nsecond\"\n"
+    c.output_columns.zones = .Some(["B"])
+    assert utf(projected_csv(data,c,0,true)?) == "B\n\"\"\n"
+    c.coverage_export = "any_network"
+    assert utf(projected_csv(data,c,0,true)?) == "B\n3\n"
+    c.output_columns.zones = .None
+    c.coverage_export = "both"
+    assert utf(projected_csv(data,c,0,true)?) == data
 }
 
 struct Calculation {
