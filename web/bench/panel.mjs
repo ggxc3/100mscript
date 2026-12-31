@@ -90,6 +90,22 @@ for (const task of ['coverage','area','points','zones','frequencies','areaReport
         const label = [task,tech,style,i].join(' ')
         compare((app) => form(app,task,tech,style,fault).validate(), label + ' validate')
         compare((app) => form(app,task,tech,style,fault).config(), label + ' config')
+        compare((app) => {
+          const j = form(app,task,tech,style,fault)
+          j.setRules(false, 'b.txt')
+          const first = j.reviewKey
+          j.params.antenna = '3'
+          j.params.power = '-119'
+          j.params.thresholds.lte.quality = '-13'
+          j.place = 'Pezinok'
+          const second = j.reviewKey
+          j.setRules(true, 'b.txt')
+          const third = j.reviewKey
+          // The pre-port UI inserted "nr" before "mcc" in some mappings.
+          // Compare all fields, and test the exact equality used by the UI.
+          return [j.mode, j.protocol, j.coverage, j.needsGsm, first === second, second === third,
+            ...[first, second, third].map((s) => s && JSON.parse(s))]
+        }, label + ' review and companion files')
       }
     }
   }

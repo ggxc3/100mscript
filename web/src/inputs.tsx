@@ -24,6 +24,7 @@ import {
 import { ui } from './state'
 import { reader } from './compute'
 import { Bar, Fold, IconButton, Note, Notice, Panel, Select, Tabs, Text, Title, Toggle } from './components'
+import { edit } from './panel'
 import { encoding, family, friendly, number, tasks, technologies, token } from './types'
 import type { Filter, Names, Role, Source, Tech, WindowTime } from './types'
 
@@ -55,7 +56,7 @@ function Frequency({ s }: { s: Source }) {
   function change(key: 'tech' | 'hz' | 'plmn', value: string) {
     s[key] = value
     if (key === 'tech' && !s.sqc) {
-      const hz = values.find((c) => token(c) === (value === '5g' ? 'ssref' : 'frequency'))
+      const hz = values[edit<number>('frequency', { keys: values.map(token), tech: value })]
       if (hz) s.hz = hz
     }
     ui.edit(true)

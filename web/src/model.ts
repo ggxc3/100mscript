@@ -1,6 +1,6 @@
 import * as workflow from './navigation'
 import { edit } from './panel'
-import { family, friendly, isCoverage, isProtocol, newParams, taskMode, token } from './types'
+import { family, friendly, newParams, token } from './types'
 import type { Source, Task, Filter, WindowTime, Review, Names, Preview, Tech, Role, Params } from './types'
 import { reader } from './compute'
 import type { Inputs } from './compute'
@@ -32,14 +32,14 @@ export async function preview(s: Source, role: Role) {
     s.scans = (
       await reader.request<Preview[]>({ cmd: 'preview', path: s.path, encoding: s.encoding }, input)
     ).result
-    const first = s.scans[0].schema
-    s.tech = s.scans.length > 1 ? 'both' : ['lte', '5g'].includes(first.technology) ? first.technology : ''
-    const physical = first.columns.filter((v) => ['frequency', 'ssref'].includes(token(v)))
-    s.hz = physical.length === 1 ? physical[0] : ''
+    const columns = s.scans[0]?.schema.columns ?? []
+    const info = edit<{ tech: string; frequency: number; problem: string }>('detect', {
+      role, sqc: s.sqc, keys: columns.map(token), scanners: s.scans.map((v) => v.schema.technology),
+    })
+    s.tech = info.tech
+    s.hz = columns[info.frequency] || ''
     s.plmn = ''
-    if (s.sqc && role === 'gsm') throw Error('Pre GSM potrebujete meranie vo formáte CSV.')
-    if (s.sqc && role === 'lte' && !s.scans.some((v) => v.schema.technology === 'lte'))
-      throw Error('V SQC chýba skener LTE.')
+    if (info.problem) throw Error(info.problem)
   } catch (e) {
     s.error = friendly(e)
   }
@@ -65,13 +65,13 @@ export class Job {
   span: [number | null, number | null] = [null, null]
   checked?: { data: Review; key: string; accepted: boolean }
   get mode() {
-    return taskMode(this.task)
+    return workflow.mode(this.task)
   }
   get protocol() {
-    return isProtocol(this.task)
+    return workflow.protocol(this.task)
   }
   get coverage() {
-    return isCoverage(this.mode)
+    return workflow.coverage(this.task)
   }
   get area() {
     return this.mode === 'area'
@@ -98,7 +98,7 @@ export class Job {
     return workflow.needsLte(this.task, this.tech, this.params.mobile)
   }
   get needsGsm() {
-    return this.task === 'areaReport'
+    return workflow.needsGsm(this.task)
   }
   get embedded() {
     const count = this.main.reduce((n, s) =>
@@ -218,14 +218,13 @@ export class Job {
       scanners: s.scans.map((v) => v.schema.technology), hz: s.hz, plmn: s.plmn,
       name: s.file.name, error: s.error || '',
       identity: JSON.stringify([s.file.name, s.file.lastModified, s.file.size]),
-      primary: !!this.primary(s),
     })
     const rules = this.enabled
     return {
       task: this.task, p: this.params, main: this.main.map(source), lte: this.lte.map(source),
       gsm: this.gsm.map(source), grid: this.grid ? source(this.grid) : null,
       template: this.template ? source(this.template) : null, code: this.code, place: this.place,
-      rules: rules.map((r) => r.path),
+      rules: rules.map((r) => r.path), inactive: this.inactive,
       columns: this.zones ? this.mapped('legacy') : this.mapping[this.mapKey] || {},
       anchor: this.mapping.anchor || {},
       frequency: this.frequencies ? { lte: this.mapped('lte'), '5g': this.mapped('5g') } : {},
@@ -247,20 +246,7 @@ export class Job {
   }
   get reviewKey() {
     try {
-      const c = this.config()
-      // The processing engine checks whether an edit changes the imported rows.
-      return JSON.stringify({ ...c, inactive: this.inactive }, (key, v) =>
-        [
-          'rsrp_threshold',
-          'sinr_threshold',
-          'power_threshold',
-          'antenna_db',
-          'building_db',
-          'municipality',
-        ].includes(key)
-          ? undefined
-          : v,
-      )
+      return JSON.stringify(edit('review', this.form()))
     } catch {
       return ''
     }

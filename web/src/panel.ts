@@ -5,6 +5,10 @@ import binary from '../.cache/panel.wasm'
 type Numeric = (...args: number[]) => number
 type Panel = WebAssembly.Exports & {
   panel_fit: (...args: number[]) => void
+  panel_mode: Numeric
+  panel_protocol: Numeric
+  panel_coverage: Numeric
+  panel_gsm: Numeric
   panel_zoom: (...args: number[]) => void
   panel_step: Numeric
   panel_back: Numeric
@@ -70,7 +74,7 @@ export function scratch<T>(bytes: number, run: (api: Panel, ptr: number) => T): 
 // Integer ABI for panel.dispatch. Keep the public call sites descriptive.
 const operations = {
   decimal: 0, validate: 1, config: 2, tracks: 3, infer: 4, paired: 5,
-  pages: 6, filename: 7, basic: 8,
+  pages: 6, filename: 7, basic: 8, review: 9, detect: 10, frequency: 11,
 } as const
 
 export function edit<T>(op: keyof typeof operations, value: unknown): T {

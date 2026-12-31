@@ -16,6 +16,15 @@ fn tech_id(name: str) -> u8 {
 
 fn yes(b: bool) -> u8 { if b { 1 } else { 0 } }
 
+@export("panel_mode")
+pub fn task_mode(task:u8) -> u8 { workflow.mode(task) }
+@export("panel_protocol")
+pub fn report_task(task:u8) -> u8 { yes(workflow.protocol(task)) }
+@export("panel_coverage")
+pub fn coverage_task(task:u8) -> u8 { yes(workflow.coverage(task)) }
+@export("panel_gsm")
+pub fn gsm_task(task:u8) -> u8 { yes(workflow.needs_gsm(task)) }
+
 @export("panel_step")
 pub fn step(page: u8) -> u8 { workflow.step(page) }
 @export("panel_back")

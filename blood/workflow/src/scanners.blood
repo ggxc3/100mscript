@@ -1,0 +1,40 @@
+namespace workflow
+
+// Keys are normalized by the host. Return the original column index, never
+// the normalized name. Channel numbers are not physical frequencies in Hz.
+pub fn frequency_column(keys: [str], selected: Option<str>) -> Option<u64> {
+    let found:Option<u64> = .None
+    for i in 0..keys.len() {
+        let k = keys[i]
+        if selected is .Some(tech) {
+            if k == (if tech == "5g" { "ssref" } else { "frequency" }) { return .Some(i) }
+        } else if k == "frequency" || k == "ssref" {
+            if found is .Some(_) { return .None }
+            found = .Some(i)
+        }
+    }
+    found
+}
+
+pub fn primary_scanner(tech:str) -> str {
+    if tech == "5g_sa" || tech == "5g_nsa" { "5g" } else { tech.clone() }
+}
+
+pub fn recording_tech(count:u64,first:str) -> str {
+    if count > 1 { "both" }
+    else if count == 1 && (first == "5g" || first == "lte") { first.clone() }
+    else { "" }
+}
+
+test "physical frequency, ambiguous headers and the two NR modes" {
+    let keys:Vec<str> = ["earfcn","nrarfcn","frequency","ssref"]
+    assert frequency_column(keys,.None) is .None
+    assert frequency_column(keys[..2],.None) is .None
+    assert (frequency_column(keys[..3],.None) ?? 10) == 2
+    assert (frequency_column(keys,.Some("lte")) ?? 10) == 2
+    assert (frequency_column(keys,.Some("5g")) ?? 10) == 3
+    assert primary_scanner("5g_nsa") == "5g" && primary_scanner("5g_sa") == "5g"
+    assert primary_scanner("gsm") == "gsm"
+    assert recording_tech(1,"gsm") == "" && recording_tech(1,"lte") == "lte"
+    assert recording_tech(2,"lte") == "both" && recording_tech(2,"5g") == "both"
+}

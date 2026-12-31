@@ -1,15 +1,14 @@
 // Typed host adapter for the same workspace and review state machine used
 // on the desktop. Only numeric identifiers and the dialog stack enter this module.
 import { panel, scratch } from './panel'
-import type { Page, Scope, Task, Tech } from './types'
+import type { Mode, Page, Scope, Task, Tech } from './types'
 
 const pages: Page[] = [
   'home', 'files', 'check', 'settings', 'results', 'columns', 'time', 'rules',
   'map', 'export', 'pdf', 'help', 'log', 'reset', 'about',
 ]
-const tasks: Record<Task, number> = {
-  zones: 0, frequencies: 1, coverage: 2, area: 3, points: 4, areaReport: 5, stationReport: 6,
-}
+const modes: Mode[] = ['zones', 'frequencies', 'coverage', 'area', 'points']
+const tasks: Task[] = [...modes, 'areaReport', 'stationReport']
 const radio: Record<Tech, number> = { gsm: 0, lte: 1, '5g_sa': 2, '5g_nsa': 3 }
 const scopes: Scope[] = ['operators', 'any_network', 'both']
 
@@ -26,8 +25,12 @@ export function navigate(source: Page, target: Page, stack: Page[], remember: bo
   })
 }
 export const previous = (step: number) => pages[panel().panel_back(step)]
+export const mode = (task: Task) => modes[panel().panel_mode(tasks.indexOf(task))]
+export const protocol = (task: Task) => !!panel().panel_protocol(tasks.indexOf(task))
+export const coverage = (task: Task) => !!panel().panel_coverage(tasks.indexOf(task))
+export const needsGsm = (task: Task) => !!panel().panel_gsm(tasks.indexOf(task))
 export const needsLte = (task: Task, tech: Tech, mobile: boolean) =>
-  !!panel().panel_role(tasks[task], radio[tech], +mobile)
+  !!panel().panel_role(tasks.indexOf(task), radio[tech], +mobile)
 export const embedded = (needed: boolean, count: number, inputs: number, equipped: number) =>
   !!panel().panel_combined_sqc(+needed, count, inputs, equipped)
 export function changeTechnology(present: boolean, old: Tech, tech: Tech, wasDb: boolean, db: boolean) {

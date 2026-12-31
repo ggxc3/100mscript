@@ -25,6 +25,7 @@ pub fn mode(task: u8) -> u8 {
 }
 
 pub fn protocol(task: u8) -> bool { task == REPORT_AREA || task == REPORT_STATIONS }
+pub fn needs_gsm(task: u8) -> bool { task == REPORT_AREA }
 pub fn coverage(task: u8) -> bool { task >= COVERAGE }
 pub fn needs_lte(task: u8, tech: u8, mobile: bool) -> bool {
     if task == ZONES { return mobile }

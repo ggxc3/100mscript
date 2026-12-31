@@ -1,5 +1,38 @@
 namespace panel
 
+// The browser normalizes the column keys and keeps the original labels.
+@derive(std.Json)
+struct Recording { scanners:Vec<str>, keys:Vec<str>, sqc:bool, role:str }
+@derive(std.Json)
+struct Detected { tech:str, frequency:i64, problem:str }
+
+fn detect(s:Recording) -> Detected {
+    let count = s.scanners.len()
+    let tech = if count == 0 { "" } else { workflow.recording_tech(count,s.scanners[0]) }
+    let problem = if count == 0 { "Súbor neobsahuje merania." }
+        else if s.sqc && s.role == "gsm" { "Pre GSM potrebujete meranie vo formáte CSV." }
+        else if s.sqc && s.role == "lte" && !has_scanner(s.scanners,"lte") { "V SQC chýba skener LTE." }
+        else { "" }
+    let frequency = if workflow.frequency_column(s.keys,.None) is .Some(i) { i.to_i64() } else { -1 }
+    Detected { tech,frequency,problem }
+}
+@derive(std.Json)
+struct ChooseRadio { keys:Vec<str>, tech:str }
+fn frequency_choice(move c:ChooseRadio) -> i64 {
+    if workflow.frequency_column(c.keys,.Some(c.tech)) is .Some(i) { i.to_i64() } else { -1 }
+}
+
+test "auxiliary files only require the scanner relevant to their role" {
+    let s = Recording { scanners:["5g"], keys:["nrarfcn","ssref"], sqc:true, role:"main" }
+    assert detect(s).problem == "" && detect(s).frequency == 1
+    s.role = "lte"
+    assert detect(s).problem == "V SQC chýba skener LTE."
+    s.scanners.push("lte")
+    assert detect(s).problem == "" && detect(s).tech == "both"
+    s.role = "gsm"
+    assert detect(s).problem == "Pre GSM potrebujete meranie vo formáte CSV."
+}
+
 // Select recordings by their index in the caller's arrays. File handles,
 // binary measurement data and the user's column dictionaries stay in JS.
 @derive(std.Json)
@@ -32,7 +65,7 @@ fn tracks(j: Form) -> str {
             list.push(Track { group:if same { 0 } else { 1 },index:i,tech:"lte",mapping:"anchor",physical:false })
         }
     }
-    if j.task == "areaReport" {
+    if uses_gsm(j.task) {
         for i in 0..j.gsm.len() {
             list.push(Track { group:2,index:i,tech:"gsm",mapping:if j.p.gsmSch { "SCHPower" } else { "" },physical:false })
         }

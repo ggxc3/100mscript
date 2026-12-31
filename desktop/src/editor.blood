@@ -64,14 +64,11 @@ fn Source.use_schema(mut s:Source,move schemas:Vec<measure.Schema>) {
     }
     if !text_in(schema.columns,s.plmn) { s.plmn = "" }
     if !text_in(schema.columns,s.frequency) {
-        let options = Vec.new<str>()
-        for col in schema.columns {
-            let k = measure.col_key(col)
-            if k == "frequency" || k == "ssref" { options.push(col.clone()) }
-        }
-        s.frequency = if options.len() == 1 { options[0].clone() } else { "" }
+        let keys = Vec.new<str>()
+        for col in schema.columns { keys.push(measure.col_key(col)) }
+        s.frequency = if workflow.frequency_column(keys,.None) is .Some(i) { schema.columns[i].clone() } else { "" }
     }
-    if s.technology == "" && (schema.technology == "lte" || schema.technology == "5g") { s.technology = schema.technology.clone() }
+    if s.technology == "" { s.technology = workflow.recording_tech(1,schema.technology) }
 }
 
 fn Source.use_scanner(mut s:Source,task:u8,tech:u8) {

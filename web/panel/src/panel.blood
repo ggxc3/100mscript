@@ -41,12 +41,12 @@ fn handle(op: u32, data: [u8]) -> str fails { std.json.Bad, Invalid } {
         let request = std.json.decode_bytes<Numeric>(data)?
         return std.json.encode(numeric(request.raw,request.label,request.sign,request.integer)?)
     }
-    if op >= 1 && op <= 4 {
+    if (op >= 1 && op <= 4) || op == 9 {
         let form = std.json.decode_bytes<Form>(data)?
         if op == 1 { verify(form)?
             return "true"
         }
-        if op == 2 { return config(form)? }
+        if op == 2 || op == 9 { return config(form,op == 9)? }
         if op == 3 { return tracks(form) }
         return infer(form)
     }
@@ -54,6 +54,8 @@ fn handle(op: u32, data: [u8]) -> str fails { std.json.Bad, Invalid } {
     if op == 6 { return pages(std.json.decode_bytes<Book>(data)?) }
     if op == 7 { return output_name(std.json.decode_bytes<OutputFilename>(data)?)? }
     if op == 8 { return basic(std.json.decode_bytes<Vec<str>>(data)?) }
+    if op == 10 { return std.json.encode(detect(std.json.decode_bytes<Recording>(data)?)) }
+    if op == 11 { return std.json.encode(frequency_choice(std.json.decode_bytes<ChooseRadio>(data)?)) }
     fail Invalid { message:"Neznáma operácia." }
 }
 

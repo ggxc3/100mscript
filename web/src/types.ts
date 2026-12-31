@@ -246,10 +246,6 @@ export const layerLabel = (l: Layer) =>
 export const family = (t: Tech) => (t.startsWith('5g') ? '5g' : t)
 export const today = () =>
   new Date().toLocaleDateString('sk-SK', { year: 'numeric', month: '2-digit', day: '2-digit' }).replaceAll(' ', '')
-export const taskMode = (task: Task): Mode =>
-  task === 'areaReport' ? 'area' : task === 'stationReport' ? 'points' : task
-export const isProtocol = (task: Task) => task === 'areaReport' || task === 'stationReport'
-export const isCoverage = (mode: Mode) => mode !== 'zones' && mode !== 'frequencies'
 export function friendly(e: unknown) {
   return String(e instanceof Error ? e.message : e)
     .replace(/\b(in|rules)\/\d+\//g, '')
