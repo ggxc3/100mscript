@@ -1,5 +1,6 @@
 Package {
     name: "disk"
     caps: [.Fs, .Stdio]
+    test_caps: [.Env]
     deps: [Dep { name: "measure", allow_ffi: true, caps: [.Fs] }]
 }

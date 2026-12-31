@@ -21,8 +21,9 @@ pub fn version(path: str) -> str needs { std.sys.Fs } fails { measure.Problem } 
 pub fn read(path: str, offset: u64, mut dst: [u8]) needs { std.sys.Fs } fails { measure.Problem } {
     let fd = std.sys.Fs.open(path,.Read) catch { e => fail io_error(e) }
     defer std.sys.Fs.close_quiet(move fd)
-    let data = std.bytes.Bytes.new()
-    let n = std.sys.Fs.read_at(fd,offset,dst.len(),mut data) catch { e => fail io_error(e) }
-    if n != dst.len() { fail measure.Problem { message:"Súbor sa počas čítania zmenil: $path" } }
-    let _ = std.slice.copy_bytes(mut dst,data.view_of())
+    let data = std.sys.Fs.read_exact_at(fd,offset,dst.len()) catch { e => {
+        if e.kind == .UnexpectedEof { fail measure.Problem { message:"Súbor sa počas čítania zmenil: $path" } }
+        fail io_error(e)
+    } }
+    let _ = std.slice.copy_bytes(mut dst,data)
 }

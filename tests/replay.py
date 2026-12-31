@@ -8,6 +8,7 @@ from collections import Counter
 import hashlib
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -107,6 +108,44 @@ def inputs(tasks):
     return files
 
 
+def alias_protection(binary):
+    # Unlike a replay with ordinary files, these cases depend on real inode
+    # identities. The entire directory belongs to this test.
+    with TemporaryDirectory(prefix="100m-links-") as tmp:
+        folder = Path(tmp)
+        source = folder / "drive.csv"
+        source.write_bytes((ROOT / "tests/samples/lte.csv").read_bytes())
+        config = folder / "task.json"
+        previous = folder / "before.csv"
+        previous.write_bytes(b"previous")
+        os.link(source, folder / "copy.csv")
+        os.link(previous, folder / "second.csv")
+        cases = [
+            ("copy.csv", previous.name, "vstupný"),
+            ("second.csv", previous.name, "rôzne výstupné"),
+            ("new.csv", "./new.csv", "rôzne výstupné"),
+            ("task.json", previous.name, "konfiguráciu"),
+        ]
+        if os.name == "posix":
+            (folder / "shortcut.csv").symlink_to(source)
+            (folder / "alias").symlink_to(folder, target_is_directory=True)
+            cases.extend([("shortcut.csv", previous.name, "bežný súbor"),
+                          ("new.csv", "alias/new.csv", "rôzne výstupné")])
+
+        def snapshot():
+            return {f.name: os.readlink(f) if f.is_symlink() else f.read_bytes()
+                    for f in folder.iterdir()}
+
+        for zones, stats, reason in cases:
+            config.write_bytes(stable({"file_path": source.name, "progress_enabled": False,
+                                       "output_zones_file_path": zones, "output_stats_file_path": stats}))
+            before = snapshot()
+            proc = subprocess.run([binary, config.name], cwd=folder, capture_output=True, timeout=10)
+            assert proc.returncode == 1 and reason in proc.stderr.decode(), (zones, proc.stderr)
+            assert not proc.stdout and snapshot() == before, zones
+    return len(cases)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--web", action="store_true", help="Also test the WebAssembly worker interface")
@@ -123,6 +162,8 @@ def main():
         assert samples.keys() == load("inputs").keys()
     count = Counter()
     failures = []
+    if not args.only:
+        count["destination guards"] = alias_protection(binary)
     actual = web(tasks, samples) if args.web else {}
     for name, task in tasks.items():
         try:

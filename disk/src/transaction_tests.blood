@@ -1,0 +1,84 @@
+namespace disk
+
+// Exercise actual staging files and OS file identities, injecting a failure
+// only at the intended I/O operation.
+priv layer FailWorkbook: std.sys.Fs needs { std.sys.Fs } {
+    fn rename(from:str,to:str) fails { std.sys.IoError } {
+        if to.ends_with("protocol.xlsx") { fail std.sys.io(.Denied,to) }
+        std.sys.Fs.rename(from,to)?
+    }
+    ..
+}
+
+priv layer ShortReads: std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd:std.os.Fd,at:u64,len:u64,mut into:std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        std.sys.Fs.read_at(fd,at,if len > 2 { 2 } else { len },mut into)?
+    }
+    ..
+}
+
+test "partial reads are retried and a true short file is reported" {
+    provide { std.sys.Host } {
+        let _ = std.r#test.with_temp_dir("measure-read") { dir => {
+            let path = std.path.join(dir,"measurement.csv")
+            std.sys.Fs.write_atomic(path,"0123456789")?
+            let buf = [0u8;8]
+            provide { ShortReads } {
+                read(path,2,mut buf)?
+                assert std.text.from_utf8_slice(buf)? == "23456789"
+                let .Err(e) = try read(path,3,mut buf) else { assert false
+                    return }
+                assert e.message.contains("zmenil")
+            }
+        } }?
+    }
+}
+
+test "a rejected final XLSX restores existing CSV and removes new and temporary files" {
+    provide { std.sys.Host } {
+        let _ = std.r#test.with_temp_dir("measure-rollback") { dir => {
+            let paths = [std.path.join(dir,"z.csv"),std.path.join(dir,"stats.csv"),std.path.join(dir,"protocol.xlsx")]
+            std.sys.Fs.write_atomic(paths[0],"before")?
+            std.sys.Fs.write_atomic(paths[2],"template")?
+            let values = [std.bytes.of_str("zones"),std.bytes.of_str("stats"),std.bytes.of_str("book")]
+            let initial = check_paths(paths,[],"")?
+            let attempt = provide { FailWorkbook } { try publish(paths,values,[],"",initial) }
+            assert attempt is .Err(_)
+            assert std.sys.Fs.read(paths[0])? == std.bytes.of_str("before")
+            assert !std.sys.Fs.exists(paths[1])?
+            assert std.sys.Fs.read(paths[2])? == std.bytes.of_str("template")
+            assert std.sys.Fs.list(dir)?.len() == 2
+            let retry = check_paths(paths,[],"")?
+            publish(paths,values,[],"",retry)?
+            for i in 0..3 { assert std.sys.Fs.read(paths[i])? == values[i] }
+            assert std.sys.Fs.list(dir)?.len() == 3
+        } }?
+    }
+}
+
+test "cancellation, reserved names and changed files protect an inspected export" {
+    provide { std.sys.Host } {
+        let _ = std.r#test.with_temp_dir("measure-safe") { dir => {
+            let paths = [std.path.join(dir,"z.csv"),std.path.join(dir,"stats.csv")]
+            std.sys.Fs.write_atomic(paths[0],"before")?
+            let values = [std.bytes.of_str("zones"),std.bytes.of_str("stats")]
+            assert (try check_paths(paths,[paths[0].clone()],"")) is .Err(_)
+            assert (try check_paths(paths,[],paths[0])) is .Err(_)
+            assert (try check_paths(paths,[paths[1].clone()],"",true)) is .Err(_)
+            assert (try check_paths([paths[1].clone(),std.path.join(dir,"./stats.csv")],[],"")) is .Err(_)
+            let initial = check_paths(paths,[],"")?
+            assert (try publish_guarded(paths,values,[],"",initial,false,|| -> bool { false })) is .Err(_)
+            assert !std.sys.Fs.exists(paths[1])? && std.sys.Fs.read(paths[0])? == std.bytes.of_str("before")
+            assert std.sys.Fs.list(dir)?.len() == 1
+            std.sys.Fs.write_atomic(paths[0],"edited by another application")?
+            assert (try publish(paths,values,[],"",initial)) is .Err(_)
+            assert std.sys.Fs.read(paths[0])? == std.bytes.of_str("edited by another application")
+            assert std.sys.Fs.list(dir)?.len() == 1
+            let approved = check_paths(paths,[],"")?
+            std.sys.Fs.write_atomic(paths[1],"unseen")?
+            assert (try publish(paths,values,[],"",approved)) is .Err(_)
+            assert std.sys.Fs.read(paths[1])? == std.bytes.of_str("unseen")
+            assert std.sys.Fs.list(dir)?.len() == 2
+        } }?
+    }
+}

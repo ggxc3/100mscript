@@ -140,6 +140,9 @@ fn Desk.pump(mut s:Desk,jobs:std.sync.Channel<Job>,out:std.sync.Channel<Complete
     let dirty = false
     if s.notice != "" && s.clock >= s.notice_until { s.notice = ""
         dirty = true }
+    // Save jobs own the draft until they reply. A cancellation may arrive
+    // in the same frame as Save, before a token has reached the worker.
+    let cancel_pending = s.cancel && s.next is .Some(_)
     if s.cancel {
         let id = active.load(.Acquire)
         if id != std.u64.MAX { let _ = active.compare_exchange(id,0,.AcqRel,.Acquire) }
@@ -181,7 +184,7 @@ fn Desk.pump(mut s:Desk,jobs:std.sync.Channel<Job>,out:std.sync.Channel<Complete
         dirty = true
     }
     if s.next.take() is .Some(job) {
-        active.store(job.id,.Release)
+        active.store(if cancel_pending { 0u64 } else { job.id },.Release)
         let _ = jobs.send(move job)
         dirty = true
     }
@@ -242,4 +245,33 @@ test "a timeout or cancellation invalidates late work without losing attachments
     std.sync.Channel.release(move out)
     std.sync.Channel.release(move events)
     std.sync.Channel.release(move jobs)
+}
+
+test "cancel before dispatch returns the unmodified export draft instead of writing it" {
+    provide { std.sys.Host, measure.GeoMath, measure.MapMath } {
+        let s = Desk {}
+        let jobs = std.sync.Channel.unbounded<Job>()
+        let out = std.sync.Channel.unbounded<Completed>()
+        let events = std.sync.Channel.unbounded<Progress>()
+        let active = std.sync.Atomic.new<u64>(std.u64.MAX)
+        defer std.sync.Channel.release(move out)
+        defer std.sync.Channel.release(move events)
+        defer std.sync.Channel.release(move jobs)
+        defer { let _ = std.sync.Atomic.into_inner(move active) }
+        let contents = std.bytes.of_str("header\nrow")
+        let _ = std.r#test.with_temp_dir("measure-unsaved") { dir => {
+            let path = std.path.join(dir,"out.csv")
+            let request = Save { config:measure.Config {},paths:[path.clone()],inputs:[],approved:[],originals:[contents.clone()] }
+            s.begin(.Save,"",.SaveResults(move request))
+            s.handle(.Cancel)?
+            assert s.pump(jobs,out,events,active)
+            let .Ok(job) = jobs.try_recv() else { assert false
+                return }
+            assert active.load(.Acquire) != job.id
+            let .SavedResults(saved) = execute(move job,active,events) else { assert false
+                return }
+            assert saved.error.contains("zrušené") && saved.originals[0] == contents
+            assert !std.sys.Fs.exists(path)?
+        } }?
+    }
 }
