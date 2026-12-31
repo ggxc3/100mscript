@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-from setup_blood import SHA256, host, install
+from setup_blood import SHA256, fetch_packages, host, install
 
 
 class CompilerPackage(unittest.TestCase):
@@ -23,6 +23,29 @@ class CompilerPackage(unittest.TestCase):
         digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
         with patch.dict(SHA256, {system: digest}):
             install(self.archive, self.dest, system)
+
+    @patch("subprocess.run")
+    def test_cold_cache_then_frozen_build(self, run):
+        (self.root / "package.lock").write_bytes(b"pinned")
+        fetch_packages("blood", False, self.root)
+        self.assertEqual([x.args[0] for x in run.call_args_list], [
+            ["blood", "pkg", "fetch"], ["blood", "pkg", "fetch", "--offline", "--frozen"],
+        ])
+        self.assertEqual([x.kwargs["env"]["BLOOD_OFFLINE"] for x in run.call_args_list], ["0", "1"])
+        run.reset_mock()
+        fetch_packages("blood", True, self.root)
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(run.call_args.args[0], ["blood", "pkg", "fetch", "--offline", "--frozen"])
+        self.assertEqual(run.call_args.kwargs["env"]["BLOOD_OFFLINE"], "1")
+
+    @patch("subprocess.run")
+    def test_fetch_must_not_rewrite_the_lock(self, run):
+        lock = self.root / "package.lock"
+        lock.write_bytes(b"pinned")
+        run.side_effect = lambda *args, **kwargs: lock.write_bytes(b"different")
+        with self.assertRaisesRegex(SystemExit, "Package lock changed"):
+            fetch_packages("blood", False, self.root)
+        self.assertEqual(run.call_count, 1)
 
     def test_select_release(self):
         for os_name, cpu, expected in (

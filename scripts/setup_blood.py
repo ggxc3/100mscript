@@ -121,6 +121,21 @@ def verify(binary):
     print(version)
 
 
+def fetch_packages(binary, offline, root=ROOT):
+    # Blood 0.0.28 treats --frozen as cache-only even on "pkg fetch".
+    # Normal "fetch" installs the locked packages without updating the lock.
+    # Prove the result can then be used by a fully disconnected build.
+    lock = root / "package.lock"
+    expected = lock.read_bytes()
+    env = dict(os.environ, BLOOD_TOOLCHAIN="local", BLOOD_OFFLINE="1")
+    if not offline:
+        subprocess.run([binary, "pkg", "fetch"], cwd=root, check=True,
+                       env=dict(env, BLOOD_OFFLINE="0"))
+        if lock.read_bytes() != expected:
+            raise SystemExit("Package lock changed while installing the pinned dependencies")
+    subprocess.run([binary, "pkg", "fetch", "--offline", "--frozen"], cwd=root, check=True, env=env)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path, help="Local copy of the official archive")
@@ -154,8 +169,7 @@ def main():
     else:
         verify(dest / executable)
     print(f"Compiler: {dest / executable}")
-    env = dict(os.environ, BLOOD_TOOLCHAIN="local", BLOOD_OFFLINE="1" if args.offline else "0")
-    subprocess.run([dest / executable, "pkg", "fetch", "--frozen"], cwd=ROOT, check=True, env=env)
+    fetch_packages(dest / executable, args.offline)
     if args.web or args.sysroot:
         if args.offline and not args.sysroot:
             check_libm(WASM_LIB)
