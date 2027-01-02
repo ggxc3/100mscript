@@ -37,6 +37,34 @@ fn decimal(raw: [u8]) -> f64 {
     std.num.parse_f64_bytes(input) ?? std.f64.NAN
 }
 
+@inline
+@overflow(wrap)
+fn plain_decimal(raw: [u8]) -> Option<f64> {
+    if raw.len() == 0 || raw.len() > 15 { return .None }
+    let negative = raw[0] == 45
+    let start = if negative || raw[0] == 43 { 1u64 } else { 0u64 }
+    let i = start
+    let n = 0i64
+    while i < raw.len() {
+        let digit = raw[i]-48
+        if digit > 9 { break }
+        n = n*10+digit.to_i64()
+        i += 1
+    }
+    if i == start { return .None }
+    if i == raw.len() { return .Some(if negative { -n.to_f64() } else { n.to_f64() }) }
+    if raw[i] != 46 && raw[i] != 44 { return .None }
+    let scale = 1i64
+    for j in (i+1)..raw.len() {
+        let digit = raw[j]-48
+        if digit > 9 { return .None }
+        n = n*10+digit.to_i64()
+        scale *= 10
+    }
+    let x = n.to_f64()/scale.to_f64()
+    .Some(if negative { -x } else { x })
+}
+
 pub fn number(input: [u8]) -> f64 { decimal(input) }
 
 test "decimal comma, fractions and exponents" {

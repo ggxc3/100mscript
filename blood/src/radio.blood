@@ -6,10 +6,22 @@ fn field(text: [u8], ends: [u32], i: u64) -> [u8] from { text } {
     text[start..ends[i].to_u64()]
 }
 fn value(data: [u8]) -> f64 {
+    if plain_decimal(data) is .Some(x) { return x }
     let v = input_trim(data)
     if v.len() == 0 { return std.f64.NAN }
     let n = decimal(v)
     if std.f64.is_finite(n) { n } else { std.f64.NAN }
+}
+
+test "measurement values retain signed zero, precision and the full scanner number syntax" {
+    assert value("-0,00").to_bits() == (-0.0f64).to_bits()
+    assert value("+17,10000000001") == 17.10000000001
+    assert value("999999999999999") == 999999999999999.0
+    assert value("9007199254740993") == 9007199254740992.0
+    assert value(" -9,825e1 ") == -98.25
+    for bad in ["+",".","1,2.3","10e", "1e999","NaN"] {
+        assert std.f64.is_nan(value(bad))
+    }
 }
 
 @derive(Copy, std.Default)
